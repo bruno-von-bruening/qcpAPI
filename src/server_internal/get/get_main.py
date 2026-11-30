@@ -93,7 +93,9 @@ def get_object(
                 r={object_table.__name__:r}
                 for l, the_link in zip(links, the_link_tabs):
                     mapp=mapper[the_link.__name__]                        
-                    if not id in mapp.keys(): raise Exception(f"Cannot find key {id} in mapper for {the_link.__name__}")
+                    if not id in mapp.keys(): raise Exception(
+                    f"Cannot find id_key (\'{prim_key}\' from {object_table.__name__}) {id} in mapper"+
+                    f" for {the_link.__name__}: {mapp}")
                     sub_ids=mapp[id]
                     assert isinstance(l, str), f"Expected type of link to be string, got {l}"
                     r.update({l:[ session.get(the_link, id).model_dump() for id in sub_ids]})

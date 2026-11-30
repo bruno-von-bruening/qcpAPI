@@ -6,6 +6,9 @@ import rdkit.Chem as rdchem
 import logging
 logging.getLogger("pubchempy").setLevel(logging.ERROR)
 
+# TODO: catch 502 bade gateway if pubchem is not reachable (wait and try again then)
+# Set up wrapper for this
+
 @val_call
 def load_compounds_from_pubchem(cids:List[int]=[], inchikeys:List[str]=[], inchi_mapper:dict|None=None, critical:bool=True):
     """ Loads pubchem information and returns information object """
