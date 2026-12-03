@@ -36,4 +36,7 @@ WORKAROUND:
 * Recompute
 
 
+# Version matches
+Maybe I should introduce a hash that describes slqmodel classes (as the package might change but not necessarily the
+table that matter...)
 

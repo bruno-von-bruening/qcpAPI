@@ -1,4 +1,4 @@
-name: qcpAPI_newver
+name: qcpAPI_clean
 channels:
   - defaults
 dependencies:

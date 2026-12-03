@@ -8,10 +8,17 @@ from .wrapper import add_client_args, add_property_arg, process_argv, process_cl
 @val_call
 @process_argv
 def main(argv:List[str]|Namespace):
-    description=None
-    epilog=None
-    prog=None
-    par=argparse.ArgumentParser(prog=prog, description=description, epilog=epilog, formatter_class=argparse.RawDescriptionHelpFormatter,)
+    par = argparse.ArgumentParser(
+        description="Start the QCP API server.",
+        epilog=(
+            "Run without options to generate an example config.yaml in the current directory.\n\n"
+            "Examples\n"
+            "  qcp_server.py RUN                 Generate an example configuration\n"
+            "  qcp_server.py RUN --edit          Generate and open it in your editor\n"
+            "  qcp_server.py RUN -c config.yaml   Start the server with the edited configuration"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
 
     par=add_client_args(par, require_config=False)
 

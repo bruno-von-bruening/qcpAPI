@@ -1,4 +1,5 @@
 import datetime, copy
+from time import monotonic
 import yaml, sys
 import uuid
 from typing import Annotated
@@ -115,7 +116,7 @@ def make_favicon(app):
     return app
 
 
-def app_setup(db_file, storage_info):
+def app_setup(db_file, storage_info, *, startup_input=None):
     # Start a session
     def start_engine(db_file):
         sqlite_url = f"sqlite:///{db_file}"
@@ -125,6 +126,7 @@ def app_setup(db_file, storage_info):
     def update_meta_table(engine):
         import qcpAPI
         import qcp_orm
+        read_input = input if startup_input is None else startup_input
         with Session(engine) as session:
             # Check if meta table has entry
             current_meta= Meta(
@@ -146,9 +148,32 @@ def app_setup(db_file, storage_info):
                 raise Exception(f"Error: more than one meta table entry found ({len(old_meta)}). There should be only one.")
             # The current meta should agree with the stored one! (otherwise we need complex migrations etc)
             else:
+                from qcp_versioning.helper import get_version_hash
+
+                stored_meta = old_meta[0]
+                excluded_fields = {"created_on", "last_updated", "id", "other_info"}
+                write_api_version = False
+                if not (stored_meta.qcpAPI_version or "").strip():
+                    prompt = (
+                        "Warning: The database metadata has no qcpAPI version.\n"
+                        "The server cannot compare it with the running version.\n\n"
+                        f"Running qcpAPI version: {current_meta.qcpAPI_version}\n\n"
+                        "  [w] Write the running qcpAPI version to the database metadata and start.\n"
+                        "  [i] Start this time and leave the stored version blank.\n"
+                        "  [a] Abort startup.\n\n"
+                        "Choose [w/i/a] (default: a): "
+                    )
+                    try:
+                        choice = read_input(prompt).strip().lower()
+                    except EOFError:
+                        choice = "a"
+                    if choice not in ("w", "i"):
+                        sys.exit("User aborted: not using this database.")
+                    excluded_fields.add("qcpAPI_version")
+                    write_api_version = choice == "w"
+
                 def compare(meta1,meta2):
-                    di1,di2=[ x.model_dump(exclude=['created_on','last_updated','id','other_info']) for x in [meta1,meta2]]
-                    from qcp_versioning.helper import get_version_hash
+                    di1, di2 = [meta.model_dump(exclude=excluded_fields) for meta in (meta1, meta2)]
                     disagreements=dict()
                     for key in di1.keys():
                         try:
@@ -158,18 +183,36 @@ def app_setup(db_file, storage_info):
                         if one!=two:
                             disagreements[key]=(one, two)
                     return disagreements
-                disagreements=compare(old_meta[0], current_meta)
+                disagreements=compare(stored_meta, current_meta)
                 if len(disagreements)>0:
                     msg="Meta table entry differs from current code version."
                     for key in disagreements.keys():
                         msg += f"\n - field {key}: database has {disagreements[key][0]}, current code has {disagreements[key][1]}"
                     msg += "\n Confirm if you want to continue using this database with the current code version by typing 'y' (otherwise type 'n' to abort): "
                     # Get input y or n
-                    user_input = input(msg)
+                    user_input = read_input(msg)
                     if user_input.lower() != 'y':
                         quit("User aborted: not using this database.")
                     else:
                         print("User confirmed: continuing with this database.")
+
+                if write_api_version:
+                    get_version_hash(current_meta.qcpAPI_version, "running qcpAPI")
+                    result = session.exec(
+                        update(Meta)
+                        .where(
+                            col(Meta.id) == stored_meta.id,
+                            col(Meta.qcpAPI_version) == stored_meta.qcpAPI_version,
+                            col(Meta.qcp_orm_version) == stored_meta.qcp_orm_version,
+                        )
+                        .values(
+                            qcpAPI_version=current_meta.qcpAPI_version,
+                            last_updated=datetime.datetime.now(datetime.timezone.utc).timestamp(),
+                        )
+                    )
+                    if result.rowcount != 1:
+                        raise RuntimeError("Database version metadata changed during startup. Start the server again.")
+                    session.commit()
 
 
     def get_session():
@@ -228,24 +271,40 @@ def start_server(config:pdtc_file|qcAPI_server_config): # -> uvicorn.Server:
         from fastapi import FastAPI
         from typing import Generator
 
-        app = app_setup(db_file=sqlite_file_name, storage_info=storage_info)
+        startup_deadline = 0.0
+
+        def read_startup_input(prompt):
+            nonlocal startup_deadline
+            deadline = startup_deadline
+            wait_started = monotonic()
+            startup_deadline = None
+            try:
+                return input(prompt)
+            finally:
+                startup_deadline = deadline + (monotonic() - wait_started)
+
+        app = app_setup(
+            db_file=sqlite_file_name, storage_info=storage_info, startup_input=read_startup_input
+        )
         conf = Config(app=app, host=config.host, port=config.port, log_level="info")
 
         class Server(uvicorn.Server):
             def run_in_thread(self):
-                import threading, time
+                nonlocal startup_deadline
 
                 def _runner():
                     self.run()
 
                 thread = threading.Thread(target=_runner, daemon=True)
+                startup_deadline = monotonic() + 10
                 thread.start()
 
-                deadline = time.time() + 10
                 while not self.started:
                     if not thread.is_alive():
                         raise RuntimeError("Server thread died before becoming ready.")
-                    if time.time() > deadline:
+                    now = monotonic()
+                    deadline = startup_deadline
+                    if deadline is not None and now > deadline:
                         raise RuntimeError("Timed out waiting for server to start.")
                     time.sleep(0.05)
 

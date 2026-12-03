@@ -59,56 +59,37 @@ help_texts={
     command_options.RUN           :"Start the QCP API server",
     command_options.POPULATE      :"Populate the database with tables",
     command_options.SPAWN_WORKERS :"Spawn multiple workers for processing outstanding jobs",
-    command_options.CLIENT        :"Single worker",
-    command_options.OPERATIONS    :"Manipulate data base (e.g. delete records)",
-    command_options.PROBE_SERVER  :"Show completition progress of running jobs",
-    command_options.RESTART       :"Send restart command to server (convenience for incorporating updated conda env)",
+    command_options.CLIENT        :"Run a single worker",
+    command_options.OPERATIONS    :"Manage database records",
+    command_options.PROBE_SERVER  :"Check the progress of running jobs",
+    command_options.RESTART       :"Request a server restart",
 }
 
 
 def usage():
-    string=f"Usage: {os.path.basename(__file__)} <{','.join(available_commands)}> [args...]"
-    info_strings=[]
-    for k in available_commands:
-        info_strings+=[ (k,help_texts.get(k,'No description available')) ]
-    max_key_len=max( len(k) for k in available_commands)
-    string+='\nINFO about available commands purpose:\n'+'\n'.join([ f" -  {k:{max_key_len}} : {v}" for k,v in info_strings])
-    print(string)
+    script_name = os.path.basename(__file__)
+    print(f"Usage: {script_name} KEYWORD [args...]")
+    print("\nAvailable keywords")
+    width = max(len(keyword) for keyword in available_commands)
+    for keyword in available_commands:
+        print(f"  {keyword:<{width}}  {help_texts[keyword]}")
+    print(f"\nRun {script_name} KEYWORD --help for command options.")
+
 
 def main():
-    # Expect first argument as the subcommand
-    if len(sys.argv) < 2:
+    argv = sys.argv[1:]
+    if not argv or argv in (["-h"], ["--help"]):
         usage()
-        sys.exit(1)
+        return
 
-    #subcommand = sys.argv[1]
-    #sub_args = sys.argv[2:]
-    argv=sys.argv[1:]
-
-    #try:
-    #    tag=command_options.unique_tag(subcommand)
-    #except Exception as ex:
-    #    tag=subcommand
-
-    #if tag in func_mapper.keys(): func=func_mapper[tag]
-    #elif tag in available_commands:
-    #    print(f"Not implemented yet: {tag}")
-    #else:
-    #    print(f"Do not know subcommand: \'{tag.upper()}\'")
-    #    usage()
-    #    sys.exit(1)
-        
-    
-    
-
-    pre_parser = argparse.ArgumentParser(description=f"Basis arguments for parser (more if lead keyword provided)",
-                                         add_help=False)
-    pre_parser.add_argument( f"LEAD_KEYWORD", type=str.upper, # argument will be interpreted as uppercase
-                            help="Lead keyword to select sub-parser", choices=func_mapper.keys() )
+    pre_parser = argparse.ArgumentParser(add_help=False)
+    pre_parser.add_argument("LEAD_KEYWORD", nargs="?", type=str.upper, choices=func_mapper)
     pre_args, remaining = pre_parser.parse_known_args(argv)
+    if pre_args.LEAD_KEYWORD is None:
+        usage()
+        sys.exit(2)
 
-    func=func_mapper[pre_args.LEAD_KEYWORD]
-    func(remaining)
+    func_mapper[pre_args.LEAD_KEYWORD](remaining)
 
     
 if __name__=='__main__':
