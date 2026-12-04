@@ -33,6 +33,17 @@ def populate_missing_kld(session):
     """Enqueue missing partitioning/grid pairs in the server's SQLite database."""
     from orm_import.database_declaration import KLD_calculation, grid_setup
 
+    # If there is no existing grid then jsut add the default grid.
+    no_existing_grid = session.execute(select(grid_setup.grid_hash).limit(1)).first() is None
+    if no_existing_grid:
+        session.add(grid_setup())
+        try:
+            session.flush()
+        except IntegrityError:
+            session.rollback()
+            if session.execute(select(grid_setup.grid_hash).limit(1)).first() is None:
+                raise
+
     pairs = (select(Hirshfeld_Partitioning.id, grid_setup.grid_hash)
              .select_from(Hirshfeld_Partitioning).join(grid_setup, true()))
     existing = select(KLD_calculation.part_id, KLD_calculation.grid_hash)
@@ -43,7 +54,10 @@ def populate_missing_kld(session):
     result = session.execute(statement)
     count = result.rowcount
     session.commit()
-    return {"counts": {"populated": count}, "message": f"Populated {count} pending KLD jobs."}
+    message = f"Populated {count} pending KLD jobs."
+    if no_existing_grid:
+        message = f"INFO: No grid setup found; using the default grid setup.\n{message}"
+    return {"counts": {"populated": count}, "message": message}
 
 
 def populate_kld(session, data):

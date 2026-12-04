@@ -212,7 +212,13 @@ def check_kld_population(config, wave_function_id):
         session.commit()
 
     run_cli(config, "populate", "kld")
-    assert snapshot() == {}  # No grids yet.
+    default_grid = grid_setup()
+    initial = snapshot()
+    assert set(initial) == {(part_id, default_grid.grid_hash) for part_id in part_ids}
+    assert all(row["status"] == RecordStatus.pending for row in initial.values())
+    with Session(engine) as session:
+        assert session.get(grid_setup, default_grid.grid_hash) is not None
+
     grids = [grid_setup(radial_points=n) for n in (100, 200, 300)]
     hashes = [grid.grid_hash for grid in grids]
     with Session(engine) as session:
@@ -220,8 +226,11 @@ def check_kld_population(config, wave_function_id):
         session.commit()
     run_cli(config, "populate", "kld")
     first = snapshot()
-    assert set(first) == {(p, g) for p in part_ids for g in hashes[:2]}
-    assert all(row["status"] == RecordStatus.pending for row in first.values())
+    expected_grids = [default_grid.grid_hash, *hashes[:2]]
+    assert set(first) == {(part_id, grid_hash)
+                          for part_id in part_ids for grid_hash in expected_grids}
+    assert all(row["status"] == RecordStatus.pending
+               for key, row in first.items() if key[1] in hashes[:2])
 
     with Session(engine) as session:
         completed = session.get(KLD_calculation, (part_ids[0], hashes[0]))
