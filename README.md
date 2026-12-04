@@ -85,9 +85,9 @@ Assuming port 8080 has been bound at local machine we can reach the server via "
 
 
 # CI tests
-Run `pytest` from the repository root with the qcpAPI Conda environment active. The default suite checks server startup and H₂ job population using a temporary database and a local server. GitHub Actions runs the same suite when the pushed commit message contains `[run-tests]`.
+Run `pytest` from the repository root with the qcpAPI Conda environment active. The default suite checks server startup and H₂ job population using a temporary database and a local server. When the pushed commit message contains `[run-tests]`, GitHub Actions also runs the finite-field molecular polarizability test with Psi4.
 
-To also run the H₂ partitioning and KLD calculations, set `QCPAPI_WORKER_CONFIG` to a worker YAML file that points to your installed scientific workers.
+Set `QCPAPI_WORKER_CONFIG` to a worker YAML file with `run_psi4` to enable the polarizability calculation locally. Include `horton` and configure the density worker to also run the partitioning and KLD calculations.
 
 ```bash
 QCPAPI_WORKER_CONFIG=/path/to/worker.yaml pytest

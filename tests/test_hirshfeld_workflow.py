@@ -30,6 +30,7 @@ from util.config import load_worker_config
 ROOT = Path(__file__).resolve().parents[1]
 H2_INPUT = ROOT / "tests" / "supplementary_files" / "conformations" / "h2.yaml"
 H2_INCHIKEY = "UFHFLCQGNIYNRP-UHFFFAOYSA-N"
+MOLPOL_INPUT = ROOT / "tests" / "supplementary_files" / "molpol" / "molpol_ff.yaml"
 
 
 def run_cli(config, command, table, *args):
@@ -241,13 +242,7 @@ def check_kld_population(config, wave_function_id):
 
 
 @contextmanager
-def workflow_server(work_dir, worker_config_path=None):
-    # Load worker settings only for runs that request them.
-    environment = {}
-    if worker_config_path is not None:
-        worker_config = load_worker_config(str(worker_config_path.resolve()))
-        environment = worker_config.model_dump()["environment"]
-
+def workflow_server(work_dir, environment=None):
     # Give each run its own database, storage, and loopback address.
     database = work_dir / "hirshfeld.db"
     (work_dir / "scratch").mkdir()
@@ -263,7 +258,7 @@ def workflow_server(work_dir, worker_config_path=None):
         "port": port,
         "database_file": str(database),
         "storage_info": {"storage_root_directory": str(work_dir / "storage")},
-        "environment": environment,
+        "environment": environment or {},
     }))
 
     print(f"Workflow database: {database}", flush=True)
@@ -279,19 +274,47 @@ def test_h2_populates_missing_kld_jobs(tmp_path):
         check_kld_population(config, wave_function_id)
 
 
-@pytest.mark.parametrize("with_kld", [False, True], ids=["partitioning-only", "with-kld"])
-def test_h2_computes_partitioning(tmp_path, with_kld):
+@pytest.fixture
+def worker_environment():
     # External scientific workers are optional for local pytest runs.
     worker_config_path = os.environ.get("QCPAPI_WORKER_CONFIG")
     if not worker_config_path:
         pytest.skip("Set QCPAPI_WORKER_CONFIG to run the scientific workers")
+    return load_worker_config(str(Path(worker_config_path).resolve())).model_dump()["environment"]
+
+
+@pytest.mark.parametrize("with_kld", [False, True], ids=["partitioning-only", "with-kld"])
+def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
+    # A Psi4-only worker configuration can run molecular polarizability.
+    if "horton" not in worker_environment:
+        pytest.skip("The worker configuration does not include Horton")
 
     # Compute a checkpoint, then verify the selected partitioning workflow.
-    with workflow_server(tmp_path, Path(worker_config_path)) as (address, config):
+    with workflow_server(tmp_path, worker_environment) as (address, config):
         conformation_id = populate_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
         checkpoint = compute_wave_function(address, config, wave_function_id)
         compute_partitioning(address, config, wave_function_id, checkpoint if with_kld else None)
+
+
+def test_h2_computes_molecular_polarizability(tmp_path, worker_environment):
+    # Populate a finite-field job for the small H2/STO-3G input.
+    with workflow_server(tmp_path, worker_environment) as (address, config):
+        conformation_id = populate_geometry(address, config)
+        wave_function_id = populate_wave_function(address, config, conformation_id)
+        table = "Molecular_Polarizability"
+        run_cli(config, "populate", table, "--files", str(MOLPOL_INPUT))
+        pending = get_record(address, table)
+        assert pending["wfn_id"] == wave_function_id
+        assert pending["status"] == RecordStatus.pending
+
+        # Verify that the worker stores the expected H2 finite-field response.
+        run_cli(config, "client", table, "--target_dir", str(tmp_path / "scratch"), "--test")
+        result = get_record(address, table, pending["id"])
+        assert result["status"] == RecordStatus.succeeded, result
+        elements = json.loads(result["tensor_elements"])
+        assert all(math.isfinite(value) for value in elements)
+        assert max(elements) == pytest.approx(3.0663, rel=1e-3)
 
 
 def main():
@@ -309,7 +332,12 @@ def main():
     scratch_root = ROOT / "tests" / "scratch"
     scratch_root.mkdir(exist_ok=True)
     work_dir = Path(mkdtemp(prefix="hirshfeld-run-", dir=scratch_root))
-    with workflow_server(work_dir, args.config) as (address, config):
+
+    # Load worker settings for the requested standalone run.
+    environment = None
+    if args.config is not None:
+        environment = load_worker_config(str(args.config.resolve())).model_dump()["environment"]
+    with workflow_server(work_dir, environment) as (address, config):
         conformation_id = populate_geometry(address, config)
         if args.through == "geometry":
             return
