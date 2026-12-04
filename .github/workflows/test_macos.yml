@@ -62,8 +62,32 @@ jobs:
               YAML
 
           - name: Run pytest
+            id: pytest
             timeout-minutes: 4
             env:
               QCPAPI_WORKER_CONFIG: ${{ runner.temp }}/qcpapi-workers.yaml
+              PYTEST_ADDOPTS: --junitxml=${{ runner.temp }}/pytest.xml
             shell: bash -el {0}
             run: pytest
+
+          - name: Annotate pytest failures
+            if: failure() && steps.pytest.outcome == 'failure'
+            shell: bash -el {0}
+            run: |
+              python - <<'PY'
+              from pathlib import Path
+              from xml.etree import ElementTree
+              import os
+
+              # Surface failed test messages on the GitHub check.
+              report = Path(os.environ["RUNNER_TEMP"]) / "pytest.xml"
+              if report.is_file():
+                  for case in ElementTree.parse(report).iter("testcase"):
+                      for result in case:
+                          if result.tag not in {"error", "failure"}:
+                              continue
+                          detail = result.get("message", "")[-1500:]
+                          message = f'{case.get("name")}: {detail}'
+                          escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                          print(f"::error::{escaped}")
+              PY
