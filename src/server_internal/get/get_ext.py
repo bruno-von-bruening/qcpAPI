@@ -42,7 +42,9 @@ def get_objects(session, the_object, filters: dict={}):
         message=f"Could not get the entries for property {the_object.__name__}: {ex}"
         raise Exception(message)
 from orm_import.database_declaration import (
-    Compound, Conformation, FCHK_File, Molecular_Polarizability,
+    Compound, Conformation, FCHK_File, Hirshfeld_Partitioning,
+    ISA_Weights, KLD_calculation, Molecular_Polarizability, Wave_Function,
+    grid_setup,
 )
 
 @val_call
@@ -69,6 +71,30 @@ def make_production_data(data:return_data)->return_data:
             if fchk is None:
                 raise ValueError(f"Missing FCHK file for {data.record.wave_function_id}")
             data.sub_entries[FCHK_File.__name__] = fchk
+        # KLD needs all records required to evaluate and identify its grid.
+        elif is_record_type(data.record, KLD_calculation):
+            partitioning = data.record.partitioning
+            if partitioning is None:
+                raise ValueError(f"Missing partitioning for {data.record.part_id}")
+            wave_function = partitioning.wave_function
+            if wave_function is None:
+                raise ValueError(f"Missing wavefunction for {partitioning.wave_function_id}")
+            fchk = wave_function.wave_function_file
+            if fchk is None:
+                raise ValueError(f"Missing FCHK file for {partitioning.wave_function_id}")
+            weights = partitioning.isa_weights
+            if weights is None:
+                raise ValueError(f"Missing ISA weights for {partitioning.id}")
+            grid = data.record.grid_setup
+            if grid is None:
+                raise ValueError(f"Missing grid setup for {data.record.grid_hash}")
+            data.sub_entries.update({
+                Hirshfeld_Partitioning.__name__: partitioning,
+                ISA_Weights.__name__: weights,
+                Wave_Function.__name__: wave_function,
+                FCHK_File.__name__: fchk,
+                grid_setup.__name__: grid,
+            })
         #elif UNIQUE_NAME==NAME_IDSURF:
         #    wfn_file=record.wave_function.wave_function_file
         #    fchk_file=wfn_file.full_path
@@ -183,6 +209,8 @@ def create_new_worker(session, request, property, method=None, for_production=Tr
         elif NAME_DISPOL == UNIQUE_NAME:
             prop_args={}
         elif NAME_MOLPOL == UNIQUE_NAME:
+            prop_args={}
+        elif the_object.__name__ == "KLD_calculation":
             prop_args={}
         else:
             raise Exception(f"Cannot process property \'{property}\'")

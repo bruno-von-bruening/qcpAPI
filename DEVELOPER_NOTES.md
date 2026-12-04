@@ -1,5 +1,6 @@
 # CLEANUPS
 - [ ] put all the client stuff into an own folder (e.g. run_routines under client)
+- [ ] avoid all the pydantic basemodel warnings!
 
 # CI tests
 The macOS workflow runs `pytest` for pushes with `[run-tests]` in the commit message. See [CI tests in the README](README.md#ci-tests) for local and scientific-worker runs.

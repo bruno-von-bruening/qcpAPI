@@ -91,6 +91,18 @@ def main(
                 return False
             with TemporaryDirectory(dir=meta_info["target_dir"]) as staging:
                 registry = ChainRegistry(address, Path(staging))
+                # KLD uses a composite key and its dedicated result upload path.
+                if type(data.record).__name__ == "KLD_calculation":
+                    from orm_import.database_declaration import grid_setup
+
+                    for entry in data.sub_entries.values():
+                        registry.register(entry)
+                    grid = registry.resolve(grid_setup, data.record.grid_hash)
+                    tracker, result = get_from_old_results(
+                        data.record, grid, registry, data.worker_id, meta_info
+                    )
+                    push_kld_result(address, result, tracker)
+                    return True
                 if len(property_chain) > 1:
                     from orm_import.database_declaration import grid_setup
 

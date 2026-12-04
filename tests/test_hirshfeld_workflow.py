@@ -194,9 +194,11 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     assert moment_file.content, f"Missing moment file contents for {result['id']}"
 
 
-def check_kld_population(config, wave_function_id):
+def check_kld_population(address, config, wave_function_id):
     from sqlmodel import Session, create_engine, select
-    from orm_import.database_declaration import KLD_calculation, grid_setup
+    from orm_import.database_declaration import (
+        FCHK_File, ISA_Weights, KLD_calculation, grid_setup,
+    )
 
     engine = create_engine(f"sqlite:///{config.parent / 'hirshfeld.db'}")
     def snapshot():
@@ -249,6 +251,49 @@ def check_kld_population(config, wave_function_id):
     assert after.keys() - before.keys() == {(p, hashes[2]) for p in part_ids}
     assert all(after[p, hashes[2]]["status"] == RecordStatus.pending for p in part_ids)
 
+    weights = [
+        ISA_Weights(
+            id=part_id,
+            coordinates_of_sites="0 0 0 0 0 0",
+            types_of_sites="H H",
+            functions_per_site="1 1",
+            decay_factors="1 1",
+            decay_orders="1 1",
+            normalizations="1 1",
+            coefficients="1 1",
+            initial_coefficients=None,
+        )
+        for part_id in part_ids
+    ]
+    fchk = FCHK_File(
+        id=wave_function_id,
+        hostname="test",
+        path_to_container="/tmp",
+        path_in_container="/tmp/test.fchk",
+        file_name="test.fchk",
+    )
+    with Session(engine) as session:
+        session.add_all([*weights, fchk])
+        session.commit()
+
+    response = requests.get(
+        f"{address}/get_next/KLD_calculation",
+        params={"for_production": True},
+        timeout=10,
+    )
+    response.raise_for_status()
+    job = response.json()
+    assert job["record_type"] == "KLD_calculation"
+    sub_entries = job["sub_entries"]
+    assert {
+        "Hirshfeld_Partitioning", "ISA_Weights", "Wave_Function", "FCHK_File", "grid_setup",
+    } <= sub_entries.keys()
+    assert sub_entries["Hirshfeld_Partitioning"]["id"] == job["record"]["part_id"]
+    assert sub_entries["ISA_Weights"]["id"] == job["record"]["part_id"]
+    assert sub_entries["Wave_Function"]["id"] == wave_function_id
+    assert sub_entries["FCHK_File"]["id"] == wave_function_id
+    assert sub_entries["grid_setup"]["grid_hash"] == job["record"]["grid_hash"]
+
 
 @contextmanager
 def workflow_server(work_dir, environment=None):
@@ -280,7 +325,7 @@ def test_h2_populates_missing_kld_jobs(tmp_path):
     with workflow_server(tmp_path) as (address, config):
         conformation_id = populate_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
-        check_kld_population(config, wave_function_id)
+        check_kld_population(address, config, wave_function_id)
 
 
 @pytest.fixture
@@ -354,7 +399,7 @@ def main():
         if args.through == "wave-function-record":
             return
         if args.through == "kld-population":
-            check_kld_population(config, wave_function_id)
+            check_kld_population(address, config, wave_function_id)
             return
         checkpoint = compute_wave_function(address, config, wave_function_id)
         if args.through in {"partitioning", "kld"}:
