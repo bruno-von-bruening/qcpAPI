@@ -78,6 +78,7 @@ jobs:
               from pathlib import Path
               from xml.etree import ElementTree
               import os
+              import re
 
               # Surface failed test messages on the GitHub check.
               report = Path(os.environ["RUNNER_TEMP"]) / "pytest.xml"
@@ -86,7 +87,12 @@ jobs:
                       for result in case:
                           if result.tag not in {"error", "failure"}:
                               continue
-                          detail = result.get("message", "")[-1500:]
+                          lines = (line.strip() for line in "".join(result.itertext()).splitlines())
+                          errors = dict.fromkeys(line for line in lines if re.search(
+                              r"error:|exception:|not found|illegal option|failed|traceback", line, re.I
+                          ))
+                          detail = "\n".join(line[:350] for line in list(errors)[-24:])[-6000:]
+                          detail = detail or result.get("message", "")[:1500]
                           message = f'{case.get("name")}: {detail}'
                           escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
                           print(f"::error::{escaped}")
