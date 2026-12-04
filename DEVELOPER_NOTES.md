@@ -40,3 +40,9 @@ WORKAROUND:
 Maybe I should introduce a hash that describes slqmodel classes (as the package might change but not necessarily the
 table that matter...)
 
+# Code tags
+For every code I run there should be a --version hash (needs to be managed locally by the code) and should have all the
+information to reproduce this package:
+* So for python github project use the current commit_hash!
+* For run_camcasp I wonder if would also have to manage camcasp version.. leave that for now though.
+
