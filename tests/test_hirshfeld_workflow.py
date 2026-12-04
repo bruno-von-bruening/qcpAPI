@@ -1,6 +1,7 @@
 """Run the H2 Hirshfeld workflow against an isolated QCP API server."""
 
 import argparse
+from contextlib import contextmanager
 import io
 import gzip
 import lzma
@@ -15,6 +16,7 @@ import sys
 import tarfile
 from tempfile import mkdtemp
 
+import pytest
 import requests
 import yaml
 from qcp_global_utils.shell_processes.execution import run_shell_command
@@ -31,11 +33,12 @@ H2_INCHIKEY = "UFHFLCQGNIYNRP-UHFFFAOYSA-N"
 
 
 def run_cli(config, command, table, *args):
+    # Run the checkout's CLI with the same Python as the test.
     source_paths = [str(ROOT / "src")]
     if pythonpath := os.environ.get("PYTHONPATH"):
         source_paths.append(pythonpath)
     argv = [
-        "env", f"PYTHONPATH={os.pathsep.join(source_paths)}", "timeout", "120",
+        "env", f"PYTHONPATH={os.pathsep.join(source_paths)}",
         sys.executable, str(ROOT / "bin" / "qcp_server.py"), command,
         "--config", str(config), "-p", table, *args,
     ]
@@ -237,23 +240,15 @@ def check_kld_population(config, wave_function_id):
     assert all(after[p, hashes[2]]["status"] == RecordStatus.pending for p in part_ids)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, help="Optional YAML with worker environments")
-    parser.add_argument(
-        "--through",
-        choices=("geometry", "wave-function-record", "wave-function", "partitioning", "kld", "kld-population"),
-        default="partitioning",
-    )
-    args = parser.parse_args()
+@contextmanager
+def workflow_server(work_dir, worker_config_path=None):
+    # Load worker settings only for runs that request them.
     environment = {}
-    if args.config:
-        worker_config = load_worker_config(str(args.config.resolve()))
+    if worker_config_path is not None:
+        worker_config = load_worker_config(str(worker_config_path.resolve()))
         environment = worker_config.model_dump()["environment"]
 
-    scratch_root = ROOT / "tests" / "scratch"
-    scratch_root.mkdir(exist_ok=True)
-    work_dir = Path(mkdtemp(prefix="hirshfeld-run-", dir=scratch_root))
+    # Give each run its own database, storage, and loopback address.
     database = work_dir / "hirshfeld.db"
     (work_dir / "scratch").mkdir()
     (work_dir / "storage").mkdir()
@@ -273,6 +268,48 @@ def main():
 
     print(f"Workflow database: {database}", flush=True)
     with start_server(str(config)):
+        yield address, config
+
+
+def test_h2_populates_missing_kld_jobs(tmp_path):
+    # Exercise the CLI and database without running a scientific worker.
+    with workflow_server(tmp_path) as (address, config):
+        conformation_id = populate_geometry(address, config)
+        wave_function_id = populate_wave_function(address, config, conformation_id)
+        check_kld_population(config, wave_function_id)
+
+
+@pytest.mark.parametrize("with_kld", [False, True], ids=["partitioning-only", "with-kld"])
+def test_h2_computes_partitioning(tmp_path, with_kld):
+    # External scientific workers are optional for local pytest runs.
+    worker_config_path = os.environ.get("QCPAPI_WORKER_CONFIG")
+    if not worker_config_path:
+        pytest.skip("Set QCPAPI_WORKER_CONFIG to run the scientific workers")
+
+    # Compute a checkpoint, then verify the selected partitioning workflow.
+    with workflow_server(tmp_path, Path(worker_config_path)) as (address, config):
+        conformation_id = populate_geometry(address, config)
+        wave_function_id = populate_wave_function(address, config, conformation_id)
+        checkpoint = compute_wave_function(address, config, wave_function_id)
+        compute_partitioning(address, config, wave_function_id, checkpoint if with_kld else None)
+
+
+def main():
+    # Keep the standalone command for inspecting individual workflow stages.
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="Optional YAML with worker environments")
+    parser.add_argument(
+        "--through",
+        choices=("geometry", "wave-function-record", "wave-function", "partitioning", "kld", "kld-population"),
+        default="partitioning",
+    )
+    args = parser.parse_args()
+
+    # Keep standalone output available for inspection after the server stops.
+    scratch_root = ROOT / "tests" / "scratch"
+    scratch_root.mkdir(exist_ok=True)
+    work_dir = Path(mkdtemp(prefix="hirshfeld-run-", dir=scratch_root))
+    with workflow_server(work_dir, args.config) as (address, config):
         conformation_id = populate_geometry(address, config)
         if args.through == "geometry":
             return

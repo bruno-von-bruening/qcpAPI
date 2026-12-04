@@ -24,11 +24,10 @@ jobs:
             with:
               fetch-depth: 1
 
-          - name: Build env files with HTTPS + PAT for CI
+          - name: Build the CI environment file with HTTPS
             shell: bash
             run: |
               sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/qcpAPI_env.yaml > install/qcpAPI_env_ci.yaml
-              sed 's#git@github.com:#https://github.com/#g' install/clone_run_psi4.sh > install/clone_run_psi4_ci.sh
 
           - name: Authenticate git for private dependencies
             shell: bash
@@ -46,15 +45,7 @@ jobs:
             shell: bash -el {0}
             run: pip install .
 
-          - name: Install conda environment for run_psi4 with HTTPS + PAT for CI
+          - name: Run pytest
+            timeout-minutes: 4
             shell: bash -el {0}
-            run: | 
-              cd install && bash clone_run_psi4_ci.sh && cd run_psi4*/ 
-              sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/run_psi4_env.yaml > install/run_psi4_env_ci.yaml
-              conda env update -f install/run_psi4_env_ci.yaml -n run_psi4_newpar
-
-          - name: Run test script
-            shell: bash -el {0}
-            run: |
-              cd tests/molpol_run
-              python test.py
+            run: pytest

@@ -29,4 +29,5 @@ version_file = "src/qcpAPI/_version.py"
 requires = ["setuptools>=80", "wheel", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
 
-
+[tool.pytest.ini_options]
+testpaths = ["tests"]

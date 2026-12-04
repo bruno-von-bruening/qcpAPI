@@ -1,7 +1,5 @@
 # CI tests
-One tests that checks if after pushing the molecular polarizabilities could be produced when installing through conda
-environment file. Currently run by hand (could implement it on commit, which requires a bit more work to make sure the
-new environment (not the old is checked)).
+The macOS workflow runs `pytest` for pushes with `[run-tests]` in the commit message. See [CI tests in the README](README.md#ci-tests) for local and scientific-worker runs.
 
 # Client
 ```python
@@ -46,3 +44,5 @@ information to reproduce this package:
 * So for python github project use the current commit_hash!
 * For run_camcasp I wonder if would also have to manage camcasp version.. leave that for now though.
 
+# Tests
+The default suite is intended to finish in under five minutes. Set `QCPAPI_WORKER_CONFIG` to include the scientific calculation tests.
