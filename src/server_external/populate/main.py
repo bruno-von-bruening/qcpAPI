@@ -88,7 +88,10 @@ def main(
 ):
     """ Switch dependant on which property to compute"""
     if isinstance(prop, str):
-        prop=get_object_for_tag(prop)
+        prop=get_object_for_tag("KLD_calculation" if prop.lower() == "kld" else prop)
+
+    if prop.__name__ == "KLD_calculation":
+        return post_populate(make_url(address, "populate/KLD_calculation", {}), json={})
 
     content, content_file= ( process_arguments(filenames)
                             if len(filenames)>0 else (None, None) )

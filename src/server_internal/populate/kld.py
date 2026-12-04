@@ -4,7 +4,7 @@ import json
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, FiniteFloat
-from sqlalchemy import update
+from sqlalchemy import insert, select, true, update
 from sqlalchemy.exc import IntegrityError
 
 from orm_import.database_declaration import Hirshfeld_Partitioning
@@ -27,6 +27,23 @@ class KLDResult(BaseModel):
     KLD_local: list[FiniteFloat]
     KLD_local_aniso: list[FiniteFloat]
     run_summary: KLDRunSummary | None = None
+
+
+def populate_missing_kld(session):
+    """Enqueue missing partitioning/grid pairs in the server's SQLite database."""
+    from orm_import.database_declaration import KLD_calculation, grid_setup
+
+    pairs = (select(Hirshfeld_Partitioning.id, grid_setup.grid_hash)
+             .select_from(Hirshfeld_Partitioning).join(grid_setup, true()))
+    existing = select(KLD_calculation.part_id, KLD_calculation.grid_hash)
+    missing = pairs.except_(existing).subquery()
+    statement = insert(KLD_calculation.__table__).from_select(
+        ["part_id", "grid_hash"], select(missing.c.id, missing.c.grid_hash)
+    )
+    result = session.execute(statement)
+    count = result.rowcount
+    session.commit()
+    return {"counts": {"populated": count}, "message": f"Populated {count} pending KLD jobs."}
 
 
 def populate_kld(session, data):

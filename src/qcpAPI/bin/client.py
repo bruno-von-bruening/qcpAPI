@@ -16,7 +16,7 @@ def main(argv=None):
     parser=add_client_args(parser, require_config=True)
     parser.add_argument(
         "--property", "-p", dest="property_chain", nargs="+", required=True,
-        help="Property to request, optionally followed by a dependent property (e.g. part kld)",
+        help="Property to request. Use part for partitioning followed by KLD, or part_nokld for partitioning alone.",
     )
     adar=parser.add_argument
 
@@ -69,16 +69,19 @@ def main(argv=None):
 
     check_dir_exists(target_dir)
 
-    prop_chain=args.property_chain
-    if 'part' in prop_chain:
-        if not 'kld' in prop_chain:
-            prop_chain.append('kld')
+    prop_chain = args.property_chain
+    if 'part_nokld' in prop_chain:
+        if len(prop_chain) != 1:
+            parser.error('part_nokld must be requested on its own')
+        prop_chain = ['part']
+    elif prop_chain == ['part']:
+        prop_chain = ['part', 'kld']
 
     main_internal(
         config_file, 
         num_threads, memory,
         max_iter, delay, target_dir=target_dir, do_test=do_test,
-        property_chain=args.property_chain, method=method
+        property_chain=prop_chain, method=method
     )
 if __name__ == "__main__":
     main()

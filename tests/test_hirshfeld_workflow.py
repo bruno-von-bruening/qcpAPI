@@ -114,8 +114,8 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     assert partitioning["method"] == "MBIS"
 
     scratch = str(config.parent / "scratch")
-    followup = ["kld"] if checkpoint is not None else []
-    run_cli(config, "client", table, *followup, "--method", "MBIS", "--target_dir", scratch, "--test")
+    property_tag = "part" if checkpoint is not None else "part_nokld"
+    run_cli(config, "client", property_tag, "--method", "MBIS", "--target_dir", scratch, "--test")
     result = get_record(address, table, partitioning["id"])
     assert result["status"] == RecordStatus.succeeded, result
     if "KLD" in Hirshfeld_Partitioning.model_fields:
@@ -176,6 +176,9 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         assert summary["main_record"]["KLD"] == stored[1]
         assert summary["run_summary"]["timings"] == kld["timings"]
         assert not list(Path(scratch).glob("Hirshfeld_Partitioning_*wid-*"))
+    else:
+        with sqlite3.connect(config.parent / "hirshfeld.db") as database:
+            assert database.execute("SELECT COUNT(*) FROM kld_calculation").fetchone() == (0,)
     weights = get_record(address, "ISA_Weights", result["id"])
     assert weights["types_of_sites"].split() == ["H", "H"]
     moments = get_record(address, "Distributed_Multipoles", result["id"])
@@ -187,12 +190,59 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     assert moment_file.content, f"Missing moment file contents for {result['id']}"
 
 
+def check_kld_population(config, wave_function_id):
+    from sqlmodel import Session, create_engine, select
+    from orm_import.database_declaration import KLD_calculation, grid_setup
+
+    engine = create_engine(f"sqlite:///{config.parent / 'hirshfeld.db'}")
+    def snapshot():
+        with Session(engine) as session:
+            return {(row.part_id, row.grid_hash): row.model_dump()
+                    for row in session.exec(select(KLD_calculation))}
+
+    with Session(engine) as session:
+        parts = [Hirshfeld_Partitioning(method=method, basis=basis, wave_function_id=wave_function_id)
+                 for method, basis in [("MBIS", None), ("LISA", "a"), ("LISA", "b")]]
+        part_ids = [part.id for part in parts]
+        session.add_all(parts)
+        session.commit()
+
+    run_cli(config, "populate", "kld")
+    assert snapshot() == {}  # No grids yet.
+    grids = [grid_setup(radial_points=n) for n in (100, 200, 300)]
+    hashes = [grid.grid_hash for grid in grids]
+    with Session(engine) as session:
+        session.add_all(grids[:2])
+        session.commit()
+    run_cli(config, "populate", "kld")
+    first = snapshot()
+    assert set(first) == {(p, g) for p in part_ids for g in hashes[:2]}
+    assert all(row["status"] == RecordStatus.pending for row in first.values())
+
+    with Session(engine) as session:
+        completed = session.get(KLD_calculation, (part_ids[0], hashes[0]))
+        completed.status = RecordStatus.succeeded
+        completed.KLD = 0.25
+        session.commit()
+    before = snapshot()
+    run_cli(config, "populate", "kld")
+    assert snapshot() == before
+    with Session(engine) as session:
+        session.add(grids[2])
+        session.commit()
+    run_cli(config, "populate", "kld")
+    after = snapshot()
+    assert {key: after[key] for key in before} == before
+    assert after.keys() - before.keys() == {(p, hashes[2]) for p in part_ids}
+    assert all(after[p, hashes[2]]["status"] == RecordStatus.pending for p in part_ids)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="Optional YAML with worker environments")
     parser.add_argument(
         "--through",
-        choices=("geometry", "wave-function-record", "wave-function", "partitioning", "kld"),
+        choices=("geometry", "wave-function-record", "wave-function", "partitioning", "kld", "kld-population"),
         default="partitioning",
     )
     args = parser.parse_args()
@@ -228,6 +278,9 @@ def main():
             return
         wave_function_id = populate_wave_function(address, config, conformation_id)
         if args.through == "wave-function-record":
+            return
+        if args.through == "kld-population":
+            check_kld_population(config, wave_function_id)
             return
         checkpoint = compute_wave_function(address, config, wave_function_id)
         if args.through in {"partitioning", "kld"}:

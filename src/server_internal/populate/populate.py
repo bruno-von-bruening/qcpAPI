@@ -6,7 +6,7 @@ from .prepare_populate import register_code
 
 from fastapi import Query
 from .body import generic_populate, gen_prepare_records_switch
-from .kld import populate_kld
+from .kld import populate_kld, populate_missing_kld
 
 @val_call
 def populate_main(
@@ -62,8 +62,10 @@ def populate_functions(app, SessionDep):
         try:
             if object.lower() == "code":
                 return register_code(session, json)
-            obj=get_object_for_tag(object)
+            obj=get_object_for_tag("KLD_calculation" if object.lower() == "kld" else object)
             if obj.__name__ == "KLD_calculation":
+                if not json:
+                    return populate_missing_kld(session)
                 return populate_kld(session, json)
             if obj == Hirshfeld_Partitioning:
                 if ids == "all":
