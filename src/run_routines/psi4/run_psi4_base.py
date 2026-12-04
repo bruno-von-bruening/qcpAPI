@@ -18,7 +18,7 @@ def run_psi4_base(
         geom:geometry,
         job_tag: job_opts,
         code: Code,
-        max_iter=150, 
+        max_iter: int | None = None,
         extra_cmdln_opts: dict={},
 ) -> Tuple[Tracker, Wave_Function, my_run_data]:
     """ Run a basic psi4 calculation according to the specified job type
@@ -31,7 +31,7 @@ def run_psi4_base(
             wfn_record,tracker = compute_core(
                 python, psi4_script,
                 wfn_record, code, super_record,
-                geom, job_tag, tracker, extra_cmdln_opts,
+                geom, job_tag, tracker, extra_cmdln_opts, max_iter=max_iter,
             )
         except Exception as ex: my_exception(f"Could not compute wave function",  ex)
 

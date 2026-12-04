@@ -1,5 +1,6 @@
 from . import *
 from orm_import.utils import get_object_for_tag
+from util.sql_util import is_record_type
 
 class return_data(myBaseModel):
     worker_id: str
@@ -40,15 +41,14 @@ def get_objects(session, the_object, filters: dict={}):
     except Exception as ex:
         message=f"Could not get the entries for property {the_object.__name__}: {ex}"
         raise Exception(message)
-from orm_import.database_declaration import Molecular_Polarizability, Compound, Conformation
+from orm_import.database_declaration import (
+    Compound, Conformation, FCHK_File, Molecular_Polarizability,
+)
 
 @val_call
 def make_production_data(data:return_data)->return_data:
     try:
-        def ident(one:SQLModel, two:SQLModelMetaclass):
-            return type(one).__name__==two.__name__
-        
-        if ident(data.record, Molecular_Polarizability):
+        if is_record_type(data.record, Molecular_Polarizability):
             wfn=data.record.wave_function
             conf=wfn.conformation
             comp=conf.compound
@@ -58,10 +58,17 @@ def make_production_data(data:return_data)->return_data:
                 Conformation.__name__   :conf,
                 Code.__name__          :data.record.code_entry,
             })
-        #elif UNIQUE_NAME==NAME_WFN:
-        #    production_data={}
-        #elif UNIQUE_NAME==NAME_PART:
-        #    production_data={}
+        elif is_record_type(data.record, Wave_Function):
+            conformation = data.record.conformation
+            data.sub_entries.update({
+                Compound.__name__: conformation.compound,
+                Conformation.__name__: conformation,
+            })
+        elif is_record_type(data.record, Hirshfeld_Partitioning):
+            fchk = data.record.wave_function.wave_function_file
+            if fchk is None:
+                raise ValueError(f"Missing FCHK file for {data.record.wave_function_id}")
+            data.sub_entries[FCHK_File.__name__] = fchk
         #elif UNIQUE_NAME==NAME_IDSURF:
         #    wfn_file=record.wave_function.wave_function_file
         #    fchk_file=wfn_file.full_path
@@ -160,7 +167,7 @@ def create_new_worker(session, request, property, method=None, for_production=Tr
         elif UNIQUE_NAME==NAME_PART:
             # Get result
             #object=Hirshfeld_Partitioning
-            prop_args={'method':method}
+            prop_args = {"method": method.upper()} if method else {}
         elif    NAME_IDSURF == UNIQUE_NAME:
             #object=IsoDens_Surface
             prop_args={}

@@ -53,7 +53,6 @@ class molecular_radial_basis(molecular_radial_basis):
             ('decay_orders','exponent_orders'),
             ('normalizations','normalizations'),
             ('coefficients','coefficients'),
-            ('initial_coefficiens','initial_coefficients'),
             ('functions_per_site','length_of_contracted'),
         ])
 
@@ -69,6 +68,8 @@ class molecular_radial_basis(molecular_radial_basis):
         sol_dic.update(dict( [
                 (k, [ x[the_map[k]] for x in shape_functions ]) for k in the_map.keys()
         ]))
+        initials = [shape.get("initial_coefficients") for shape in shape_functions]
+        sol_dic["initial_coefficients"] = initials if all(value is not None for value in initials) else None
 
         return sol_dic
 

@@ -99,7 +99,10 @@ object_mapper.update({
 })
 
 for k,v in object_mapper.items():
-    found=[ kk for kk,v2 in names.items() if kk.lower() == k.lower() ]
+    found = [
+        tag for tag in names
+        if tag.lower() == k.lower() or object_mapper.get(tag) is v
+    ]
     assert len(found)<=1, f"Duplicate key found in object mapper: {k} in {found}"
     if len(found)==1:
         names[found[0]].append(v.__name__)

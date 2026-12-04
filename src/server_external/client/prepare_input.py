@@ -1,9 +1,14 @@
+from pathlib import Path
+
 from . import *
+from .registry import ChainRegistry
 
 from .util import get_python_exc_and_script
 
 from run_routines.wave_function.run_wfn import compute_wave_function
 from run_routines.pol.run_pol import compute_polarizability_psi4
+from run_routines.part.run_partitioning import exc_partitioning
+from util.sql_util import is_record_type
 
 from qcp_objects.objects.properties import geometry
 
@@ -73,24 +78,12 @@ def get_geometry(compound:Compound,conformation:Conformation)-> geometry:
     except Exception as ex: raise Exception(f"Could not get geometry into shape! {ex}")
 
 
-def prepare_wfn_script(tracker:Tracker, record:sqlmodel_meta, max_iter=None):
-    serv_adr=tracker.server_address
-    config_file=tracker.config_file
-    
-    from qcp_objects.objects.properties import geometry
-
-    # Get geometry
-    id=record.conformation_id
-    # conf_id_key='conformation_id'
-    # assert conf_id_key in record.keys()
-    # id=record[conf_id_key]
-    geom=get_geometry(id)
-
-    tag='run_psi4'
-    python_exc, psi4_script=get_python_exc_and_script(config_file,tag)
-
-    script=partial(compute_wave_function, python_exc, psi4_script, geom=geom, max_iter=max_iter)
-    return script
+def prepare_wfn_script(
+    tracker: Tracker, *, compound: Compound, conformation: Conformation, max_iter=None
+):
+    geom = get_geometry(compound, conformation)
+    python_exc, psi4_script = get_python_exc_and_script(tracker.config_file, "run_psi4")
+    return partial(compute_wave_function, python_exc, psi4_script, geom=geom, max_iter=max_iter)
 
 @val_call
 def prepare_molpol_script(tracker:Tracker, record:SQLModel, code:Code, conformation, compound, wave_function):
@@ -103,17 +96,20 @@ def prepare_molpol_script(tracker:Tracker, record:SQLModel, code:Code, conformat
     else:
         raise Exception(f"Requested unkown code: {record.code}")
 
-def prepare_part_script(config_file, record, serv_adr, max_iter=None):
+def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
+    checkpoint = registry.checkpoint(record.wave_function_id, Path(tracker.working_dir))
+    python, horton_script = get_python_exc_and_script(tracker.config_file, "horton")
+    return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint)
 
-    def get_wave_function_file(id):
-        request_code=f"{serv_adr}/get/FCHK_File?ids={id}"
-        response=requests.get(request_code)
-        status_code=response.status_code
-        if status_code!=HTTPStatus.OK:
-            raise Exception(f"Failed to get fchk (request={request_code} status_code={status_code}, error={response.text})")
-        fchk_info=response.json()['json']['entries']
-        assert len(fchk_info)==1, f"Did not found exately one FCHK_file for {id}: {fchk_info}"
 
+
+def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry, grid=None):
+    from run_routines.kld import run_kld
+
+    partitioning = registry.resolve(Hirshfeld_Partitioning, record.part_id)
+    checkpoint = registry.checkpoint(partitioning.wave_function_id, Path(tracker.working_dir))
+    weights = registry.resolve(ISA_Weights, record.part_id)
+    return partial(run_kld, record, checkpoint, weights, grid)
 
 
 # def must_be_wave_function(v):
@@ -129,7 +125,7 @@ def prepare_part_script(config_file, record, serv_adr, max_iter=None):
 # sqlmodel_inst = Annotated[, BeforeValidator(must_be_wave_function)]
 
 @val_call
-def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None=None) -> Callable:
+def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, registry) -> Callable:
 
     config_file=tracker.config_file
     serv_adr=tracker.server_address
@@ -141,10 +137,18 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None=None)
     # prod_data=record[pod_key]
     # del record[prod_key]
 
-    if UNIQUE_NAME==Wave_Function.__name__:
-        script = prepare_wfn_script(tracker, results.record, max_iter=max_iter)
-    elif NAME_PART==UNIQUE_NAME:
-        script = prepare_part_script(config_file, record, serv_adr, max_iter=max_iter)
+    if is_record_type(results.record, Wave_Function):
+        conformation = registry.resolve(Conformation, results.record.conformation_id)
+        script = prepare_wfn_script(
+            tracker,
+            compound=registry.resolve(Compound, conformation.compound_id),
+            conformation=conformation,
+            max_iter=max_iter,
+        )
+    elif is_record_type(results.record, Hirshfeld_Partitioning):
+        script = prepare_part_script(tracker, results.record, registry)
+    elif UNIQUE_NAME == "KLD_calculation":
+        return prepare_kld_script(tracker, results.record, registry)
     elif UNIQUE_NAME==NAME_IDSURF:
         fchk_file=prod_data['fchk_file']
         script = prepare_idsurf_script(config_file, fchk_file=fchk_file)
@@ -162,7 +166,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None=None)
         script = prepare_espcmp_script(config_file, dmp_map_file=dmp_map_file, rho_map_file=rho_map_file)
     elif NAME_DISPOL == UNIQUE_NAME:
         script=prepare_dispol_script(config_file, prod_data, serv_adr)
-    elif NAME_MOLPOL == UNIQUE_NAME:
+    elif is_record_type(results.record, Molecular_Polarizability):
         kwargs= {}
         for k in [Compound,Conformation, Wave_Function, Code]:
             try:

@@ -1,8 +1,11 @@
 from .. import *
 import uuid
+from pathlib import Path
 
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.qcAPI_database import File_Model
+
+from ..populate.kld import KLDResult, fill_kld
 
 
 def kill_the_worker(session,worker_id):
@@ -136,7 +139,7 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
     except Exception as ex:
         my_exception(f"Could not execute {wrapper_gen_fill}:",ex)
 @val_call
-def upload_file_ext(storage_info,file, the_model, id):
+def upload_file_ext(storage_info,file, the_model, id, grid_hash=None):
     # where to drop (put info into extend_app of this function -> storage_info
     # drop_path=generate_drop_path(**storage_info)
 
@@ -178,17 +181,21 @@ def upload_file_ext(storage_info,file, the_model, id):
 
     drop_root,drop_sub_path=make_drop_directory(storage_info, the_model)
     drop_path=os.path.join(drop_root, drop_sub_path)
-    file_name=make_file_name(file, the_model, id)
+    file_key = id if grid_hash is None else f"{id}_{grid_hash}"
+    file_name=make_file_name(file, the_model, file_key)
 
     the_file=drop_file(file, drop_path, file_name=file_name)
 
     # Pack the results and return
+    key_fields = {} if grid_hash is None else {"part_id": id, "grid_hash": grid_hash}
     file_model=the_model(
         path_to_container=drop_root,
         path_in_container=drop_sub_path,
-        file_name=os.path.basename(the_file)
+        file_name=os.path.basename(the_file),
+        **key_fields,
     )
-    setattr( file_model, get_primary_key_name(the_model), id)
+    if grid_hash is None:
+        setattr(file_model, get_primary_key_name(the_model), id)
     return file_model
 
 from util.config import qcAPI_storage_info
@@ -196,6 +203,10 @@ def add_upload_functions(app, SessionDep,
     storage_info: qcAPI_storage_info # Information about storage    
 ):
     """ Http requests to be added to app """
+
+    @app.put("/fill/KLD_calculation/{part_id}/{grid_hash}")
+    async def update_kld(part_id: str, grid_hash: str, result: KLDResult, session: SessionDep):
+        return fill_kld(session, part_id, grid_hash, result)
 
     @app.put("/fill/{property}/{worker_id}")
     async def fill(
@@ -266,7 +277,8 @@ def add_upload_functions(app, SessionDep,
         the_property: str, 
         id: str,
         session: SessionDep, request: Request,
-        file: UploadFile = File(...)
+        file: UploadFile = File(...),
+        grid_hash: str | None = None,
     ):
         try:
             tracker=track_http_request()
@@ -275,8 +287,21 @@ def add_upload_functions(app, SessionDep,
             the_model=get_object_for_tag(the_property)
             assert issubclass( the_model, File_Model ), f"{the_model} is not a subclass of {File_Model}"
 
+            key = id
+            if the_model.__name__ == "KLD_calculation_Run_Files":
+                from orm_import.database_declaration import KLD_calculation
+
+                if any(value in {None, "", ".", ".."} or Path(value).name != value
+                       for value in (id, grid_hash)):
+                    raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, "Invalid KLD archive key")
+                key = (id, grid_hash)
+                if session.get(KLD_calculation, key) is None:
+                    raise HTTPException(HTTPStatus.NOT_FOUND, "KLD calculation does not exist")
+            elif grid_hash is not None:
+                raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, "Unexpected grid hash")
+
             try:
-                new_record=upload_file_ext(storage_info, file, the_model, id)
+                new_record=upload_file_ext(storage_info, file, the_model, id, grid_hash)
             except Exception as ex: my_exception(f"Could not create the file", ex)
             finally: file.file.close()
 
@@ -284,7 +309,7 @@ def add_upload_functions(app, SessionDep,
             # - prev_record.delete
             try:
                 #new_record.timestamp = datetime.datetime.now().timestamp()
-                prev_record = session.get(the_model, id)
+                prev_record = session.get(the_model, key)
                 if prev_record is not None:
                     update_record(session, prev_record, new_record)
                     # In case the old file had a different name delete it!

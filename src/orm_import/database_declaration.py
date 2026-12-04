@@ -32,7 +32,16 @@ from qcp_orm.linked_tables.linked_tables import (
 )
 
 
+from qcp_orm.linked_tables import linked_tables as _linked_tables
 from qcp_orm.tables.meta import Meta, Code
+
+if hasattr(_linked_tables, "KLD_calculation"):
+    KLD_calculation = _linked_tables.KLD_calculation
+    grid_setup = _linked_tables.grid_setup
+
+if hasattr(_linked_tables, "KLD_calculation_Run_Files"):
+    KLD_calculation_Run_Files = _linked_tables.KLD_calculation_Run_Files
+    KLD_calculation_Run_Summary = _linked_tables.KLD_calculation_Run_Summary
 
 #from qcp_orm.tables_supplementary import BASE_File
 #from sqlmodel import Field, Relationship, SQLModel

@@ -47,14 +47,9 @@ def compounds_url(
     opts={}
     return opts, the_json
 
-def partitionings_url(method:part_method_choice, basis:str|None=None,  do_test=False):
-    """ """
-    opts=dict(
-        method=method,
-        basis=basis,
-    )
-    the_json={'ids':'all'}
-    return opts, the_json
+@val_call
+def partitionings_url(method: part_method_choice, basis: str | None = None, do_test=False):
+    return {}, {"method": method, "basis": basis}
 def isodsurf_url(do_test=False):
     """"""
     if do_test:

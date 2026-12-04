@@ -143,16 +143,12 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
 
     ###
     try:
-        for k,v in mapper.items():
-            the_model=v['the_model']
-            the_entry=v['entry']
-            assert isinstance(the_entry, dict), f"Expected dictionary, got {the_entry}" 
-            test=the_model(**the_entry)
-
-        for k,v in mapper.items():
-            the_model=v['the_model']
-            the_entry=v['entry']
-            create_record(session, the_model, the_entry, update_if_exists=True, commit=True)
+        for result in mapper.values():
+            model = result["the_model"]
+            child = model.model_validate(result["entry"])
+            if child.id != entry["id"]:
+                raise ValueError(f"{model.__name__} belongs to a different partitioning")
+            session.merge(child)
     except Exception as ex: my_exception(f"Problem in populating records", ex)
     
     return tracker

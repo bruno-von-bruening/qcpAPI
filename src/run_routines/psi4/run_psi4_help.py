@@ -94,6 +94,8 @@ def job_settings(job_tag:job_opts, record:SQLModel):
                 do_moments=False,
             )
         )
+    elif job_tag == job_opts.SINGLE_POINT:
+        return dict(job_settings={})
     elif job_tag==job_opts.MOLPOL_LINEAR_RESPONSE:
         assert isinstance(record, Molecular_Polarizability)
         return dict(
@@ -114,6 +116,7 @@ def compute_core(
     job_tag:job_opts,
     tracker: Tracker,
     extra_cmdln_opts: dict,
+    max_iter: int | None = None,
 ):
 
     assert code.code=='run_psi4', f"Expected code \'run_psi4\', got: {code.code}"
@@ -128,6 +131,8 @@ def compute_core(
         raise my_exception(f"Version mismatch for run_psi4:",ex)
 
     config=config_base(tracker, geom, record)
+    if max_iter is not None:
+        config["method"].setdefault("convergence", {})["maxiter"] = max_iter
     config.update( machine_settings(tracker) )
     config.update( job_settings(job_tag, super_record) )
     config.update(

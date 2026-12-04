@@ -5,6 +5,7 @@ from enum import Enum
 
 from fastapi import Query
 from .body import generic_populate, gen_prepare_records_switch
+from .kld import populate_kld
 
 @val_call
 def populate_main(
@@ -31,6 +32,8 @@ def populate_functions(app, SessionDep):
         object: str,
         session: SessionDep,
         ids: List[str|int|Literal['all']|None]=Query(None),
+        method: str | None = None,
+        basis: str | None = None,
         # specs: str='{}', # suspect this is not needed anymore
         json: dict={},
     ):
@@ -57,8 +60,17 @@ def populate_functions(app, SessionDep):
         # Actual population
         try:
             obj=get_object_for_tag(object)
+            if obj.__name__ == "KLD_calculation":
+                return populate_kld(session, json)
+            if obj == Hirshfeld_Partitioning:
+                if ids == "all":
+                    ids = json.get("ids", ids)
+                # Accept the query parameters used by the original partitioning client.
+                json = {"method": method, "basis": basis, **json}
             messages=populate_main(obj, session, ids=ids, json=json)
             return messages
+        except HTTPException:
+            raise
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Problem in populating object of type \'{object}\': {str(ex)}")
     

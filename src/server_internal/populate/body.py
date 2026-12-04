@@ -7,6 +7,7 @@ from .prepare_populate import (
     prep_wfn_pop,
     prep_conformation_pop,
     prep_molpol_pop,
+    prep_part_pop,
 )
 
 @val_call
@@ -25,6 +26,8 @@ def gen_prepare_records_switch(
         func=prep_wfn_pop
     elif model==Molecular_Polarizability:
         func=prep_molpol_pop
+    elif model == Hirshfeld_Partitioning:
+        func = prep_part_pop
     else: raise NotImplementedError(f"Did not implement prepare_records for model: {model.__name__}")
 
     try:

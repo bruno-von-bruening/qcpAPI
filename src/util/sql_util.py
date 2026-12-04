@@ -21,6 +21,12 @@ def sqlmodel_formatter(input):
 pdtc_sql_row=Annotated[dict, BeforeValidator(sqlmodel_formatter)]
 from sqlmodel.main import SQLModelMetaclass
 
+
+def is_record_type(record: SQLModel, model: type[SQLModel]) -> bool:
+    """Match a record to a SQLModel class by its concrete class name."""
+    return type(record).__name__ == model.__name__
+
+
 @val_call
 def get_primary_key_name(obj:Union[SQLModel,SQLModelMetaclass]):
 

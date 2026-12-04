@@ -1,3 +1,10 @@
+from pathlib import Path
+from socket import gethostname
+import tarfile
+from tempfile import TemporaryDirectory
+
+import yaml
+
 
 from . import *
 
@@ -5,7 +12,7 @@ from orm_import.qcAPI_database import RecordStatus
 
 
 from receiver.get_request import upload_file
-from util.sql_util import get_primary_key
+from util.sql_util import get_primary_key, is_record_type
 
 
 
@@ -50,20 +57,18 @@ def process_job_results(tracker:Tracker,results:job_results, serv_adr, worker_id
 
     import socket
     socket.gethostname()
-    run_data_model=get_object_for_tag(f"{the_model.__name__}_Run_Summary")
-    track_data=tracker.model_dump(for_database=True)
-    # walltime_worker=track_data.pop('elapsed_time')
-    # track_data['walltime_worker']=walltime_worker
-    
-    run_data=run_data_model(
-        **track_data,
-        **results.run_data.resource_usage,
-        id=get_primary_key(record),
-    )
-
-    results.sub_entries.update({
-        run_data_model.__name__: run_data
-    })
+    # Wave-function and partitioning runs have archives and no run-summary tables.
+    if not (
+        is_record_type(record, Wave_Function)
+        or is_record_type(record, Hirshfeld_Partitioning)
+    ):
+        run_data_model = get_object_for_tag(f"{the_model.__name__}_Run_Summary")
+        run_data = run_data_model(
+            **tracker.model_dump(for_database=True),
+            **results.run_data.resource_usage,
+            id=get_primary_key(record),
+        )
+        results.sub_entries[run_data_model.__name__] = run_data
 
     # The entry should correspond to a SQLModel class
     # the_model=get_object_for_tag(UNIQUE_NAME)
@@ -211,3 +216,42 @@ def process_job_results(tracker:Tracker,results:job_results, serv_adr, worker_id
             except Exception as ex:
                 warn(f"Problem in deleting job run directory ({os.path.realpath(run_dir)}). This is not critical but if these directories are not cleaned this will polute the fiel system")
             print(f"Deleted job run directory: {os.path.realpath(run_dir)}")
+
+
+def populate_kld(address, record, grid):
+    response = requests.post(
+        f"{address}/populate/KLD_calculation",
+        json={"part_id": record.part_id, "grid": grid.model_dump(mode="json")},
+    )
+    response.raise_for_status()
+    record.status = RecordStatus(response.json()["status"])
+
+
+def push_kld_result(address, record, tracker):
+    from orm_import.database_declaration import KLD_calculation_Run_Files
+
+    directory = Path(tracker.working_dir)
+    result_file = directory / "RESULTS_KLD.yaml"
+    timings = yaml.safe_load(result_file.read_text())["timings"]
+    data = record.model_dump(mode="json", include={"KLD", "KLD_local", "KLD_local_aniso"})
+    data["run_summary"] = {
+        **tracker.model_dump(for_database=True), "timings": timings, "machine": gethostname(),
+    }
+    (directory / "results_for_database.json").write_text(
+        json.dumps({"main_record": record.model_dump(mode="json"),
+                    "run_summary": data["run_summary"]}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    with TemporaryDirectory(dir=directory) as temporary:
+        archive = Path(temporary) / "kld.tar.xz"
+        with tarfile.open(archive, "w:xz") as bundle:
+            for filename in ("results_for_database.json", "RESULTS_KLD.yaml",
+                             "KLD.yaml", "solution.json", "kld.out", "kld.err"):
+                bundle.add(directory / filename, arcname=filename, recursive=False)
+        upload_file(address, KLD_calculation_Run_Files, record.part_id, str(archive),
+                    grid_hash=record.grid_hash)
+    response = requests.put(
+        f"{address}/fill/KLD_calculation/{record.part_id}/{record.grid_hash}",
+        json=data,
+    )
+    response.raise_for_status()

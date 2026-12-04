@@ -6,14 +6,11 @@ from orm_import.qcAPI_database import File_Model
 from starlette.responses import FileResponse
 from orm_import.utils import table_mapper
 
-def get_file_from_table(the_class):
-    #assert issubclass(the_class)
+def get_file_from_table(record: File_Model):
     try:
-        assert hasattr(the_class,'path'), f"The object: {the_class} has not attribute \'path\'"
-        path=the_class.path
-        assert os.path.isfile(path), f"Not a file: {path}"
-        return path
-    except Exception as ex: my_exception(f"Could not find the right object for {the_class}", ex)
+        return record.get_realpath(check=True)
+    except Exception as ex:
+        my_exception(f"Could not resolve the stored file for {record}", ex)
 
 def file_response(file_path):
     response = FileResponse(path=os.path.realpath(file_path), filename=os.path.basename(file_path))

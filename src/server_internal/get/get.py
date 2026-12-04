@@ -98,7 +98,8 @@ def get_functions(app, SessionDep):
     @app.get("/get_file/{file_type}")
     async def get_file( session: SessionDep,
         file_type:str,
-        ids: List[str|int]=Query([]),  
+        ids: List[str|int]=Query([]),
+        grid_hash: str | None = None,
     ) -> file_response:
         """ Returns a file 
         In case no errors are found
@@ -123,6 +124,11 @@ def get_functions(app, SessionDep):
             except Exception as ex:
                 raise HTTPException(HTTPStatus.BAD_REQUEST, f"Provided file type argument (\'{file_type}\') could not be recognized: {analyse_exception(ex)}")
         
+        if the_model.__name__ == "KLD_calculation_Run_Files":
+            if grid_hash is None or len(ids) != 1:
+                raise HTTPException(HTTPStatus.BAD_REQUEST, "Provide one partitioning ID and its grid hash")
+            ids = [(ids[0], grid_hash)]
+
         try:
             try:
                 objects=[session.get(the_model, id) for id in ids]

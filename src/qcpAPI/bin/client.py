@@ -4,10 +4,9 @@ from . import *
 from server_external.client.main import main as main_internal
 
 from util.util import check_dir_exists
-from .wrapper import add_client_args, process_client_args, add_property_arg, get_property_args
-from orm_import.utils import AVAILABLE_PROPERTIES
+from .wrapper import add_client_args, process_client_args
 
-def main(argv):
+def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
 
     description="Start worker that will communicate with central database until there are no jobs to distribute"
@@ -15,7 +14,10 @@ def main(argv):
     epilog=None
     parser = argparse.ArgumentParser(description=description, prog=prog, epilog=epilog, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser=add_client_args(parser, require_config=True)
-    parser=add_property_arg(parser)
+    parser.add_argument(
+        "--property", "-p", dest="property_chain", nargs="+", required=True,
+        help="Property to request, optionally followed by a dependent property (e.g. part kld)",
+    )
     adar=parser.add_argument
 
     adar(
@@ -53,7 +55,6 @@ def main(argv):
     
     args = parser.parse_args(argv)
     address, config_file=process_client_args(args, require_config=True)
-    property=get_property_args(args)
 
     target_dir=args.target_dir
     do_test=args.test
@@ -68,9 +69,16 @@ def main(argv):
 
     check_dir_exists(target_dir)
 
+    prop_chain=args.property_chain
+    if 'part' in prop_chain:
+        if not 'kld' in prop_chain:
+            prop_chain.append('kld')
+
     main_internal(
         config_file, 
         num_threads, memory,
-        max_iter, delay, target_dir=target_dir, do_test=do_test, property=property, method=method)
+        max_iter, delay, target_dir=target_dir, do_test=do_test,
+        property_chain=args.property_chain, method=method
+    )
 if __name__ == "__main__":
     main()

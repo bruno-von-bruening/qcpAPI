@@ -1,4 +1,4 @@
-name: qcpAPI_clean
+name: qcpAPI_kld
 channels:
   - defaults
 dependencies:

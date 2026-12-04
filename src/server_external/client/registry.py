@@ -1,0 +1,73 @@
+import gzip
+import json
+import lzma
+from pathlib import Path
+from shutil import copyfileobj
+
+from orm_import.database_declaration import FCHK_File
+from receiver.get_request import get_file, get_row
+from util.sql_util import get_primary_key
+
+
+class ChainRegistry:
+    def __init__(self, address, staging: Path):
+        self.address = address
+        self.staging = staging
+        self.records = {}
+        self.completed_ids = {}
+        self.files = {}
+
+    def register(self, record):
+        self.records[type(record), get_primary_key(record)] = record
+
+    def register_completed(self, record):
+        self.register(record)
+        self.completed_ids[type(record)] = get_primary_key(record)
+
+    def completed_record(self, model):
+        if model not in self.completed_ids:
+            raise LookupError(f"No completed {model.__name__} in this property chain")
+        return self.records[model, self.completed_ids[model]]
+
+    def resolve(self, model, record_id):
+        key = (model, record_id)
+        if key not in self.records:
+            response = get_row(self.address, model.__name__, ids=record_id)
+            rows = json.loads(response["json"])["record"]
+            if len(rows) != 1:
+                raise LookupError(f"Expected one {model.__name__} row for {record_id}")
+            record = model(**rows[0])
+            if get_primary_key(record) != record_id:
+                raise ValueError(f"Unexpected {model.__name__} ID for {record_id}")
+            self.register(record)
+        return self.records[key]
+
+    def checkpoint(self, wave_function_id, directory: Path):
+        record = self.resolve(FCHK_File, wave_function_id)
+        key = (FCHK_File, record.id)
+        path = self.files.get(key)
+        if path is None or not path.is_file():
+            path = Path(get_file(self.address, FCHK_File.__name__, record.id,
+                                 drop_name=str(directory / "partition_input")))
+            if path.suffix in {".gz", ".xz"}:
+                opener = lzma.open if path.suffix == ".xz" else gzip.open
+                extracted = path.with_suffix("")
+                with opener(path, "rb") as source, extracted.open("wb") as target:
+                    copyfileobj(source, target)
+                path = extracted
+        elif path.parent != directory:
+            path = self.move_file(path, directory)
+        self.files[key] = path
+        return path
+
+    @staticmethod
+    def move_file(path, directory):
+        destination = directory / path.name
+        if destination.exists():
+            raise FileExistsError(destination)
+        with path.open("rb"):
+            return path.rename(destination)
+
+    def stage_files(self):
+        for key, path in self.files.items():
+            self.files[key] = self.move_file(path, self.staging)

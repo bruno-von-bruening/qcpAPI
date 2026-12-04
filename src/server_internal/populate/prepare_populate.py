@@ -5,9 +5,33 @@ from .util import pop_tracker
 
 from sqlalchemy import UniqueConstraint
 from sqlmodel import SQLModel, select
+from orm_import.database_declaration import FCHK_File
 from orm_import.qcAPI_database import (
     RecordStatus
 )
+
+
+def prep_part_pop(tracker: pop_tracker, ids, json: dict):
+    method = json.get("method")
+    if not isinstance(method, str) or method.upper() not in {"MBIS", "LISA"}:
+        raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method!r}")
+    method = method.upper()
+    basis = json.get("basis")
+    if isinstance(basis, str) and basis.lower() == "none":
+        basis = None
+    query = (
+        select(Wave_Function.id)
+        .join(FCHK_File, FCHK_File.id == Wave_Function.id)
+        .where(Wave_Function.status == RecordStatus.succeeded)
+    )
+    if ids != "all":
+        query = query.where(Wave_Function.id.in_(ids))
+    records = [
+        {"wave_function_id": wave_function_id, "method": method, "basis": basis}
+        for wave_function_id in tracker.session.exec(query)
+    ]
+    return tracker, records
+
 
 def get_unique_constraint_cols(model: type[SQLModel], name: str | None = None) -> list[str]:
     """

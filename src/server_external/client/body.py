@@ -169,14 +169,14 @@ def get_next_record(
 
 @val_call
 def run_job(
-        tracker:Tracker, data:return_data, max_iter, delay, do_test
+        tracker:Tracker, data:return_data, max_iter, delay, do_test, registry
 )->Tuple[Tracker,Union[job_results|None], bool]:
     """ 
     Assumes that you already navigated to the appropiate working directory
     """
     
     # Based on the job data provided decide which script to run (returns callable)
-    script=prepare_script(tracker, data, max_iter)
+    script=prepare_script(tracker, data, max_iter, registry)
 
     # Start the job
     pool = mp.Pool(1) # Why is this here

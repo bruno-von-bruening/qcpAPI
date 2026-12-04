@@ -1,0 +1,223 @@
+"""Run the H2 Hirshfeld workflow against an isolated QCP API server."""
+
+import argparse
+import io
+import gzip
+import lzma
+import json
+import math
+import os
+from pathlib import Path
+from shlex import join, quote
+import socket
+import sqlite3
+import sys
+import tarfile
+from tempfile import mkdtemp
+
+import requests
+import yaml
+from qcp_global_utils.shell_processes.execution import run_shell_command
+
+from orm_import.database_declaration import Hirshfeld_Partitioning
+from orm_import.qcAPI_database import RecordStatus
+from server_external.launch_server import start_server
+from util.config import load_worker_config
+
+
+ROOT = Path(__file__).resolve().parents[1]
+H2_INPUT = ROOT / "tests" / "supplementary_files" / "conformations" / "h2.yaml"
+H2_INCHIKEY = "UFHFLCQGNIYNRP-UHFFFAOYSA-N"
+
+
+def run_cli(config, command, table, *args):
+    source_paths = [str(ROOT / "src")]
+    if pythonpath := os.environ.get("PYTHONPATH"):
+        source_paths.append(pythonpath)
+    argv = [
+        "env", f"PYTHONPATH={os.pathsep.join(source_paths)}", "timeout", "120",
+        sys.executable, str(ROOT / "bin" / "qcp_server.py"), command,
+        "--config", str(config), "-p", table, *args,
+    ]
+    cmd = f"cd -- {quote(str(config.parent))} && {join(argv)}"
+    result = run_shell_command(cmd, stdout_file=None, stderr_file=None)
+    print(result["stdout"], end="")
+    print(result["stderr"], end="", file=sys.stderr)
+
+
+def get_record(address, table, record_id="all"):
+    response = requests.get(f"{address}/get/{table}", params={"ids": record_id}, timeout=10)
+    response.raise_for_status()
+    records = json.loads(response.json()["json"])["record"]
+    assert len(records) == 1, f"Expected one {table} record for {record_id}, got {records}"
+    return records[0]
+
+
+def populate_geometry(address, config):
+    # Seed the known compound through the API to keep the XYZ test independent of PubChem.
+    compound = {
+        "inchikey": H2_INCHIKEY,
+        "elements": ["H", "H"],
+        "bonds": [{"aid1": 1, "aid2": 2, "order": 1}],
+        "charge": 0,
+        "multiplicity": 1,
+    }
+    response = requests.post(
+        f"{address}/populate/Compound", json={"records": [compound]}, timeout=10
+    )
+    response.raise_for_status()
+    run_cli(config, "populate", "Conformation", "--files", str(H2_INPUT))
+
+    conformation = get_record(address, "Conformation")
+    assert conformation["compound_id"] == H2_INCHIKEY
+    assert conformation["elements"].split() == ["H", "H"]
+    coordinates = [float(value) for value in conformation["coordinates"].split()]
+    assert len(coordinates) == 6
+    assert math.isclose(math.dist(coordinates[:3], coordinates[3:]), 1.3983973, rel_tol=1e-6)
+    return conformation["id"]
+
+
+def populate_wave_function(address, config, conformation_id):
+    levels = config.parent / "levels.yaml"
+    levels.write_text(
+        yaml.safe_dump([{"method": "hf", "basis": "sto-3g", "protocol": {"type": "pk"}}])
+    )
+    run_cli(config, "populate", "Wave_Function", "--files", str(levels))
+    wave_function = get_record(address, "Wave_Function")
+    assert wave_function["conformation_id"] == conformation_id
+    assert wave_function["method"] == "hf"
+    assert wave_function["basis"] == "sto-3g"
+    assert wave_function["status"] == RecordStatus.pending
+    return wave_function["id"]
+
+
+def compute_wave_function(address, config, wave_function_id):
+    scratch = str(config.parent / "scratch")
+    run_cli(config, "client", "Wave_Function", "--target_dir", scratch, "--test")
+
+    wave_function = get_record(address, "Wave_Function", wave_function_id)
+    assert wave_function["status"] == RecordStatus.succeeded, wave_function
+    assert wave_function["energy"] is not None and math.isfinite(wave_function["energy"])
+    fchk = requests.get(
+        f"{address}/get_file/FCHK_File", params={"ids": wave_function_id}, timeout=10
+    )
+    fchk.raise_for_status()
+    assert fchk.content, f"Missing FCHK contents for {wave_function_id}"
+    return fchk.content
+
+
+def compute_partitioning(address, config, wave_function_id, checkpoint=None):
+    table = "Hirshfeld_Partitioning"
+    run_cli(config, "populate", table, "--method", "MBIS")
+    partitioning = get_record(address, table)
+    assert partitioning["wave_function_id"] == wave_function_id
+    assert partitioning["method"] == "MBIS"
+
+    scratch = str(config.parent / "scratch")
+    followup = ["kld"] if checkpoint is not None else []
+    run_cli(config, "client", table, *followup, "--method", "MBIS", "--target_dir", scratch, "--test")
+    result = get_record(address, table, partitioning["id"])
+    assert result["status"] == RecordStatus.succeeded, result
+    if "KLD" in Hirshfeld_Partitioning.model_fields:
+        assert result["KLD"] is not None and math.isfinite(result["KLD"]), result
+    if checkpoint is not None:
+        local, = Path(scratch).glob("KLD_calculation_*/partition_input*")
+        if checkpoint.startswith(b"\x1f\x8b"):
+            checkpoint = gzip.decompress(checkpoint)
+        elif checkpoint.startswith(b"\xfd7zXZ\x00"):
+            checkpoint = lzma.decompress(checkpoint)
+        assert local.read_bytes() == checkpoint
+        kld = yaml.safe_load(local.with_name("RESULTS_KLD.yaml").read_text())
+        assert len(kld["kld_locals"]) == len(kld["kld_anisotropic"]) == 2
+        assert math.isclose(kld["kld_global"], sum(kld["kld_locals"]), rel_tol=1e-9)
+        assert math.isclose(kld["kld_global"], 0.016701534, rel_tol=1e-5)
+        with sqlite3.connect(config.parent / "hirshfeld.db") as database:
+            stored, = database.execute(
+                "SELECT status, KLD, KLD_local, KLD_local_aniso FROM kld_calculation WHERE part_id = ?",
+                (result["id"],),
+            )
+        assert stored[0] == RecordStatus.succeeded
+        assert stored[1] == kld["kld_global"]
+        assert json.loads(stored[2]) == kld["kld_locals"]
+        assert json.loads(stored[3]) == kld["kld_anisotropic"]
+        with sqlite3.connect(config.parent / "hirshfeld.db") as database:
+            grid_hash, timing_list = database.execute(
+                "SELECT grid_hash, timing_list FROM kld_calculation_run_summary WHERE part_id = ?",
+                (result["id"],),
+            ).fetchone()
+        assert json.loads(timing_list) == kld["timings"]
+
+        archive = requests.get(
+            f"{address}/get_file/KLD_calculation_Run_Files",
+            params={"ids": result["id"], "grid_hash": grid_hash}, timeout=10,
+        )
+        archive.raise_for_status()
+        with tarfile.open(fileobj=io.BytesIO(archive.content), mode="r:xz") as bundle:
+            assert set(bundle.getnames()) == {
+                "results_for_database.json", "RESULTS_KLD.yaml", "KLD.yaml",
+                "solution.json", "kld.out", "kld.err",
+            }
+            summary = json.load(bundle.extractfile("results_for_database.json"))
+        assert summary["main_record"]["KLD"] == stored[1]
+        assert summary["run_summary"]["timings"] == kld["timings"]
+        assert not list(Path(scratch).glob("Hirshfeld_Partitioning_*wid-*"))
+    weights = get_record(address, "ISA_Weights", result["id"])
+    assert weights["types_of_sites"].split() == ["H", "H"]
+    moments = get_record(address, "Distributed_Multipoles", result["id"])
+    assert len(json.loads(moments["multipoles"])) == 2
+    moment_file = requests.get(
+        f"{address}/get_file/MOM_File", params={"ids": result["id"]}, timeout=10
+    )
+    moment_file.raise_for_status()
+    assert moment_file.content, f"Missing moment file contents for {result['id']}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="Optional YAML with worker environments")
+    parser.add_argument(
+        "--through",
+        choices=("geometry", "wave-function-record", "wave-function", "partitioning", "kld"),
+        default="partitioning",
+    )
+    args = parser.parse_args()
+    environment = {}
+    if args.config:
+        worker_config = load_worker_config(str(args.config.resolve()))
+        environment = worker_config.model_dump()["environment"]
+
+    scratch_root = ROOT / "tests" / "scratch"
+    scratch_root.mkdir(exist_ok=True)
+    work_dir = Path(mkdtemp(prefix="hirshfeld-run-", dir=scratch_root))
+    database = work_dir / "hirshfeld.db"
+    (work_dir / "scratch").mkdir()
+    (work_dir / "storage").mkdir()
+    host = "127.0.0.1"
+    with socket.socket() as listener:
+        listener.bind((host, 0))
+        port = listener.getsockname()[1]
+    address = f"http://{host}:{port}"
+    config = work_dir / "hirshfeld.yaml"
+    config.write_text(yaml.safe_dump({
+        "host": host,
+        "port": port,
+        "database_file": str(database),
+        "storage_info": {"storage_root_directory": str(work_dir / "storage")},
+        "environment": environment,
+    }))
+
+    print(f"Workflow database: {database}", flush=True)
+    with start_server(str(config)):
+        conformation_id = populate_geometry(address, config)
+        if args.through == "geometry":
+            return
+        wave_function_id = populate_wave_function(address, config, conformation_id)
+        if args.through == "wave-function-record":
+            return
+        checkpoint = compute_wave_function(address, config, wave_function_id)
+        if args.through in {"partitioning", "kld"}:
+            compute_partitioning(address, config, wave_function_id, checkpoint if args.through == "kld" else None)
+
+
+if __name__ == "__main__":
+    main()
