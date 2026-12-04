@@ -72,8 +72,6 @@ def main(
         raise ValueError("Provide at least one property.")
     if len(chain) > 1 and chain != [Hirshfeld_Partitioning, identify_property("kld")]:
         raise ValueError("The supported follow-up chain is 'part kld'.")
-    if chain[0].__name__ == "KLD_calculation":
-        raise ValueError("Request 'part kld' to prepare KLD from a partitioning result.")
 
     address = qcAPI_server_config(config_file).address
     meta_info = dict(
