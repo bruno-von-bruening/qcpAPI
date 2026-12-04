@@ -2,7 +2,6 @@ from . import *
 
 from math import isfinite
 
-from qcp_versioning.foreign_version import get_foreign_version
 
 from ..psi4.run_psi4_base import job_opts, run_psi4_base
 from ..psi4.run_psi4_help import get_fchk_file, get_from_storage
@@ -18,10 +17,9 @@ def compute_wave_function(
     files_for_entries = {}
 
     try:
-        code = Code(code="run_psi4", version_hash=get_foreign_version(python, "run_psi4"))
         tracker, record, run_data = run_psi4_base(
             python, psi4_script, tracker, record, record, geom, job_opts.SINGLE_POINT,
-            code, max_iter=max_iter,
+            None, max_iter=max_iter,
         )
         if record.status == RecordStatus.succeeded:
             storage_file = run_data.files["storage_file"]
@@ -37,7 +35,7 @@ def compute_wave_function(
     results = job_results(
         record=record,
         run_data=run_data,
-        run_info={"status": tracker.status, "status_code": tracker.status_code},
+        run_info={"status": tracker.status, "status_code": tracker.status_code, "warnings": tracker.warnings},
         files_for_entries=files_for_entries,
     )
     return tracker, results

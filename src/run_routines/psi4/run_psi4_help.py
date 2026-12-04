@@ -2,8 +2,7 @@ from . import *
 from qcp_objects.objects.properties import geometry
 from orm_import.database_declaration import FCHK_File
 from .psi4_helper import job_opts
-from qcp_versioning.foreign_version import get_foreign_version
-from qcp_versioning.helper import Version
+from util.code_version import register_code_version
 
 # make config
 def config_base(
@@ -110,7 +109,7 @@ CODE_ENTRY_DUMP="code_used.yaml"
 def compute_core(
     python_exc:pdtc_file, psi4_script:pdtc_file,
     record:SQLModel,
-    code:Code,
+    code:Code | None,
     super_record:SQLModel,
     geom:geometry,
     job_tag:job_opts,
@@ -119,16 +118,7 @@ def compute_core(
     max_iter: int | None = None,
 ):
 
-    assert code.code=='run_psi4', f"Expected code \'run_psi4\', got: {code.code}"
-    try:
-        local_version_run_psi4=get_foreign_version(python_exc, "run_psi4")
-        local_version_run_psi4=Version(local_version_run_psi4)
-        origin=Version(code.version_hash)
-        dis=local_version_run_psi4.disagreements(origin)
-        if len(dis)!=0:
-            raise Exception(f"run_psi4 version hash mismatch: {dis}")
-    except Exception as ex:
-        raise my_exception(f"Version mismatch for run_psi4:",ex)
+    register_code_version((python_exc, psi4_script), tracker, super_record, expected=code)
 
     config=config_base(tracker, geom, record)
     if max_iter is not None:

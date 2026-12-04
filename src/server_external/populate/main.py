@@ -60,12 +60,12 @@ def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
             raise Exception(error)
     
     try:
-        from qcp_versioning.foreign_version import get_foreign_version
+        from util.code_version import executable_version
         from server_external.client.util import get_python_exc_and_script
         python_exc,script=get_python_exc_and_script(config_file,'run_psi4')
-        version_hash=get_foreign_version(python_exc,'run_psi4')
+        name, version_hash = executable_version((python_exc, script))
         code=Code(
-            code='run_psi4',
+            code=name,
             version_hash=version_hash
         )
         for rec in checked_d.records:

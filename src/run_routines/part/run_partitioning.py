@@ -90,7 +90,7 @@ def exc_partitioning(
     return tracker, job_results(
         record=record,
         run_data=run_data,
-        run_info={"status": tracker.status, "status_code": tracker.status_code},
+        run_info={"status": tracker.status, "status_code": tracker.status_code, "warnings": tracker.warnings},
         sub_entries=sub_entries,
         files_for_entries=files_for_entries,
     )

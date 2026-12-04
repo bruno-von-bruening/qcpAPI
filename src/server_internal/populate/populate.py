@@ -2,6 +2,7 @@
 from . import *
 from .util import pop_tracker
 from enum import Enum
+from .prepare_populate import register_code
 
 from fastapi import Query
 from .body import generic_populate, gen_prepare_records_switch
@@ -59,6 +60,8 @@ def populate_functions(app, SessionDep):
 
         # Actual population
         try:
+            if object.lower() == "code":
+                return register_code(session, json)
             obj=get_object_for_tag(object)
             if obj.__name__ == "KLD_calculation":
                 return populate_kld(session, json)

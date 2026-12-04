@@ -17,7 +17,7 @@ def run_psi4_base(
         super_record:SQLModel,
         geom:geometry,
         job_tag: job_opts,
-        code: Code,
+        code: Code | None,
         max_iter: int | None = None,
         extra_cmdln_opts: dict={},
 ) -> Tuple[Tracker, Wave_Function, my_run_data]:

@@ -141,6 +141,21 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         assert json.loads(stored[2]) == kld["kld_locals"]
         assert json.loads(stored[3]) == kld["kld_anisotropic"]
         with sqlite3.connect(config.parent / "hirshfeld.db") as database:
+            rows = database.execute("SELECT code, tag, version_hash FROM code").fetchall()
+            codes = {name: (tag, version) for name, tag, version in rows}
+            assert {"run_psi4", "qcp_run_horton", "qcp_density_operations"} <= codes.keys()
+            tag, version = codes["qcp_density_operations"]
+            warnings, = database.execute(
+                "SELECT warnings FROM kld_calculation_run_summary WHERE part_id = ?", (result["id"],)
+            ).fetchone()
+            assert tag in warnings and version in warnings
+            payload = {"code": "qcp_density_operations", "tag": tag, "version_hash": version}
+            repeat = requests.post(f"{address}/populate/Code", json=payload, timeout=10)
+            repeat.raise_for_status()
+            assert repeat.json()["tag"] == tag
+            conflict = requests.post(f"{address}/populate/Code",
+                                     json={**payload, "version_hash": "different"}, timeout=10)
+            assert conflict.status_code == 409
             grid_hash, timing_list = database.execute(
                 "SELECT grid_hash, timing_list FROM kld_calculation_run_summary WHERE part_id = ?",
                 (result["id"],),

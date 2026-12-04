@@ -4,11 +4,33 @@ from . import *
 from .util import pop_tracker
 
 from sqlalchemy import UniqueConstraint
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import SQLModel, select
 from orm_import.database_declaration import FCHK_File
 from orm_import.qcAPI_database import (
     RecordStatus
 )
+
+
+def register_code(session, data):
+    if not all(isinstance(data.get(k), str) and data[k] for k in ("code", "version_hash")):
+        raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, "Expected code and version_hash")
+    candidate = Code(**data)
+    saved = session.get(Code, candidate.tag)
+    if saved is None:
+        try:
+            session.add(candidate)
+            session.commit()
+            session.refresh(candidate)
+            return candidate.model_dump()
+        except IntegrityError:
+            session.rollback()
+            saved = session.get(Code, candidate.tag)
+            if saved is None:
+                raise
+    if (saved.code, saved.version_hash) != (candidate.code, candidate.version_hash):
+        raise HTTPException(HTTPStatus.CONFLICT, f"Different code version registered for {candidate.tag}")
+    return saved.model_dump()
 
 
 def prep_part_pop(tracker: pop_tracker, ids, json: dict):
@@ -74,8 +96,7 @@ def prep_molpol_pop(
 
     try:
         for c in codes:
-            tracker.session.merge(c)
-        tracker.session.commit()
+            register_code(tracker.session, c.model_dump())
     except Exception as ex: raise my_exception(f"Problem in adding code entries for {Molecular_Polarizability.__name__} population:", ex)
 
 

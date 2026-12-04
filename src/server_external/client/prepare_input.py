@@ -1,4 +1,5 @@
 from pathlib import Path
+from util.code_version import register_code_version
 
 from . import *
 from .registry import ChainRegistry
@@ -109,7 +110,14 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry, grid=N
     partitioning = registry.resolve(Hirshfeld_Partitioning, record.part_id)
     checkpoint = registry.checkpoint(partitioning.wave_function_id, Path(tracker.working_dir))
     weights = registry.resolve(ISA_Weights, record.part_id)
-    return partial(run_kld, record, checkpoint, weights, grid)
+    environment = load_worker_config(tracker.config_file).environment
+    if "qcp_dens" in environment:
+        command = get_python_exc_and_script(tracker.config_file, "qcp_dens")
+    else:
+        python = Path(get_python_from_conda_env("qcp_dens"))
+        command = (str(python), str(python.with_name("qcp_dens_exe.py")))
+    register_code_version(command, tracker, record)
+    return partial(run_kld, record, checkpoint, weights, grid, command=command)
 
 
 # def must_be_wave_function(v):
@@ -177,6 +185,8 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         raise Exception(f"No routine defined for {UNIQUE_NAME}")
 
     
+    if not isinstance(results.record, (Wave_Function, Molecular_Polarizability)):
+        register_code_version(script.args[:2], tracker, results.record)
     script=partial(script, tracker, results.record)
     return script
 

@@ -10,7 +10,7 @@ from orm_import.qcAPI_database import RecordStatus
 from qcp_orm.linked_tables.linked_tables import KLD_calculation, grid_setup
 
 
-def run_kld(record: KLD_calculation, fchk_file, weights: ISA_Weights, grid: grid_setup | None = None) -> KLD_calculation:
+def run_kld(record: KLD_calculation, fchk_file, weights: ISA_Weights, grid: grid_setup | None = None, *, command=None) -> KLD_calculation:
     """Evaluate KLD from the local checkpoint and the partitioning's fitted weights."""
     checkpoint = Path(fchk_file).resolve(strict=True)
     if weights.id != record.part_id:
@@ -40,9 +40,10 @@ def run_kld(record: KLD_calculation, fchk_file, weights: ISA_Weights, grid: grid
         "radial_scale": grid.radial_scale,
         "angular_preset": grid.angular_preset,
     }))
-    python = Path(get_python_from_conda_env("qcp_dens"))
-    script = python.with_name("qcp_dens_exe.py")
-    run_shell_command(join([str(python), str(script), "-c", str(config), "--exe"]),
+    if command is None:
+        python = Path(get_python_from_conda_env("qcp_dens"))
+        command = (str(python), str(python.with_name("qcp_dens_exe.py")))
+    run_shell_command(join([*command, "-c", str(config), "--exe"]),
                       stdout_file=str(directory / "kld.out"), stderr_file=str(directory / "kld.err"))
     result = yaml.safe_load(output.read_text())
     record.KLD = result["kld_global"]
