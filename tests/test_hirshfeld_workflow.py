@@ -42,9 +42,19 @@ def run_cli(config, command, table, *args):
         "--config", str(config), "-p", table, *args,
     ]
     cmd = f"cd -- {quote(str(config.parent))} && {join(argv)}"
-    result = run_shell_command(cmd, stdout_file=None, stderr_file=None)
+    result = run_shell_command(cmd, stdout_file=None, stderr_file=None, uncritical=True)
     print(result["stdout"], end="")
     print(result["stderr"], end="", file=sys.stderr)
+
+    # Report intact output so CI annotations can show the worker's actual error.
+    if result["returncode"] != 0:
+        stdout_tail = "\n".join(result["stdout"].splitlines()[-25:])
+        stderr_tail = "\n".join(result["stderr"].splitlines()[-40:])
+        pytest.fail(
+            f"{command} {table} failed with exit code {result['returncode']}\n"
+            f"STDOUT:\n{stdout_tail}\nSTDERR:\n{stderr_tail}",
+            pytrace=False,
+        )
     return result["stdout"]
 
 
