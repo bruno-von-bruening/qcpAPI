@@ -47,6 +47,7 @@ def run_cli(config, command, table, *args):
     result = run_shell_command(cmd, stdout_file=None, stderr_file=None)
     print(result["stdout"], end="")
     print(result["stderr"], end="", file=sys.stderr)
+    return result["stdout"]
 
 
 def get_record(address, table, record_id="all"):
@@ -250,6 +251,11 @@ def check_kld_population(address, config, wave_function_id):
     assert {key: after[key] for key in before} == before
     assert after.keys() - before.keys() == {(p, hashes[2]) for p in part_ids}
     assert all(after[p, hashes[2]]["status"] == RecordStatus.pending for p in part_ids)
+
+    # Probe once. Three partitioning records on four grids give 12 jobs.
+    # One job succeeded, so the probe should report 1/12 processed.
+    output = run_cli(config, "probe_server", "KLD_calculation", "--refresh", "0")
+    assert f" 1/{len(after)} " in output
 
     weights = [
         ISA_Weights(

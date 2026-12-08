@@ -20,16 +20,15 @@ def info_functions(app, SessionDep):
             timestamp=time.time()
             delay=600
 
+            # Count rows by status without looking up their primary keys.
             the_object = get_object_for_tag(object)
-            res=filter_db(session, the_object, filter_args={})
+            records = filter_db(session, the_object, filter_args={})
+            counts = {
+                name: sum(1 for record in records if record.status == status)
+                for name, status in RecordStatus.to_dict().items()
+            }
 
-            status_mapper=RecordStatus.to_dict()
-            id_by_status={}
-            for k,v in status_mapper.items():
-                id_by_status.update({k: [ x.id for x in res if x.status==v]})
-            
-            counts=dict([ (k,len(v)) for k,v in id_by_status.items()])
-        
+            # Count workers active within the delay window.
             num_active_workers = session.exec(
                 select(func.count())
                 .select_from(Worker)
