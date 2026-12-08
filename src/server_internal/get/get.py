@@ -37,7 +37,20 @@ def get_functions(app, SessionDep):
                 # Check ids
                 if ids is [] or ids is None:
                     raise Exception(f"Provided empty ids!")
-                elif 'all' in ids:
+
+                # Composite-key tables can be read by their leading key and column filters.
+                primary_key = list(object_table.__table__.primary_key.columns)
+                if len(primary_key) > 1 and not the_link_tabs:
+                    query = filter_db_query(object_table, filters)
+                    if 'all' not in ids:
+                        query = query.where(primary_key[0].in_(ids))
+                    data = {
+                        'primary_keys': {object_table.__name__: [column.name for column in primary_key]},
+                        'record': [row.model_dump(mode='json') for row in session.exec(query)],
+                    }
+                    return {**messanger.dump(), 'json': json.dumps(data)}
+
+                if 'all' in ids:
                     ids=session.exec(
                         select( get_primary_key(object_table))
                     ).all()

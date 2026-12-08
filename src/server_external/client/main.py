@@ -3,10 +3,11 @@ from tempfile import TemporaryDirectory
 
 from . import *
 
+from orm_import.database_declaration import grid_setup
 from util.config import qcAPI_server_config
 
 from .body import get_next_record, run_job
-from .push_results import process_job_results, populate_kld, push_kld_result
+from .push_results import process_job_results, populate_kld
 from .util import cd
 from .registry import ChainRegistry
 from .prepare_input import prepare_kld_script
@@ -91,47 +92,44 @@ def main(
                 return False
             with TemporaryDirectory(dir=meta_info["target_dir"]) as staging:
                 registry = ChainRegistry(address, Path(staging))
-                # KLD uses a composite key and its dedicated result upload path.
-                if type(data.record).__name__ == "KLD_calculation":
-                    from orm_import.database_declaration import grid_setup
+                for entry in data.sub_entries.values():
+                    registry.register(entry)
 
-                    for entry in data.sub_entries.values():
-                        registry.register(entry)
-                    grid = registry.resolve(grid_setup, data.record.grid_hash)
-                    tracker, result = get_from_old_results(
-                        data.record, grid, registry, data.worker_id, meta_info
-                    )
-                    push_kld_result(address, result, tracker)
-                    return True
-                if len(property_chain) > 1:
-                    from orm_import.database_declaration import grid_setup
-
+                # A queued KLD already has a grid. A follow-up KLD needs to be populated.
+                queued_kld = type(data.record).__name__ == "KLD_calculation"
+                if queued_kld:
+                    kld = data.record
+                    grid = registry.resolve(grid_setup, kld.grid_hash)
+                elif len(property_chain) > 1:
                     grid = grid_setup()
                     kld = property_chain[1](part_id=data.record.id, grid_hash=grid.grid_hash)
                     populate_kld(address, kld, grid)
+
+                # Compute each step and submit it before moving to the next calculation.
                 for index, _ in enumerate(property_chain):
-                    if index == 0:
-                        for entry in data.sub_entries.values():
-                            registry.register(entry)
+                    if index == 0 and not queued_kld:
                         tracker, result = main_single(data, meta_info, max_iter, delay, do_test, registry)
                         if result is None:
                             return True
-                        succeeded = result.record.status == RecordStatus.succeeded
-                        if succeeded:
-                            registry.register_completed(result.record)
-                        if succeeded and index + 1 < len(property_chain):
+                    else:
+                        if index > 0 and kld.status == RecordStatus.succeeded:
+                            break
+                        tracker, result = get_from_old_results(kld, grid, registry, data.worker_id, meta_info)
+
+                    # Stage the next step's inputs before result submission removes the scratch directory.
+                    record = result.record if isinstance(result, job_results) else result
+                    succeeded = record.status == RecordStatus.succeeded
+                    if succeeded and isinstance(result, job_results):
+                        registry.register_completed(record)
+                        if index + 1 < len(property_chain):
                             for entry in result.sub_entries.values():
                                 if isinstance(entry, SQLModel):
                                     registry.register(entry)
                             registry.stage_files()
-                        with cd(tracker.working_dir):
-                            process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test)
-                        if not succeeded:
-                            break
-                    else:
-                        if kld.status != RecordStatus.succeeded:
-                            tracker, result = get_from_old_results(kld, grid, registry, data.worker_id, meta_info)
-                            push_kld_result(address, result, tracker)
+
+                    process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test)
+                    if not succeeded:
+                        break
             return True
         except KeyboardInterrupt:
             if data is not None:

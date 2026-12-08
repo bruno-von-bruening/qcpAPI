@@ -3,8 +3,6 @@
 import argparse
 from contextlib import contextmanager
 import io
-import gzip
-import lzma
 import json
 import math
 import os
@@ -50,12 +48,35 @@ def run_cli(config, command, table, *args):
     return result["stdout"]
 
 
-def get_record(address, table, record_id="all"):
-    response = requests.get(f"{address}/get/{table}", params={"ids": record_id}, timeout=10)
+def get_record(address, table, record_id="all", **filters):
+    params = {"ids": record_id, "filters": [f"{key}--{json.dumps(value)}" for key, value in filters.items()]}
+    response = requests.get(f"{address}/get/{table}", params=params, timeout=10)
     response.raise_for_status()
     records = json.loads(response.json()["json"])["record"]
     assert len(records) == 1, f"Expected one {table} record for {record_id}, got {records}"
     return records[0]
+
+
+def check_completed_run(config, table):
+    # Probe the completed job and confirm its worker directory was removed.
+    output = run_cli(config, "probe_server", table, "--refresh", "0")
+    assert "[100.00%]" in output and "(r,f,w = 0,0," in output
+    assert not list((config.parent / "scratch").glob(f"{table}_*_wid-*"))
+
+
+@contextmanager
+def open_run_archive(address, table, record_id, grid_hash=None):
+    # Download the archive and check the enclosing directory is named for the job key.
+    params = {"ids": record_id, "grid_hash": grid_hash}
+    response = requests.get(f"{address}/get_file/{table}_Run_Files", params=params, timeout=10)
+    response.raise_for_status()
+    job_key = record_id if grid_hash is None else f"{record_id}_{grid_hash}"
+    with tarfile.open(fileobj=io.BytesIO(response.content), mode="r:xz") as bundle:
+        storage_dir, = {name.split("/", 1)[0] for name in bundle.getnames()}
+        assert storage_dir.startswith(f"{table}_{job_key}_WID-")
+        assert storage_dir.endswith("_STORAGE")
+        assert bundle.getmember(storage_dir).isdir()
+        yield bundle, storage_dir
 
 
 def populate_geometry(address, config):
@@ -108,6 +129,14 @@ def compute_wave_function(address, config, wave_function_id):
     )
     fchk.raise_for_status()
     assert fchk.content, f"Missing FCHK contents for {wave_function_id}"
+
+    # Verify the completed run archive includes the checkpoint and Psi4 output.
+    check_completed_run(config, "Wave_Function")
+    with open_run_archive(address, "Wave_Function", wave_function_id) as (bundle, storage_dir):
+        assert bundle.getmember(f"{storage_dir}/results_for_database.json").isfile()
+        assert any(member.isfile() and member.name.endswith(".psi4out") for member in bundle)
+        checkpoint, = (member for member in bundle if member.isfile() and member.name.endswith(".fchk.xz"))
+        assert bundle.extractfile(checkpoint).read() == fchk.content
     return fchk.content
 
 
@@ -125,35 +154,54 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     assert result["status"] == RecordStatus.succeeded, result
     if "KLD" in Hirshfeld_Partitioning.model_fields:
         assert result["KLD"] is not None and math.isfinite(result["KLD"]), result
+
+    # Check that the partitioning archive contains the fitted weights and run output.
+    check_completed_run(config, table)
+    with open_run_archive(address, table, result["id"]) as (bundle, storage_dir):
+        for filename in ("results_for_database.json", "solution.json", "horton.out", "horton.err"):
+            assert bundle.getmember(f"{storage_dir}/{filename}").isfile()
+
     if checkpoint is not None:
-        local, = Path(scratch).glob("KLD_calculation_*/partition_input*")
-        if checkpoint.startswith(b"\x1f\x8b"):
-            checkpoint = gzip.decompress(checkpoint)
-        elif checkpoint.startswith(b"\xfd7zXZ\x00"):
-            checkpoint = lzma.decompress(checkpoint)
-        assert local.read_bytes() == checkpoint
-        kld = yaml.safe_load(local.with_name("RESULTS_KLD.yaml").read_text())
+        # Read the finished KLD result and its summary through the API.
+        kld_table = "KLD_calculation"
+        check_completed_run(config, kld_table)
+        stored = get_record(address, kld_table, result["id"])
+        assert stored["status"] == RecordStatus.succeeded
+        grid_hash = stored["grid_hash"]
+        run_summary = get_record(address, f"{kld_table}_Run_Summary", result["id"], grid_hash=grid_hash)
+        assert run_summary["part_id"] == result["id"]
+        assert run_summary["grid_hash"] == grid_hash
+
+        # Keep generated files and omit the downloaded checkpoint.
+        with open_run_archive(address, kld_table, result["id"], grid_hash) as (bundle, storage_dir):
+            expected_files = {
+                "results_for_database.json", "RESULTS_KLD.yaml", "KLD.yaml",
+                "solution.json", "kld.out", "kld.err",
+            }
+            assert all(bundle.getmember(f"{storage_dir}/{name}").isfile() for name in expected_files)
+            run_config = yaml.safe_load(bundle.extractfile(f"{storage_dir}/KLD.yaml"))
+            checkpoint_name = run_config["wave_function"]
+            checkpoint_files = {checkpoint_name, f"{checkpoint_name}.gz", f"{checkpoint_name}.xz"}
+            assert not {f"{storage_dir}/{name}" for name in checkpoint_files}.intersection(bundle.getnames())
+            kld = yaml.safe_load(bundle.extractfile(f"{storage_dir}/RESULTS_KLD.yaml"))
+            summary = json.load(bundle.extractfile(f"{storage_dir}/results_for_database.json"))
+
+        # Compare the numerical result and timings with the worker's archived output.
         assert len(kld["kld_locals"]) == len(kld["kld_anisotropic"]) == 2
         assert math.isclose(kld["kld_global"], sum(kld["kld_locals"]), rel_tol=1e-9)
         assert math.isclose(kld["kld_global"], 0.016701534, rel_tol=1e-5)
-        with sqlite3.connect(config.parent / "hirshfeld.db") as database:
-            stored, = database.execute(
-                "SELECT status, KLD, KLD_local, KLD_local_aniso FROM kld_calculation WHERE part_id = ?",
-                (result["id"],),
-            )
-        assert stored[0] == RecordStatus.succeeded
-        assert stored[1] == kld["kld_global"]
-        assert json.loads(stored[2]) == kld["kld_locals"]
-        assert json.loads(stored[3]) == kld["kld_anisotropic"]
+        assert stored["KLD"] == summary["main_record"]["KLD"] == kld["kld_global"]
+        assert stored["KLD_local"] == kld["kld_locals"]
+        assert stored["KLD_local_aniso"] == kld["kld_anisotropic"]
+        assert json.loads(run_summary["timing_list"]) == summary["run_summary"]["timings"] == kld["timings"]
+
+        # Verify scientific code registration and reject conflicting metadata.
         with sqlite3.connect(config.parent / "hirshfeld.db") as database:
             rows = database.execute("SELECT code, tag, version_hash FROM code").fetchall()
             codes = {name: (tag, version) for name, tag, version in rows}
             assert {"run_psi4", "qcp_run_horton", "qcp_density_operations"} <= codes.keys()
             tag, version = codes["qcp_density_operations"]
-            warnings, = database.execute(
-                "SELECT warnings FROM kld_calculation_run_summary WHERE part_id = ?", (result["id"],)
-            ).fetchone()
-            assert tag in warnings and version in warnings
+            assert tag in run_summary["warnings"] and version in run_summary["warnings"]
             payload = {"code": "qcp_density_operations", "tag": tag, "version_hash": version}
             repeat = requests.post(f"{address}/populate/Code", json=payload, timeout=10)
             repeat.raise_for_status()
@@ -161,29 +209,10 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
             conflict = requests.post(f"{address}/populate/Code",
                                      json={**payload, "version_hash": "different"}, timeout=10)
             assert conflict.status_code == 409
-            grid_hash, timing_list = database.execute(
-                "SELECT grid_hash, timing_list FROM kld_calculation_run_summary WHERE part_id = ?",
-                (result["id"],),
-            ).fetchone()
-        assert json.loads(timing_list) == kld["timings"]
-
-        archive = requests.get(
-            f"{address}/get_file/KLD_calculation_Run_Files",
-            params={"ids": result["id"], "grid_hash": grid_hash}, timeout=10,
-        )
-        archive.raise_for_status()
-        with tarfile.open(fileobj=io.BytesIO(archive.content), mode="r:xz") as bundle:
-            assert set(bundle.getnames()) == {
-                "results_for_database.json", "RESULTS_KLD.yaml", "KLD.yaml",
-                "solution.json", "kld.out", "kld.err",
-            }
-            summary = json.load(bundle.extractfile("results_for_database.json"))
-        assert summary["main_record"]["KLD"] == stored[1]
-        assert summary["run_summary"]["timings"] == kld["timings"]
-        assert not list(Path(scratch).glob("Hirshfeld_Partitioning_*wid-*"))
     else:
-        with sqlite3.connect(config.parent / "hirshfeld.db") as database:
-            assert database.execute("SELECT COUNT(*) FROM kld_calculation").fetchone() == (0,)
+        response = requests.get(f"{address}/get/KLD_calculation", params={"ids": "all"}, timeout=10)
+        response.raise_for_status()
+        assert json.loads(response.json()["json"])["record"] == []
     weights = get_record(address, "ISA_Weights", result["id"])
     assert weights["types_of_sites"].split() == ["H", "H"]
     moments = get_record(address, "Distributed_Multipoles", result["id"])
@@ -256,6 +285,11 @@ def check_kld_population(address, config, wave_function_id):
     # One job succeeded, so the probe should report 1/12 processed.
     output = run_cli(config, "probe_server", "KLD_calculation", "--refresh", "0")
     assert f" 1/{len(after)} " in output
+
+    # Fetch the completed grid for a partitioning that has several KLD records.
+    completed = get_record(address, "KLD_calculation", part_ids[0], grid_hash=hashes[0])
+    assert completed["grid_hash"] == hashes[0]
+    assert completed["status"] == RecordStatus.succeeded
 
     weights = [
         ISA_Weights(
@@ -375,6 +409,15 @@ def test_h2_computes_molecular_polarizability(tmp_path, worker_environment):
         elements = json.loads(result["tensor_elements"])
         assert all(math.isfinite(value) for value in elements)
         assert max(elements) == pytest.approx(3.0663, rel=1e-3)
+
+        # Check the completed run's files and retrieve its summary through the API.
+        check_completed_run(config, table)
+        with open_run_archive(address, table, result["id"]) as (bundle, storage_dir):
+            assert bundle.getmember(f"{storage_dir}/results_for_database.json").isfile()
+            assert any(member.isfile() and member.name.endswith(".psi4out") for member in bundle)
+        summary = get_record(address, f"{table}_Run_Summary", result["id"])
+        assert summary["id"] == result["id"]
+        assert summary["total_time"] > 0
 
 
 def main():

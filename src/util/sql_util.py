@@ -28,23 +28,30 @@ def is_record_type(record: SQLModel, model: type[SQLModel]) -> bool:
 
 
 @val_call
-def get_primary_key_name(obj:Union[SQLModel,SQLModelMetaclass]):
-
-    if isinstance(obj, SQLModel): # To find the primary key we need the metaclass not the instance
-        obj=type(obj)
-
+def get_primary_key_name(obj: Union[SQLModel, SQLModelMetaclass]) -> str | tuple[str, ...]:
+    """Return mapped primary-key attribute names in mapper order."""
+    model = type(obj) if isinstance(obj, SQLModel) else obj
     try:
-        from sqlalchemy.inspection import inspect
-        primary_key=inspect(obj).primary_key
+        mapper = inspect(model)
+        names = tuple(mapper.get_property_by_column(column).key for column in mapper.primary_key)
     except Exception as ex:
-        raise my_exception(f"Could not get primary key for object {obj.__name__} {type(obj)}", ex)
-    assert len(primary_key)==1, f"Object {obj.__name__} has multiple primary keys"
-    primary_key=primary_key[0]
+        raise my_exception(f"Could not get primary key for object {model.__name__} {type(model)}", ex)
+    return names[0] if len(names) == 1 else names
 
-    return primary_key.name
-def get_primary_key(the_object:Union[SQLModel,SQLModelMetaclass]):
-    """  """
-    return getattr(the_object, get_primary_key_name(the_object))
+
+def get_primary_key(the_object: Union[SQLModel, SQLModelMetaclass]):
+    """Return primary-key values for a record or mapped attributes for a model class."""
+    if isinstance(the_object, SQLModel):
+        mapper = inspect(type(the_object))
+        values = mapper.primary_key_from_instance(the_object)
+        return values[0] if len(values) == 1 else values
+
+    # Expose class attributes for callers that use the key in SQL expressions.
+    names = get_primary_key_name(the_object)
+    if isinstance(names, tuple):
+        return tuple(getattr(the_object, name) for name in names)
+    return getattr(the_object, names)
+
 
 # Get  all ids
 @val_call

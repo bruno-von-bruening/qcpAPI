@@ -7,6 +7,7 @@ build/
 dist/
 **.egg-info/
 timer.dat
+shell_out*
 install/env_config.yaml
 install/environment_for_server_config.yaml
 install/run_psi4*/
@@ -24,4 +25,6 @@ src/qcpAPI/_version.py
 tests/package_docu
 
 .venv/
+
+**/scratch/
 
