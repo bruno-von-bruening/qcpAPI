@@ -1,7 +1,7 @@
 from .. import *
 from util.util import part_method_choice
 from util.sql_util import *
-from orm_import.database_declaration import Conformation
+from orm_import.database_declaration import Compound, Conformation
 
 from util.type_helpers.data_types import Wave_Function_pass
 def wave_functions_url(
@@ -158,8 +158,8 @@ def dispol_url(
     return opts, the_json
 
 url_funcs_map={
-    NAME_COMP: compounds_url,
-    NAME_CONF: conformations_url,
+    Compound.__tablename__: compounds_url,
+    Conformation.__tablename__: conformations_url,
     NAME_GROUP: groups_url,
     #
     NAME_WFN: wave_functions_url,
@@ -177,8 +177,8 @@ url_funcs_map={
 @val_call
 def get_url_func(tag:str|SQLModelMetaclass):
 
-    if isinstance(tag, SQLModelMetaclass):
-        tag=get_unique_tag(tag)
+    # Resolve model names and CLI aliases through the same registry.
+    tag = get_unique_tag(tag)
 
     assert tag in url_funcs_map.keys(), f"Key \'{tag}\' not in available keys: {list(url_funcs_map.keys())}"
     return url_funcs_map[tag]

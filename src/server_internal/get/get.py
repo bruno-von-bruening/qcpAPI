@@ -137,7 +137,7 @@ def get_functions(app, SessionDep):
             except Exception as ex:
                 raise HTTPException(HTTPStatus.BAD_REQUEST, f"Provided file type argument (\'{file_type}\') could not be recognized: {analyse_exception(ex)}")
         
-        if the_model.__name__ == "KLD_calculation_Run_Files":
+        if the_model.__name__ == "KLD_calculation_Run_Files" and "grid_hash" in the_model.model_fields:
             if grid_hash is None or len(ids) != 1:
                 raise HTTPException(HTTPStatus.BAD_REQUEST, "Provide one partitioning ID and its grid hash")
             ids = [(ids[0], grid_hash)]

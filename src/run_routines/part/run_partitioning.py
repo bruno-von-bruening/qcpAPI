@@ -7,7 +7,7 @@ from qcp_global_utils.shell_processes.execution import run_shell_command
 
 from orm_import.database_declaration import (
     Distributed_Multipoles,
-    Hirshfeld_Partitioning,
+    ElectrostaticPartitioning,
     ISA_Weights,
     MOM_File,
 )
@@ -55,7 +55,7 @@ def recover_horton_results(partitioning_id: str):
 
 @val_call
 def exc_partitioning(
-    python: str, horton_script: str, tracker: Tracker, record: Hirshfeld_Partitioning,
+    python: str, horton_script: str, tracker: Tracker, record: ElectrostaticPartitioning,
     *, checkpoint: Path,
 ) -> tuple[Tracker, job_results]:
     run_data = my_run_data(run_directory=tracker.working_dir)
@@ -70,8 +70,9 @@ def exc_partitioning(
             python, horton_script,
             "--method", method, "--wfn", str(checkpoint), "--ang_grid_dens", "insane", "--exc",
         ]
-        if record.basis is not None:
-            args.extend(["--basis", record.basis])
+        basis = json.loads(record.settings).get("basis")
+        if basis is not None:
+            args.extend(["--basis", basis])
         run_shell_command(join(args), stdout_file="horton.out", stderr_file="horton.err")
 
         moments, weights, moment_file, kld = recover_horton_results(record.id)

@@ -4,7 +4,8 @@ import os, shutil
 
 # from sqlmodel import  select, SQLModl
 
-from database_declaration import hirshfeld_partitioning, RecordStatus, QCRecord
+from orm_import.database_declaration import ElectrostaticPartitioning, Wave_Function
+from orm_import.qcAPI_database import RecordStatus
 
 import database_massages_util as util
 
@@ -83,7 +84,7 @@ def database_massages(
     object_tag=None
 ):
     def get_object(object_tag):
-        info_default=[QCRecord, hirshfeld_partitioning]
+        info_default=[Wave_Function, ElectrostaticPartitioning]
         if isinstance(object_tag, type(None)):
             if operation in ['reset']:
                 raise Exception()
@@ -93,8 +94,8 @@ def database_massages(
                 object_cl=None
         else:
             object_mapper={
-                'wfn':QCRecord,
-                'part':hirshfeld_partitioning,
+                'wfn':Wave_Function,
+                'part':ElectrostaticPartitioning,
             }
             assert object_tag in object_mapper.keys(), f"{object_tag} not in {list(object_mapper.keys())}"
             object_cl=object_mapper[object_tag]

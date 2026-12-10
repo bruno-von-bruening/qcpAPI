@@ -1,7 +1,7 @@
 from util.import_helper import *
 
 from orm_import.utils import (
-    NAME_CONF, NAME_IDSURF, NAME_WFN, NAME_PART, NAME_ESPRHO, NAME_ESPDMP, NAME_ESPCMP,
+    NAME_IDSURF, NAME_WFN, NAME_PART, NAME_ESPRHO, NAME_ESPDMP, NAME_ESPCMP,
     NAME_DISPOL, NAME_MOLPOL, get_unique_tag
 )
 
@@ -29,7 +29,7 @@ import json
 import uuid
 
 from orm_import.qcAPI_database import Worker
-from orm_import.database_declaration import Wave_Function, Hirshfeld_Partitioning, IsoDens_Surface, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map, Code
+from orm_import.database_declaration import Wave_Function, ElectrostaticPartitioning, IsoDens_Surface, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map, Code
 
 from util.trackers import message_tracker
 

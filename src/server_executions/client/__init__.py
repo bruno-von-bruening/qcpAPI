@@ -5,9 +5,7 @@ from server_internal.get.get_ext import return_data
 from util.http_util import pdtc_address
 
 from orm_import.utils import  (
-    NAME_CONF, NAME_IDSURF, NAME_PART, NAME_WFN,
-    NAME_COMP,
-    NAME_CONF, NAME_IDSURF, NAME_PART, NAME_WFN, NAME_ESPRHO, NAME_ESPDMP, NAME_ESPCMP, NAME_GROUP, 
+    NAME_IDSURF, NAME_PART, NAME_WFN, NAME_ESPRHO, NAME_ESPDMP, NAME_ESPCMP, NAME_GROUP,
     NAME_DISPOL, NAME_MOLPOL,
     get_object_for_tag,
     get_unique_tag,

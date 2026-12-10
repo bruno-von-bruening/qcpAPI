@@ -17,7 +17,7 @@ DENSITY_OPERATIONS = {"iso_density_surface", "density_esp", "multipolar_esp", "e
 PROPERTY_WORKERS = {
     Wave_Function: ("run_psi4",),
     Molecular_Polarizability: ("run_psi4",),
-    Hirshfeld_Partitioning: ("horton", "camcasp", "gdma"),
+    ElectrostaticPartitioning: ("horton", "camcasp", "gdma"),
     Distributed_Polarisabilities: ("camcasp",),
     KLD_calculation: ("qcp_dens",),
     IsoDens_Surface: ("iso_density_surface",),

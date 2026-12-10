@@ -106,8 +106,8 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
         
         mapper=dict(   )
         for k,v in sub_entries.items():
-            the_model=get_model(k)
-            the_key=the_model.__name__
+            child_model=get_model(k)
+            the_key=child_model.__name__
             assert the_key not in mapper.keys(), f"Double assignment of entry (maps to {the_key})"
             if entry['method'].upper() in ['GDMA'] and the_key==ISA_Weights.__name__:
                 assert v is None
@@ -115,7 +115,7 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
                 mapper.update({
                     the_key:dict(
                         entry=v,
-                        the_model=the_model,
+                        the_model=child_model,
                     )
                 })
     except Exception as ex: my_exception(f"Error in preparing sub entries", ex)
@@ -128,6 +128,9 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
             dict(model=MOM_File, mandatory=False),
             ]
         )
+        if hasattr(the_model, "run_summary"):
+            summary = the_model.run_summary.property.mapper.class_
+            expected[summary.__name__] = {"model": summary, "mandatory": True}
         for k,v in mapper.items():
             assert k in expected.keys(), f"Key {k} not recognized"
         for k,v in expected.items():

@@ -10,8 +10,7 @@ from fastapi import HTTPException
 from sqlmodel import select
 from http import HTTPStatus
 from orm_import.utils import (
-    get_unique_tag, 
-    NAME_COMP, NAME_CONF,
+    get_unique_tag,
     NAME_ESPCMP,NAME_ESPCMP_FILE,NAME_ESPDMP,NAME_ESPRHO,NAME_IDSURF,NAME_PART,NAME_WFN, NAME_GROUP, 
     NAME_DISPOL, NAME_MOLPOL,
 )
@@ -22,7 +21,7 @@ from util.sql_util import create_record, get_primary_key, get_primary_key_name
 import numpy as np
 
 from orm_import.database_declaration import (
-    Wave_Function,ISA_Weights,IsoDens_Surf_File,IsoDens_Surface,Hirshfeld_Partitioning, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map, Compound, Conformation, 
+    Wave_Function,ISA_Weights,IsoDens_Surf_File,IsoDens_Surface,ElectrostaticPartitioning, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map, Compound, Conformation,
     Group, Group_to_Group, Compound_to_Group, 
     Distributed_Polarisabilities, Pairwise_Polarisabilities_File, Molecular_Polarizability, Code
 )

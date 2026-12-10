@@ -214,10 +214,8 @@ from util.util import print_flush
 
 @val_call
 def get_links(table:sqlmodel_cl_meta, object_map:dict):
-    links=inspect(table).relationships.items()
-    table_names=[ str(x[1].target) for x in links]
-    tables=[ tag_to_object(x, object_map) for x in table_names ]
-    return tables
+    # Follow the ORM relationships even when the target class and SQL table have different names.
+    return [tag_to_object(link.mapper.class_.__name__, object_map) for link in inspect(table).relationships]
 
 #@val_cal
 #def make_connector(table:sqlmodel_cl_meta):
@@ -247,39 +245,22 @@ def get_links(table:sqlmodel_cl_meta, object_map:dict):
 #    return connector
 
 def get_all_available_table_names(session) -> List[str]:
-    engine=session.get_bind()#, reflect=True)
-    from sqlalchemy import MetaData
-    META_DATA = MetaData()
-    META_DATA.create_all(engine)
-    META_DATA.reflect(engine)
+    # Read the database catalog without reflecting columns and constraints for each table.
+    return inspect(session.get_bind()).get_table_names()
 
-    tables=list(META_DATA.tables.values())
-    table_names=[ str(tab) for tab in tables]
-    return table_names
 
-def make_tag_to_object_mapper(session) -> dict[str,str]:
-    """ Return a mapper"""
-    try:
-        table_names=get_all_available_table_names(session)
+def make_tag_to_object_mapper(session) -> dict[str, SQLModelMetaclass]:
+    # Discover the SQL tables present in this database and retain both names for path lookup.
+    from orm_import.utils import object_mapper
 
-        the_mod='orm_import.database_declaration'
-        keys=dir(sys.modules[the_mod])
-        mapper=[]
-        for tab in table_names:
-            matched_keys=[key for key in keys if key.lower()==tab]
-            if len(matched_keys)==0: pass #aise Exception(f"no object {tab} in {the_mod}: {keys}")
-            else:
-                found_objects=[ getattr(sys.modules[the_mod], key) for key in matched_keys]
-                found=[ obj for obj in found_objects if isinstance(obj, sqlmodel_cl_meta)]
-                assert len(found)==1, f"Not exactely one found for \'{tag}\': {found}"
-                found=found[0]
-                mapper+=[ (tab, found)] 
-        return dict(mapper)
-    except Exception as ex: my_exception(f"Problem in getting object to tag mapping", ex)
+    tables = set(get_all_available_table_names(session))
+    return {name.lower(): model for model in object_mapper.values() if model.__tablename__ in tables
+            for name in (model.__name__, model.__tablename__)}
+
 
 def get_all_available_tables(session) -> List[SQLModelMetaclass]:
-    return list(make_tag_to_object_mapper(session).values())
-        
+    return list(dict.fromkeys(make_tag_to_object_mapper(session).values()))
+
     #raise Exception(dir(tables[0]))
 
     #from sqlalchemy.ext.declarative import declarative_base

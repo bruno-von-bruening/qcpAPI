@@ -296,7 +296,7 @@ def add_upload_functions(app, SessionDep,
             assert issubclass( the_model, File_Model ), f"{the_model} is not a subclass of {File_Model}"
 
             key = id
-            if the_model.__name__ == "KLD_calculation_Run_Files":
+            if the_model.__name__ == "KLD_calculation_Run_Files" and "grid_hash" in the_model.model_fields:
                 from orm_import.database_declaration import KLD_calculation
 
                 if any(value in {None, "", ".", ".."} or Path(value).name != value

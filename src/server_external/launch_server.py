@@ -24,14 +24,13 @@ from orm_import.qcAPI_database import (
 #     Compound,
 #     Conformation,
 #     Wave_Function,
-#     Hirshfeld_Partitioning,
+#     ElectrostaticPartitioning,
 #     ISA_Weights,
 #     Distributed_Multipoles,
 #     #get_conformation_id,
 #     #QCRecord,
 #     #get_record_id,
 #     #RecordStatus,
-#     #hirshfeld_partitioning,
 #     #Distributed_Multipoles,
 # )
 

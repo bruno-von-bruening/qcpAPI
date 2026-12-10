@@ -67,7 +67,7 @@ def populate_functions(app, SessionDep):
                 if not json:
                     return populate_missing_kld(session)
                 return populate_kld(session, json)
-            if obj == Hirshfeld_Partitioning:
+            if obj == ElectrostaticPartitioning:
                 if ids == "all":
                     ids = json.get("ids", ids)
                 # Accept the query parameters used by the original partitioning client.

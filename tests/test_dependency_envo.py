@@ -35,7 +35,7 @@ def test_audit_checks_local_executables_against_reference(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize(("name", "checked"), [
     ("wfn", {"run_psi4"}), ("Molecular_Polarizability", {"run_psi4"}),
-    ("Hirshfeld_Partitioning", {"horton", "camcasp", "gdma"}), ("dispol", {"camcasp"}),
+    ("ElectrostaticPartitioning", {"horton", "camcasp", "gdma"}), ("dispol", {"camcasp"}),
     ("kld", {"qcp_dens"}), ("isosurf", {"qcp_dens"}), ("espdmp", {"qcp_dens"}),
     ("esprho", {"density_esp"}), ("espcmp", {"qcp_dens"}),
     ("Conformation", set()), ("grid_setup", set()),

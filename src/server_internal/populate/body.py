@@ -26,7 +26,7 @@ def gen_prepare_records_switch(
         func=prep_wfn_pop
     elif model==Molecular_Polarizability:
         func=prep_molpol_pop
-    elif model == Hirshfeld_Partitioning:
+    elif model == ElectrostaticPartitioning:
         func = prep_part_pop
     else: raise NotImplementedError(f"Did not implement prepare_records for model: {model.__name__}")
 

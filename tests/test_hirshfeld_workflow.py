@@ -19,7 +19,7 @@ import requests
 import yaml
 from qcp_global_utils.shell_processes.execution import run_shell_command
 
-from orm_import.database_declaration import Hirshfeld_Partitioning
+from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.qcAPI_database import RecordStatus
 from server_external.launch_server import start_server
 from util.config import load_worker_config
@@ -151,7 +151,7 @@ def compute_wave_function(address, config, wave_function_id):
 
 
 def compute_partitioning(address, config, wave_function_id, checkpoint=None):
-    table = "Hirshfeld_Partitioning"
+    table = ElectrostaticPartitioning.__name__
     run_cli(config, "populate", table, "--method", "MBIS")
     partitioning = get_record(address, table)
     assert partitioning["wave_function_id"] == wave_function_id
@@ -162,7 +162,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     run_cli(config, "client", property_tag, "--method", "MBIS", "--target_dir", scratch, "--test")
     result = get_record(address, table, partitioning["id"])
     assert result["status"] == RecordStatus.succeeded, result
-    if "KLD" in Hirshfeld_Partitioning.model_fields:
+    if "KLD" in ElectrostaticPartitioning.model_fields:
         assert result["KLD"] is not None and math.isfinite(result["KLD"]), result
 
     # Check that the partitioning archive contains the fitted weights and run output.
@@ -207,17 +207,17 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
 
         # Verify scientific code registration and reject conflicting metadata.
         with sqlite3.connect(config.parent / "hirshfeld.db") as database:
-            rows = database.execute("SELECT code, tag, version_hash FROM code").fetchall()
+            rows = database.execute("SELECT code, tag, reported_version FROM code").fetchall()
             codes = {name: (tag, version) for name, tag, version in rows}
             assert {"run_psi4", "qcp_run_horton", "qcp_dens_exe"} <= codes.keys()
             tag, version = codes["qcp_dens_exe"]
             assert tag in run_summary["warnings"] and version in run_summary["warnings"]
-            payload = {"code": "qcp_dens_exe", "tag": tag, "version_hash": version}
+            payload = {"code": "qcp_dens_exe", "tag": tag, "reported_version": version}
             repeat = requests.post(f"{address}/populate/Code", json=payload, timeout=10)
             repeat.raise_for_status()
             assert repeat.json()["tag"] == tag
             conflict = requests.post(f"{address}/populate/Code",
-                                     json={**payload, "version_hash": "different"}, timeout=10)
+                                     json={**payload, "reported_version": "different"}, timeout=10)
             assert conflict.status_code == 409
     else:
         response = requests.get(f"{address}/get/KLD_calculation", params={"ids": "all"}, timeout=10)
@@ -247,7 +247,7 @@ def check_kld_population(address, config, wave_function_id):
                     for row in session.exec(select(KLD_calculation))}
 
     with Session(engine) as session:
-        parts = [Hirshfeld_Partitioning(method=method, basis=basis, wave_function_id=wave_function_id)
+        parts = [ElectrostaticPartitioning(method=method, basis=basis, wave_function_id=wave_function_id)
                  for method, basis in [("MBIS", None), ("LISA", "a"), ("LISA", "b")]]
         part_ids = [part.id for part in parts]
         session.add_all(parts)
@@ -336,9 +336,9 @@ def check_kld_population(address, config, wave_function_id):
     assert job["record_type"] == "KLD_calculation"
     sub_entries = job["sub_entries"]
     assert {
-        "Hirshfeld_Partitioning", "ISA_Weights", "Wave_Function", "FCHK_File", "grid_setup",
+        ElectrostaticPartitioning.__name__, "ISA_Weights", "Wave_Function", "FCHK_File", "grid_setup",
     } <= sub_entries.keys()
-    assert sub_entries["Hirshfeld_Partitioning"]["id"] == job["record"]["part_id"]
+    assert sub_entries[ElectrostaticPartitioning.__name__]["id"] == job["record"]["part_id"]
     assert sub_entries["ISA_Weights"]["id"] == job["record"]["part_id"]
     assert sub_entries["Wave_Function"]["id"] == wave_function_id
     assert sub_entries["FCHK_File"]["id"] == wave_function_id

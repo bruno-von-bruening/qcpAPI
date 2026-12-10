@@ -64,7 +64,7 @@ def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
         from server_external.client.util import get_python_exc_and_script
         python_exc,script=get_python_exc_and_script(config_file,'run_psi4')
         name, version = executable_version((python_exc, script))
-        code = Code(code=name, version_hash=version)
+        code = Code(code=name, reported_version=version)
         for rec in checked_d.records:
             rec.code_tag=code.tag
         checked_d.codes.append(code.model_dump())
@@ -235,7 +235,7 @@ def main(
             for lot in lots:
                 lot.code_tag = lot.code_tag or default_tag
         kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids='all')
-    elif prop==Hirshfeld_Partitioning:
+    elif prop==ElectrostaticPartitioning:
         kwargs=dict(method=method, basis=basis)
     elif prop==IsoDens_Surface:
         kwargs={}

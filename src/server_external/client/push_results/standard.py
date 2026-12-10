@@ -8,14 +8,13 @@ from typing import List
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from sqlmodel import SQLModel
 
-from orm_import.database_declaration import Hirshfeld_Partitioning, Wave_Function
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.utils import get_object_for_tag
 from qcpAPI.data_passing import job_results
 from receiver.get_request import get_message_and_error
 from util.import_helper import val_call
 from util.run_utils import Tracker
-from util.sql_util import get_primary_key, is_record_type
+from util.sql_util import get_primary_key
 
 from .generic import push_results_generic
 
@@ -54,14 +53,9 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
     record=results.record
     the_model=type(record)
 
-    import socket
-    socket.gethostname()
-    # Wave-function and partitioning runs have archives and no run-summary tables.
-    if not (
-        is_record_type(record, Wave_Function)
-        or is_record_type(record, Hirshfeld_Partitioning)
-    ):
-        run_data_model = get_object_for_tag(f"{the_model.__name__}_Run_Summary")
+    # Only the executed lead record owns a run summary.
+    if hasattr(the_model, "run_summary"):
+        run_data_model = the_model.run_summary.property.mapper.class_
         run_data = run_data_model(
             **tracker.model_dump(for_database=True),
             **results.run_data.resource_usage,

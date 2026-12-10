@@ -56,7 +56,7 @@ def test_producer_tag_round_trip(tmp_path, monkeypatch):
         tag = code_version.populate_code_tag(tracker.server_address, command)
         assert code_version.populate_code_tag(tracker.server_address, command) == tag
         row, = session.exec(select(Code)).all()
-        assert row.version_hash == "0.2.1.dev6+g174781a37"
+        assert row.reported_version == "0.2.1.dev6+g174781a37"
 
         # A queued producer must match the executable at execution time.
         job = Wave_Function(method="hf", basis="sto-3g", protocol={"type": "pk"}, blank=True)
@@ -74,7 +74,7 @@ def test_producer_tag_round_trip(tmp_path, monkeypatch):
             with pytest.raises(HTTPException) as conflict:
                 code_version.register_code_version(command, tracker, job)
             assert conflict.value.status_code == 409
-        assert session.get(Code, tag).version_hash == "0.2.1.dev6+g174781a37"
+        assert session.get(Code, tag).reported_version == "0.2.1.dev6+g174781a37"
 
 
 @pytest.mark.skipif("code_tag" not in Wave_Function.model_fields, reason="Requires a versioned wave function")
@@ -95,7 +95,7 @@ def test_wave_function_population_uses_configured_executable(tmp_path, monkeypat
     posted = []
     def save_code(url, *, json, timeout):
         assert url.endswith("/populate/Code")
-        assert json["version_hash"] == "1.2+g1234567"
+        assert json["reported_version"] == "1.2+g1234567"
         tag = Code(**json).tag
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"tag": tag})
 
@@ -103,3 +103,14 @@ def test_wave_function_population_uses_configured_executable(tmp_path, monkeypat
     monkeypatch.setattr(population, "post_populate", lambda url, *, json: posted.append(json))
     population.main([str(levels)], "http://test", str(config), Wave_Function)
     assert posted[0]["records"][0]["code_tag"] == "run_psi4@1.2+g1234567"
+
+
+@pytest.mark.parametrize("fields", [
+    {"version_hash": "1"}, {"reported_version": "1", "version_hash": "1"},
+    {"reported_version": "1", "version_tag": "alias"}, {"reported_version": " "},
+])
+def test_registration_rejects_invalid_version_fields(fields):
+    # Rejection happens before attempting a database write.
+    with pytest.raises(HTTPException) as exc:
+        register_code(None, {"code": "run_psi4", **fields})
+    assert exc.value.status_code == 422

@@ -25,7 +25,7 @@ class return_data(myBaseModel):
             if isinstance(kwargs['record'], dict):
                 record = model(**kwargs['record'])
                 # Partitioning IDs are constructed from the wire value before restoring the typed method.
-                if model is Hirshfeld_Partitioning:
+                if model is ElectrostaticPartitioning:
                     record.method = model.model_fields["method"].annotation(record.method)
                 kwargs['record'] = record
         # Cast sub_entries to correct SQLModel types
@@ -46,7 +46,7 @@ def get_objects(session, the_object, filters: dict={}):
         message=f"Could not get the entries for property {the_object.__name__}: {ex}"
         raise Exception(message)
 from orm_import.database_declaration import (
-    Compound, Conformation, FCHK_File, Hirshfeld_Partitioning,
+    Compound, Conformation, FCHK_File, ElectrostaticPartitioning,
     ISA_Weights, KLD_calculation, Molecular_Polarizability, Wave_Function,
     grid_setup,
 )
@@ -70,7 +70,7 @@ def make_production_data(data:return_data)->return_data:
                 Compound.__name__: conformation.compound,
                 Conformation.__name__: conformation,
             })
-        elif is_record_type(data.record, Hirshfeld_Partitioning):
+        elif is_record_type(data.record, ElectrostaticPartitioning):
             fchk = data.record.wave_function.wave_function_file
             if fchk is None:
                 raise ValueError(f"Missing FCHK file for {data.record.wave_function_id}")
@@ -93,7 +93,7 @@ def make_production_data(data:return_data)->return_data:
             if grid is None:
                 raise ValueError(f"Missing grid setup for {data.record.grid_hash}")
             data.sub_entries.update({
-                Hirshfeld_Partitioning.__name__: partitioning,
+                ElectrostaticPartitioning.__name__: partitioning,
                 ISA_Weights.__name__: weights,
                 Wave_Function.__name__: wave_function,
                 FCHK_File.__name__: fchk,
@@ -196,7 +196,7 @@ def create_new_worker(session, request, property, method=None, for_production=Tr
             prop_args={}
         elif UNIQUE_NAME==NAME_PART:
             # Get result
-            #object=Hirshfeld_Partitioning
+            #object=ElectrostaticPartitioning
             prop_args = {"method": method.upper()} if method else {}
         elif    NAME_IDSURF == UNIQUE_NAME:
             #object=IsoDens_Surface

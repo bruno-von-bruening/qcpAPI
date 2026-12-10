@@ -2,13 +2,13 @@ from util.import_helper import *
 
 from orm_import.utils import (
     get_unique_tag, get_object_for_tag,
-    NAME_COMP, NAME_CONF, NAME_PART, NAME_WFN,
+    NAME_PART, NAME_WFN,
     NAME_IDSURF, NAME_GROUP, NAME_ESPRHO, NAME_ESPDMP,NAME_ESPCMP,
     NAME_DISPOL, NAME_MOLPOL,
 )
 
 from orm_import.database_declaration import (
-    Compound, Conformation, Hirshfeld_Partitioning, IsoDens_Surface, IsoDens_Surf_File,
+    Compound, Conformation, ElectrostaticPartitioning, IsoDens_Surface, IsoDens_Surf_File,
     RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map,
     Wave_Function, ISA_Weights,
     Group, Group_to_Group, Compound_to_Group,

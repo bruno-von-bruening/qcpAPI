@@ -107,7 +107,7 @@ def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
 def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry, grid=None):
     from run_routines.kld import run_kld
 
-    partitioning = registry.resolve(Hirshfeld_Partitioning, record.part_id)
+    partitioning = registry.resolve(ElectrostaticPartitioning, record.part_id)
     checkpoint = registry.checkpoint(partitioning.wave_function_id, Path(tracker.working_dir))
     weights = registry.resolve(ISA_Weights, record.part_id)
     environment = load_worker_config(tracker.config_file).environment
@@ -153,7 +153,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
             conformation=conformation,
             max_iter=max_iter,
         )
-    elif is_record_type(results.record, Hirshfeld_Partitioning):
+    elif is_record_type(results.record, ElectrostaticPartitioning):
         script = prepare_part_script(tracker, results.record, registry)
     elif UNIQUE_NAME == "KLD_calculation":
         return prepare_kld_script(tracker, results.record, registry)

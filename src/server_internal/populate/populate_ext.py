@@ -62,7 +62,7 @@ def populate_part(session, method, wave_function_ids: str | List, basis:str|None
     for id in wave_function_ids:
         old_part=session.get(Wave_Function, id)
 
-        new_part=Hirshfeld_Partitioning(wave_function_id=id, method=method, basis=basis)
+        new_part=ElectrostaticPartitioning(wave_function_id=id, method=method, basis=basis)
         session.add(new_part)
         session.commit()
         ids.append(new_part.id)
@@ -117,9 +117,10 @@ def populate_espdmp(session, surf_ids, part_ids, method=None):
                 f"Found {len(wfn_ids)} {Wave_Function.__name__}"
             )
         else:
-            wfn_ids=None
-            assert all([ session.get(IsoDens_Surface,x) is not None for x  in surf_ids])
-            message+=[f"You provided {len(surf_ids)} surface ids which are valid"]
+            surfaces = [session.get(IsoDens_Surface, key) for key in surf_ids]
+            assert all(surface is not None for surface in surfaces)
+            wfn_ids = {surface.wave_function_id for surface in surfaces}
+            messager.add_message(f"You provided {len(surf_ids)} valid surface ids")
     except Exception as ex: my_exception(f"Problem in getting input", ex)
 
 
@@ -129,18 +130,16 @@ def populate_espdmp(session, surf_ids, part_ids, method=None):
         # For every wave function get the product between all of its multipoles and surfaces!
         for wfn_id in wfn_ids:
             surf_ids=get_rows(session, IsoDens_Surface, selection=['primary_key','status'], filter_args={'wave_function_id':wfn_id})
-            part_ids=get_rows(session, Hirshfeld_Partitioning, selection=['primary_key','status'], filter_args={'wave_function_id':wfn_id})
+            part_ids=get_rows(session, ElectrostaticPartitioning, selection=['primary_key','status'], filter_args={'wave_function_id':wfn_id})
             for surf_id, surf_converged in surf_ids:
                 for part_id,part_converged in part_ids:
                     cross={'surf_id':surf_id,'part_id':part_id, 'surf_converged':surf_converged,'part_converged':part_converged}
                     crosses.append(cross)
         return crosses
     try:
-        if not wfn_ids is  None:
-            crosses=get_crosses(wfn_ids)
-        else:
-            for surf_id in surf_ids:
-                dmp_ids= [ [x.id for x in session.get(IsoDens_Surface, id).wave_function.hirshfeld_partitionings] for id in surf_ids ]
+        crosses = get_crosses(wfn_ids)
+        if surf_ids is not None:
+            crosses = [cross for cross in crosses if cross['surf_id'] in surf_ids]
     except Exception as ex:
         raise Exception(f"Error in generation pairs between surfaces and partitionings for multipolar esp: {analyse_exception(ex)}")
 
@@ -342,7 +341,7 @@ def pop_dispol(session:Session, wave_function_ids='all',partitioning_ids='all'):
         the_object=Distributed_Polarisabilities
 
         # Get available ids for objects
-        ref_objects=[Wave_Function, Hirshfeld_Partitioning]
+        ref_objects=[Wave_Function, ElectrostaticPartitioning]
         ref_ids=[ wave_function_ids, partitioning_ids]
         ref_ids_filt=[]
         for ref_object, ids in zip(ref_objects, ref_ids):

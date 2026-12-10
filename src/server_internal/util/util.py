@@ -4,7 +4,7 @@ from orm_import.database_declaration import (
     Conformation,
     Compound,
     Wave_Function,Wave_Function_Run_Files,
-    Hirshfeld_Partitioning,
+    ElectrostaticPartitioning,
     MOM_File, Distributed_Multipoles, Distributed_Polarisabilities, Pairwise_Polarisabilities_File,
     ISA_Weights,
     FCHK_File,

@@ -71,7 +71,7 @@ def main(
     chain = [identify_property(prop) for prop in properties]
     if not chain:
         raise ValueError("Provide at least one property.")
-    if len(chain) > 1 and chain != [Hirshfeld_Partitioning, identify_property("kld")]:
+    if len(chain) > 1 and chain != [ElectrostaticPartitioning, identify_property("kld")]:
         raise ValueError("The supported follow-up chain is 'part kld'.")
 
     address = qcAPI_server_config(config_file).address

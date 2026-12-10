@@ -47,7 +47,7 @@ from itertools import chain
 
 from orm_import.utils import (
     get_object_for_tag,
-    NAME_CONF,NAME_ESPCMP,NAME_ESPCMP_FILE,NAME_ESPDMP,NAME_ESPRHO,
+    NAME_ESPCMP,NAME_ESPCMP_FILE,NAME_ESPDMP,NAME_ESPRHO,
     NAME_IDSURF,
     NAME_PART,NAME_WFN,
     NAME_DISPOL, NAME_PAIRPOL_FILE, NAME_MOLPOL,
@@ -62,7 +62,7 @@ from orm_import.qcAPI_database import RecordStatus
 from orm_import.database_declaration import (
     Wave_Function, ISA_Weights, IsoDens_Surface, Compound, Conformation, 
     Distributed_Multipoles, MOM_File, Distributed_Polarisabilities,
-    DMP_vs_RHO_MAP_File,DMP_ESP_Map,DMP_ESP_MAP_Stats,DMP_MAP_File,DMP_vs_RHO_ESP_Map,DMP_vs_RHO_MAP_Stats, FCHK_File, Hirshfeld_Partitioning, IsoDens_Surf_File, RHO_ESP_Map,RHO_ESP_MAP_Stats,RHO_MAP_File
+    DMP_vs_RHO_MAP_File,DMP_ESP_Map,DMP_ESP_MAP_Stats,DMP_MAP_File,DMP_vs_RHO_ESP_Map,DMP_vs_RHO_MAP_Stats, FCHK_File, ElectrostaticPartitioning, IsoDens_Surf_File, RHO_ESP_Map,RHO_ESP_MAP_Stats,RHO_MAP_File
 )
 # Types import
 from pydantic import validate_call, ConfigDict, BaseModel

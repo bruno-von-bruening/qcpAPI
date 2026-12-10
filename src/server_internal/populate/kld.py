@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, FiniteFloat
 from sqlalchemy import insert, select, true, update
 from sqlalchemy.exc import IntegrityError
 
-from orm_import.database_declaration import Hirshfeld_Partitioning
+from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.qcAPI_database import RecordStatus
 
 
@@ -44,8 +44,8 @@ def populate_missing_kld(session):
             if session.execute(select(grid_setup.grid_hash).limit(1)).first() is None:
                 raise
 
-    pairs = (select(Hirshfeld_Partitioning.id, grid_setup.grid_hash)
-             .select_from(Hirshfeld_Partitioning).join(grid_setup, true()))
+    pairs = (select(ElectrostaticPartitioning.id, grid_setup.grid_hash)
+             .select_from(ElectrostaticPartitioning).join(grid_setup, true()))
     existing = select(KLD_calculation.part_id, KLD_calculation.grid_hash)
     missing = pairs.except_(existing).subquery()
     statement = insert(KLD_calculation.__table__).from_select(
@@ -70,7 +70,7 @@ def populate_kld(session, data):
         grid = grid_setup.model_validate(data.get("grid", {}))
     except ValueError as ex:
         raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(ex)) from ex
-    if session.get(Hirshfeld_Partitioning, part_id) is None:
+    if session.get(ElectrostaticPartitioning, part_id) is None:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Partitioning record does not exist")
 
     key = (part_id, grid.grid_hash)

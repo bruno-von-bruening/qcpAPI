@@ -45,7 +45,7 @@ def executable_version(executable, tracker=None):
 def populate_code_tag(address, executable):
     # Identify the same executable at population and execution.
     name, version = executable_version(executable)
-    response = requests.post(f"{address}/populate/Code", json={"code": name, "version_hash": version}, timeout=30)
+    response = requests.post(f"{address}/populate/Code", json={"code": name, "reported_version": version}, timeout=30)
     response.raise_for_status()
     return response.json()["tag"]
 
@@ -53,7 +53,7 @@ def populate_code_tag(address, executable):
 def register_code_version(executable, tracker, record, expected=None):
     """Verify the worker command against an optional Code row or reported version."""
     name, version = executable_version(executable, tracker)
-    expected_version = expected.version_hash if isinstance(expected, Code) else expected
+    expected_version = expected.reported_version if isinstance(expected, Code) else expected
 
     # Compare the verbatim version before registering the producer.
     if expected_version is not None and expected_version != version:
@@ -64,12 +64,12 @@ def register_code_version(executable, tracker, record, expected=None):
     tag = getattr(record, "code_tag", None)
     if isinstance(expected, Code) and tag and tag != expected.tag:
         raise ValueError(f"Job requires {tag}, supplied code is {expected.tag}")
-    code = expected if isinstance(expected, Code) else Code(code=name, tag=tag, version_hash=version)
+    code = expected if isinstance(expected, Code) else Code(code=name, tag=tag, reported_version=version)
     response = requests.post(f"{tracker.server_address}/populate/Code",
                              json=code.model_dump(mode="json"), timeout=30)
     response.raise_for_status()
-    saved = Code(**response.json())
-    if (saved.tag, saved.code, saved.version_hash) != (code.tag, name, version):
+    saved = Code.model_validate(response.json())
+    if (saved.tag, saved.code, saved.reported_version) != (code.tag, name, version):
         raise ValueError(f"Server returned a different code identity for {code.tag}")
     if isinstance(record, Wave_Function) and "code_tag" in type(record).model_fields and tag is None:
         # An existing untagged wave function already has its own primary key.

@@ -8,22 +8,26 @@ from qcp_orm.linked_tables.linked_tables import (
     Conformation, 
     Group, Group_to_Group, Compound_to_Group,
     #
-    Wave_Function, Wave_Function_Run_Files,
+    Wave_Function, Wave_Function_Run_Files, Wave_Function_Run_Summary,
     FCHK_File,
     #
-    Hirshfeld_Partitioning,  Hirshfeld_Partitioning_Run_Files,
+    ElectrostaticPartitioning, ElectrostaticPartitioning_Run_Files, ElectrostaticPartitioning_Run_Summary,
     ISA_Weights, Distributed_Multipoles, MOM_File,
+    grid_setup, KLD_calculation, KLD_calculation_Run_Files, KLD_calculation_Run_Summary,
     #
     Molecular_Polarizability, Molecular_Polarizability_Run_Summary, Molecular_Polarizability_Run_Files,
     Distributed_Polarisabilities,
-    Distributed_Polarisabilities_Run_Files,
+    Distributed_Polarisabilities_Run_Files, Distributed_Polarisabilities_Run_Summary,
     Pairwise_Polarisabilities_File, 
     #
     IsoDens_Surface,
-    IsoDens_Surf_File,
+    IsoDens_Surf_File, Isosurface_Setup, IsoDens_Surface_Run_Files, IsoDens_Surface_Run_Summary,
     ### Maps
     # The maps
     RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map,
+    RHO_ESP_Map_Run_Files, RHO_ESP_Map_Run_Summary,
+    DMP_ESP_Map_Run_Files, DMP_ESP_Map_Run_Summary,
+    DMP_vs_RHO_ESP_Map_Run_Files, DMP_vs_RHO_ESP_Map_Run_Summary,
     # Map files
     RHO_MAP_File, DMP_MAP_File, DMP_vs_RHO_MAP_File,
     # Map statistics
@@ -32,26 +36,4 @@ from qcp_orm.linked_tables.linked_tables import (
 )
 
 
-from qcp_orm.linked_tables import linked_tables as _linked_tables
 from qcp_orm.tables.meta import Meta, Code
-
-if hasattr(_linked_tables, "KLD_calculation"):
-    KLD_calculation = _linked_tables.KLD_calculation
-    grid_setup = _linked_tables.grid_setup
-
-if hasattr(_linked_tables, "KLD_calculation_Run_Files"):
-    KLD_calculation_Run_Files = _linked_tables.KLD_calculation_Run_Files
-    KLD_calculation_Run_Summary = _linked_tables.KLD_calculation_Run_Summary
-
-#from qcp_orm.tables_supplementary import BASE_File
-#from sqlmodel import Field, Relationship, SQLModel
-#class Wave_Function_Run_Files(BASE_File, SQLModel, table=True):
-## Inherit file_model and 
-#    class Config:
-#        arbitrary_types_allowed=True
-#    id: str=Field(foreign_key='wave_function.id', primary_key=True)
-#    parent: 'Wave_Function'=Relationship(back_populates='run_data')
-#class Wave_Function(Wave_Function):
-#    class Config:
-#        arbitrary_types_allowed=True
-#    run_data: 'Wave_Function_Run_Files'=Relationship(back_populates='parent')
