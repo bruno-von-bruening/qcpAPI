@@ -101,7 +101,8 @@ class Tracker(Tracker_data):
     def add_message(self, x):
         self.messages.append(x)
     def add_warning(self, x):
-        self.warnings.append(x)
+        if x not in self.warnings:
+            self.warnings.append(x)
     def add_error(self, x):
         if isinstance(x, list):
             for e in x:

@@ -206,6 +206,40 @@ def get_from_storage(storage_file:pdtc_file, path:List[str]|str):
         storage_data=storage_data[p]
     return storage_data
 
+def get_resource_data_from_storage(storage_file):
+    # Both single-point and response jobs store the same Psi4 monitor report.
+    data = get_from_storage(storage_file, ("about_the_run", "resource_usage"))
+    if not isinstance(data, dict):
+        raise ValueError("Psi4 resource_usage is unavailable")
+
+    # Older reports can lack individual samples, particularly disk usage for short jobs.
+    def measured(*keys):
+        value = data
+        for key in keys:
+            if not isinstance(value, dict):
+                return None
+            value = value.get(key)
+        return value
+
+    return {
+        "production_time": measured("real_time"),
+        "clocked_time": measured("clocked_time"),
+        "frac_idle": measured("time_ratios", "idle"),
+        "frac_serial": measured("time_ratios", "serial"),
+        "frac_parallel": measured("time_ratios", "parallel"),
+        "load_user_max": measured("max_loads", "cpu_user"),
+        "load_system_max": measured("max_loads", "cpu_system"),
+        "load_total_max": measured("max_loads", "cpu_total"),
+        "load_user_avr": measured("avr_loads", "serial", "user"),
+        "load_system_avr": measured("avr_loads", "serial", "system"),
+        "load_total_avr": measured("avr_loads", "serial", "total"),
+        "mem_use_max": measured("peak_memory"),
+        "mem_use_avr": measured("avr_memory"),
+        "disk_use_max": measured("disk_usage", "disk_max_in_GB"),
+        "disk_use_avr": measured("disk_usage", "disk_avr_in_GB"),
+    }
+
+
 @val_call
 def get_fchk_file(tracker:Tracker,storage_file:pdtc_file,id):
     files=get_from_storage(storage_file, 'files')

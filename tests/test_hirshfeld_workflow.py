@@ -113,16 +113,16 @@ def populate_geometry(address, config):
     return conformation["id"]
 
 
-def populate_wave_function(address, config, conformation_id):
+def populate_wave_function(address, config, conformation_id, basis="sto-3g"):
     levels = config.parent / "levels.yaml"
     levels.write_text(
-        yaml.safe_dump([{"method": "hf", "basis": "sto-3g", "protocol": {"type": "pk"}}])
+        yaml.safe_dump([{"method": "hf", "basis": basis, "protocol": {"type": "pk"}}])
     )
     run_cli(config, "populate", "Wave_Function", "--files", str(levels))
     wave_function = get_record(address, "Wave_Function")
     assert wave_function["conformation_id"] == conformation_id
     assert wave_function["method"] == "hf"
-    assert wave_function["basis"] == "sto-3g"
+    assert wave_function["basis"] == basis
     assert wave_function["status"] == RecordStatus.pending
     return wave_function["id"]
 
@@ -401,6 +401,48 @@ def worker_environment():
     return load_worker_config(str(Path(worker_config_path).resolve())).model_dump()["environment"]
 
 
+def check_psi4_summary(address, table, record_id):
+    # Compare stored measurements and warnings against the producing worker's archive.
+    summary = get_record(address, f"{table}_Run_Summary", record_id)
+    with open_run_archive(address, table, record_id) as (bundle, directory):
+        storage, = (item for item in bundle if item.name.startswith(f"{directory}/STORAGE_")
+                    and item.name.endswith(".yaml"))
+        usage = yaml.safe_load(bundle.extractfile(storage))["about_the_run"]["resource_usage"]
+        payload = json.load(bundle.extractfile(f"{directory}/results_for_database.json"))
+    assert summary["production_time"] == pytest.approx(usage["real_time"])
+    for mode in ("idle", "serial", "parallel"):
+        assert summary[f"frac_{mode}"] == pytest.approx(usage["time_ratios"][mode])
+    assert (summary["warnings"] or "") == "\n".join(payload["run_info"]["warnings"])
+
+
+def test_standalone_wave_function_summary(tmp_path, worker_environment):
+    # Run a single point independently of any downstream partitioning jobs.
+    with workflow_server(tmp_path, worker_environment) as (address, config):
+        geometry_id = populate_geometry(address, config)
+        job_id = populate_wave_function(address, config, geometry_id)
+        compute_wave_function(address, config, job_id)
+        check_psi4_summary(address, "Wave_Function", job_id)
+
+
+def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
+    # An invalid basis makes the worker fail after preparing its input files.
+    with workflow_server(tmp_path, worker_environment) as (address, config):
+        geometry_id = populate_geometry(address, config)
+        job_id = populate_wave_function(address, config, geometry_id, basis="nonexistent-basis")
+        with pytest.raises(pytest.fail.Exception, match="client Wave_Function failed with exit code"):
+            run_cli(config, "client", "Wave_Function", "--target_dir", str(tmp_path / "scratch"), "--test")
+
+        # The client reports the failure after the server stores the diagnostic archive.
+        record = get_record(address, "Wave_Function", job_id)
+        assert record["status"] == RecordStatus.failed
+        with open_run_archive(address, "Wave_Function", job_id) as (archive, directory):
+            result = json.load(archive.extractfile(f"{directory}/results_for_database.json"))
+            assert result["run_info"]["status_code"] == 0
+        summary = get_record(address, "Wave_Function_Run_Summary", job_id)
+        assert summary["errors"]
+        assert (summary["warnings"] or "") == "\n".join(result["run_info"]["warnings"])
+
+
 @pytest.mark.parametrize("with_kld", [False, True], ids=["partitioning-only", "with-kld"])
 def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
     # A Psi4-only worker configuration can run molecular polarizability.
@@ -442,6 +484,13 @@ def test_h2_computes_molecular_polarizability(tmp_path, worker_environment):
         summary = get_record(address, f"{table}_Run_Summary", result["id"])
         assert summary["id"] == result["id"]
         assert summary["total_time"] > 0
+        check_psi4_summary(address, table, result["id"])
+
+        # The checkpoint produced as a side result exposes the same physical archive.
+        producer = get_record(address, f"{table}_Run_Files", result["id"])
+        side = get_record(address, "Wave_Function_Run_Files", wave_function_id)
+        for field in ("hostname", "path_to_container", "path_in_container", "file_name"):
+            assert side[field] == producer[field]
 
 
 def main():

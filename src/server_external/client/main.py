@@ -11,6 +11,7 @@ from .push_results import process_job_results, populate_kld
 from .util import cd
 from .registry import ChainRegistry
 from .prepare_input import prepare_kld_script
+from util.job_warnings import capture_job_warnings
 
 
 # I already have a function for that somewhere else!! Use the old one!
@@ -84,7 +85,7 @@ def main(
         config_file=os.path.realpath(config_file),
     )
 
-    def main_core(property_chain: list[type[SQLModel]]) -> bool:
+    def main_core(property_chain: list[type[SQLModel]], client_warnings) -> bool:
         data = None
         try:
             data = get_next_record(address, method=method, property=get_unique_tag(property_chain[0]))
@@ -127,7 +128,9 @@ def main(
                                     registry.register(entry)
                             registry.stage_files()
 
-                    process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test)
+                    process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test,
+                                        client_warnings=client_warnings)
+                    client_warnings.clear()
                     if not succeeded:
                         break
             return True
@@ -139,5 +142,7 @@ def main(
     if mp.get_start_method(allow_none=True) is None:
         mp.set_start_method("spawn")
     while True:
-        if not main_core(chain):
-            return
+        # Include diagnostics from claiming and decoding the record before its tracker exists.
+        with capture_job_warnings() as client_warnings:
+            if not main_core(chain, client_warnings):
+                return

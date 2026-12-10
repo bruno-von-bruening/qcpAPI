@@ -69,11 +69,8 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
     results.inherit_id_to_subentries()
 
 
-    if do_test:
-        try:
-            check_record_convereged(tracker,record)
-        except Exception as ex: raise Exception(f"Record did not converged. Terminating since test was requested."+
-                                                f"\nThe run directory is {os.path.realpath(results.run_data.run_directory)}:\n {ex}") from ex
+    # Keep failed test runs available locally as well as in server storage.
+    failed_test = do_test and record.status != RecordStatus.succeeded
 
     # Leave the worker directory before submitting results and cleaning up.
     os.chdir('..')
@@ -107,7 +104,7 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
         response = push_results_generic(
             tracker, record, f"{serv_adr}/fill/{the_model.__name__}/{worker_id}", data,
             run_directory=results.run_data.run_directory, files_for_entries=results.files_for_entries,
-            delete_local=delete_local,
+            delete_local=delete_local and not failed_test,
         )
 
     except Exception as ex:
@@ -129,6 +126,12 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
             raise Exception(f"{lead_text}\n The job run directory {os.path.realpath(results.run_data.run_directory)} was not deleted and could serve for error tracing. Please delete after you finished you anlaysis.") from ex
         else:
             raise Exception(lead_text) from ex
+
+    if failed_test:
+        try:
+            check_record_convereged(tracker, record)
+        except Exception as ex:
+            raise RuntimeError(f"Test calculation failed in {results.run_data.run_directory}: {ex}") from ex
 
     # Show the outcome returned by the standard fill endpoint.
     if response.status_code == HTTPStatus.OK:

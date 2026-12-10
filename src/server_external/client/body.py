@@ -12,6 +12,8 @@ from run_routines.dispol.run_dispol import run_dispol
 # import modules.mod_objects as m_obj
 # import modules.mod_utils as m_utl
 
+from qcpAPI.data_passing import job_results, my_run_data
+from util.job_warnings import capture_job_warnings
 from util.util import print_flush
 
 
@@ -167,6 +169,22 @@ def get_next_record(
 
 
 
+def execute_job_script(script, tracker, record):
+    # The spawned calculation has its own Python streams and logging handlers.
+    with capture_job_warnings() as messages:
+        try:
+            tracker, results = script()
+        except Exception as error:
+            # A worker that raises can still return its diagnostics and partial files.
+            tracker.add_error(f"{type(error).__name__}: {error}")
+            record.status = RecordStatus.failed
+            results = job_results(record=record, run_data=my_run_data(run_directory=tracker.working_dir))
+
+    for message in messages:
+        tracker.add_warning(message)
+    return tracker, results
+
+
 @val_call
 def run_job(
         tracker:Tracker, data:return_data, max_iter, delay, do_test, registry
@@ -182,7 +200,7 @@ def run_job(
     pool = mp.Pool(1) # Why is this here
     try:
         assert hasattr(script, '__call__'), f"Provide function for execution, got {script}"
-        proc = pool.apply_async(script, error_callback=lambda e:None)
+        proc = pool.apply_async(execute_job_script, (script, tracker, data.record))
         
         # Check return of job
         tracker,results, job_already_done =wait_for_job_completion(tracker,data.record ,proc, delay)

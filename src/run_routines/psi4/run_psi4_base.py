@@ -70,7 +70,14 @@ def run_psi4_base(
             #run_files_to_store={'working_dir':tracker.working_dir}
         )
 
-        return tracker, wfn_record, run_data,  
+        # Attach the monitor report to the lead job before its summary is uploaded.
+        if "storage_file" in files:
+            try:
+                run_data.resource_usage = get_resource_data_from_storage(files["storage_file"])
+            except Exception as ex:
+                tracker.add_warning(f"Could not recover resource usage data from {files['storage_file']}: {ex}")
+
+        return tracker, wfn_record, run_data
 
     except Exception as ex:
         raise Exception(f"Could not pack results from calculation:\n{ex}")

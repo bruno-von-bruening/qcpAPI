@@ -15,10 +15,28 @@ def kill_the_worker(session,worker_id):
     if worker is None:
         raise HTTPException(HTTPStatus.PRECONDITION_FAILED, detail="Worker does not exist")
     session.delete(worker)
-    session.commit()
+
+def link_side_result_archive(session, record, producer, producer_id):
+    # Use the archive already uploaded by the worker that produced this result.
+    if not hasattr(record, "status") or getattr(record, "side_result_from", None) != f"{producer.__name__}%{producer_id}":
+        return
+    source_model = get_object_for_tag(f"{producer.__name__}_Run_Files")
+    source = session.get(source_model, producer_id)
+    if source is None:
+        raise ValueError(f"Missing run archive for {record.side_result_from}")
+
+    # Newly inserted side results may have a database-assigned primary key.
+    session.flush()
+    target_model = get_object_for_tag(f"{type(record).__name__}_Run_Files")
+    key = {get_primary_key_name(target_model): get_primary_key(record)}
+    session.merge(target_model(**key, **source.model_dump(include=set(File_Model.model_fields))))
+
 
 @val_call
 def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=None|dict):
+    producer = get_object_for_tag(property)
+    producer_id = entry[get_primary_key_name(producer)]
+
     @val_call
     def fill(tracker,the_object:SQLModelMetaclass, entry:dict|List[dict], lead=True):
         """
@@ -30,7 +48,10 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
                 prim_key= get_primary_key_name(the_object)
                 id=entry[prim_key]
                 # Only serialize fields involved in the uniqueness lookup.
-                unique_sets = the_object.unique_sets()
+                if hasattr(the_object, "job_key"):
+                    unique_sets = [set(the_object.job_key())]
+                else:
+                    unique_sets = the_object.unique_sets() if hasattr(the_object, "unique_sets") else []
                 prev_record = None
                 if len(unique_sets) == 1:
                     key = the_object(**entry).model_dump(include=unique_sets[0])
@@ -76,12 +97,16 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
                         if prev_record.status==RecordStatus.no_run_intended:
                             if record.status in [RecordStatus.succeeded, RecordStatus.filled_by_another]:
                                 record.status=RecordStatus.filled_by_another
-                    update_record(session, prev_record, record)
+                    record = update_record(session, prev_record, record, commit=False)
                 except Exception as ex: my_exception(f"Problem in updating record",ex)
             else:
                 try:
-                    create_record(session, record)
+                    session.add(record)
                 except Exception as ex: my_exception(f"Problem in creating record",ex)
+
+            # Link the side result within the lead job's transaction.
+            if not lead:
+                link_side_result_archive(session, record, producer, producer_id)
         
         if isinstance(entry, dict):
             for_single(entry)
@@ -106,7 +131,8 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
         warnings=[]
         if UNIQUE_NAME==NAME_PART:
             the_model=get_object_for_tag(UNIQUE_NAME)
-            if entry['status']==RecordStatus.succeeded:
+            # Failed calculations can still supply a summary of warnings and errors.
+            if sub_entries or entry['status'] == RecordStatus.succeeded:
                 tracker=fill_part(session, tracker, the_model, entry, sub_entries)
             tracker=fill(tracker, the_model, entry)
         elif NAME_DISPOL == UNIQUE_NAME:
@@ -140,11 +166,18 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
             tracker=fill(tracker, the_model, entry)
         else:
             raise Exception(f"Unkown property \'{UNIQUE_NAME}\'")
+        # Publish the lead result, summary, side archive links and worker release together.
+        session.commit()
         return tracker
-    # Catch HTTP Exception to forward it. The receiver then has to print/interprete it
-    # except HTTPException as ex:
-    #     raise HTTPException(ex.status_code, f"HH {ex.status_code}")
+    except HTTPException as ex:
+        session.rollback()
+        if ex.status_code == HTTPStatus.NO_CONTENT:
+            # Another worker already finished the job. Release this claim as well.
+            kill_the_worker(session, worker_id)
+            session.commit()
+        raise
     except Exception as ex:
+        session.rollback()
         my_exception(f"Could not execute {wrapper_gen_fill}:",ex)
 @val_call
 def upload_file_ext(storage_info,file, the_model, id, grid_hash=None):
@@ -274,7 +307,7 @@ def add_upload_functions(app, SessionDep,
             tracker=track_http_request()
 
             kill_the_worker(session=session, worker_id=worker_id)
-
+            session.commit()
             return tracker.dump()
         except HTTPException as ex:
             raise HTTPException(ex.status_code, ex.detail)
