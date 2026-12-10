@@ -104,20 +104,22 @@ def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
 
 
 
-def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry, grid=None):
+def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     from run_routines.kld import run_kld
 
-    partitioning = registry.resolve(ElectrostaticPartitioning, record.part_id)
-    checkpoint = registry.checkpoint(partitioning.wave_function_id, Path(tracker.working_dir))
-    weights = registry.resolve(ISA_Weights, record.part_id)
-    environment = load_worker_config(tracker.config_file).environment
-    if "qcp_dens" in environment:
-        command = get_python_exc_and_script(tracker.config_file, "qcp_dens")
-    else:
-        python = Path(get_python_from_conda_env("qcp_dens"))
-        command = (str(python), str(python.with_name("qcp_dens_exe.py")))
+    # Keep the downloaded checkpoint inspectable, and omit it from the run archive.
+    inputs = Path(tracker.working_dir) / "inputs"
+    inputs.mkdir(exist_ok=True)
+    tracker.archive_exclusions.append(inputs.name)
+    partitioning = registry.resolve(ElectrostaticPartitioning, record.partitioning_id)
+    checkpoint = registry.checkpoint(partitioning.wave_function_id, inputs)
+    weights = registry.resolve(ISA_Weights, record.partitioning_id)
+    grid = registry.resolve(grid_setup, record.grid_id)
+
+    # Run with the same registered producer as the queued job.
+    command = get_python_exc_and_script(tracker.config_file, "qcp_dens")
     register_code_version(command, tracker, record)
-    return partial(run_kld, record, checkpoint, weights, grid, command=command)
+    return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command)
 
 
 # def must_be_wave_function(v):

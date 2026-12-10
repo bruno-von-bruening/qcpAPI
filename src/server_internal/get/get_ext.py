@@ -1,6 +1,6 @@
 from . import *
 from orm_import.utils import get_object_for_tag
-from util.sql_util import is_record_type
+from util.sql_util import get_primary_key_name, is_record_type
 
 class return_data(myBaseModel):
     worker_id: str
@@ -79,7 +79,7 @@ def make_production_data(data:return_data)->return_data:
         elif is_record_type(data.record, KLD_calculation):
             partitioning = data.record.partitioning
             if partitioning is None:
-                raise ValueError(f"Missing partitioning for {data.record.part_id}")
+                raise ValueError(f"Missing partitioning for {data.record.partitioning_id}")
             wave_function = partitioning.wave_function
             if wave_function is None:
                 raise ValueError(f"Missing wavefunction for {partitioning.wave_function_id}")
@@ -91,7 +91,7 @@ def make_production_data(data:return_data)->return_data:
                 raise ValueError(f"Missing ISA weights for {partitioning.id}")
             grid = data.record.grid_setup
             if grid is None:
-                raise ValueError(f"Missing grid setup for {data.record.grid_hash}")
+                raise ValueError(f"Missing grid setup for {data.record.grid_id}")
             data.sub_entries.update({
                 ElectrostaticPartitioning.__name__: partitioning,
                 ISA_Weights.__name__: weights,
@@ -176,8 +176,7 @@ def create_worker(session,host_address, record):
         record.timestamp = timestamp
         record.status = -2 # Set this record to running (So it does not get executed doubly)
         session.add(record)
-        session.commit()
-        session.refresh(record)
+        session.flush()
         worker_id=worker.id
         return worker_id
     except Exception as ex:
@@ -185,61 +184,38 @@ def create_worker(session,host_address, record):
 
 
 @val_call
-def create_new_worker(session, request, property, method=None, for_production=True ) -> return_data|None:
+def create_new_worker(session, request, property, method=None, for_production=True, record_id=None) -> dict | None:
         
     # Get the record and worker id for the next record
     try:
         UNIQUE_NAME=get_unique_tag(property)
         the_object=get_object_for_tag(UNIQUE_NAME)
-        if UNIQUE_NAME==NAME_WFN:
-            #object=Wave_Function
-            prop_args={}
-        elif UNIQUE_NAME==NAME_PART:
-            # Get result
-            #object=ElectrostaticPartitioning
-            prop_args = {"method": method.upper()} if method else {}
-        elif    NAME_IDSURF == UNIQUE_NAME:
-            #object=IsoDens_Surface
-            prop_args={}
-        elif    NAME_ESPRHO == UNIQUE_NAME:
-            #object=RHO_ESP_Map
-            prop_args={}
-        elif    NAME_ESPDMP == UNIQUE_NAME:
-            #object=DMP_ESP_Map
-            prop_args={}
-        elif    NAME_ESPCMP == UNIQUE_NAME:
-            #object=DMP_vs_RHO_ESP_Map
-            prop_args={}
-        elif NAME_DISPOL == UNIQUE_NAME:
-            prop_args={}
-        elif NAME_MOLPOL == UNIQUE_NAME:
-            prop_args={}
-        elif the_object.__name__ == "KLD_calculation":
-            prop_args={}
-        else:
-            raise Exception(f"Cannot process property \'{property}\'")
+        if UNIQUE_NAME not in {NAME_WFN, NAME_PART, NAME_IDSURF, NAME_ESPRHO, NAME_ESPDMP,
+                               NAME_ESPCMP, NAME_DISPOL, NAME_MOLPOL, KLD_calculation.__name__}:
+            raise ValueError(f"Cannot process property {property!r}")
+        prop_args = {"method": method.upper()} if UNIQUE_NAME == NAME_PART and method else {}
 
-        # Get the next record and if there is another record create a worker
-        record= get_next_record(session, the_object, prop_args=prop_args)
+        # Reserve the SQLite writer before selecting a pending job, including for untargeted claims.
+        if record_id is not None:
+            prop_args[get_primary_key_name(the_object)] = record_id
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        record = get_next_record(session, the_object, prop_args=prop_args)
         if record is None:
-            worker_id=None
+            session.rollback()
             return None
-        else:
-            host_address=f"{request.client.host}:{request.client.port}"
-            worker_id=create_worker(session, host_address, record)
 
-            data=return_data(
-                worker_id=str(worker_id),
-                record=record,
-                record_type=type(record).__name__,
-            )
-            if for_production:
-                data=make_production_data(data)
-            return data
+        # Commit the claim only once all requested job inputs are available.
+        host_address = f"{request.client.host}:{request.client.port}"
+        worker_id = create_worker(session, host_address, record)
+        data = return_data(worker_id=str(worker_id), record=record, record_type=type(record).__name__)
+        if for_production:
+            data = make_production_data(data)
 
+        # Serialize loaded inputs before the commit expires their ORM attributes.
+        payload = data.model_dump()
+        session.commit()
+        return payload
 
-    except Exception as ex: my_exception(f"Error in retrieving record and worker id:", ex)
-    
-
-    # If production tag has been required enrich the folder
-
+    except Exception as ex:
+        session.rollback()
+        my_exception("Error in retrieving record and worker id:", ex)

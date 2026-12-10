@@ -77,7 +77,7 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
     try:
         out_fi=os.path.join( results.run_data.run_directory, 'results_for_database.json' )
         with open(out_fi, 'w') as wr:
-            json.dump(results.model_dump(), wr, indent=4)
+            json.dump(results.model_dump(mode="json", serialize_as_any=True), wr, indent=4)
         results.run_data.run_files_to_store.update({f"dumped_results": out_fi})
     except Exception as ex:
         raise Exception(f"Could not prepare results_for_database.json for upload: {ex}") from ex
@@ -104,7 +104,7 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
         response = push_results_generic(
             tracker, record, f"{serv_adr}/fill/{the_model.__name__}/{worker_id}", data,
             run_directory=results.run_data.run_directory, files_for_entries=results.files_for_entries,
-            delete_local=delete_local and not failed_test,
+            exclude_files=tracker.archive_exclusions, delete_local=delete_local and not failed_test,
         )
 
     except Exception as ex:

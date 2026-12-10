@@ -132,19 +132,15 @@ def wait_for_job_completion(tracker:Tracker, record:SQLModel, res, delay) ->Tupl
 
 @val_call
 def get_next_record(
-    serv_adr, property='part', method='lisa', for_production:bool=True
+    serv_adr, property='part', method='lisa', for_production:bool=True, record_id=None
 ) -> return_data|None:
     """ Get a the next record to be worked at (in case there is none, return none) """
     while True:
 
-        request_code='/'.join([
-                'get_next', property ])
-        opts=[('method',method), ('for_production',True)]
-        opts=[ f"{k}={v}" for k,v in opts if v!=None]
-        request_code+=f"?{'&'.join(opts)}"
-
-        the_request=os.path.join(serv_adr, request_code)
-        response = requests.get(the_request)
+        request_code = f"get_next/{property}"
+        the_request = f"{serv_adr}/{request_code}"
+        params = {"method": method, "for_production": for_production, "record_id": record_id}
+        response = requests.get(the_request, params=params)
         status_code=response.status_code
         
         # Break because there are no jobs left
@@ -169,16 +165,20 @@ def get_next_record(
 
 
 
+def failed_job_result(tracker, record, error):
+    # Preparation and execution failures both retain their diagnostics and partial files.
+    tracker.add_error(f"{type(error).__name__}: {error}")
+    record.status = RecordStatus.failed
+    return job_results(record=record, run_data=my_run_data(run_directory=tracker.working_dir))
+
+
 def execute_job_script(script, tracker, record):
     # The spawned calculation has its own Python streams and logging handlers.
     with capture_job_warnings() as messages:
         try:
             tracker, results = script()
         except Exception as error:
-            # A worker that raises can still return its diagnostics and partial files.
-            tracker.add_error(f"{type(error).__name__}: {error}")
-            record.status = RecordStatus.failed
-            results = job_results(record=record, run_data=my_run_data(run_directory=tracker.working_dir))
+            results = failed_job_result(tracker, record, error)
 
     for message in messages:
         tracker.add_warning(message)
@@ -194,7 +194,10 @@ def run_job(
     """
     
     # Based on the job data provided decide which script to run (returns callable)
-    script=prepare_script(tracker, data, max_iter, registry)
+    try:
+        script = prepare_script(tracker, data, max_iter, registry)
+    except Exception as error:
+        return tracker, failed_job_result(tracker, data.record, error), False
 
     # Start the job
     pool = mp.Pool(1) # Why is this here

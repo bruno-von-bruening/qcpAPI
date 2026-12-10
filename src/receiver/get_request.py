@@ -134,8 +134,6 @@ def upload_file(
     id: str|int,
     file: pdtc_file,
     delete_old: bool=False,
-    *,
-    grid_hash: str | None = None,
 ):
 
     url=f"{srv_address}/upload_file/{table.__name__}/{id}"
@@ -144,8 +142,7 @@ def upload_file(
     with open(file,'rb') as rd:
         files={"file": (rd.name, rd, "multipart/form-data")}
         try:
-            params = {"grid_hash": grid_hash} if grid_hash is not None else None
-            response=requests.post(url=url, files=files, params=params)
+            response=requests.post(url=url, files=files)
             error=None
         except requests.exceptions.Timeout as ex:
             error=f"Timeout of posting file {files}."

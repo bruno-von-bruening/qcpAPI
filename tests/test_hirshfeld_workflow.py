@@ -1,5 +1,8 @@
 """Run the H2 Hirshfeld workflow against an isolated QCP API server."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import argparse
 from contextlib import contextmanager
 import io
@@ -175,15 +178,13 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         # Read the finished KLD result and its summary through the API.
         kld_table = "KLD_calculation"
         check_completed_run(config, kld_table)
-        stored = get_record(address, kld_table, result["id"])
+        stored = get_record(address, kld_table, partitioning_id=result["id"])
         assert stored["status"] == RecordStatus.succeeded
-        grid_hash = stored["grid_hash"]
-        run_summary = get_record(address, f"{kld_table}_Run_Summary", result["id"], grid_hash=grid_hash)
-        assert run_summary["part_id"] == result["id"]
-        assert run_summary["grid_hash"] == grid_hash
+        run_summary = get_record(address, f"{kld_table}_Run_Summary", stored["id"])
+        assert run_summary["id"] == stored["id"]
 
         # Keep generated files and omit the downloaded checkpoint.
-        with open_run_archive(address, kld_table, result["id"], grid_hash) as (bundle, storage_dir):
+        with open_run_archive(address, kld_table, stored["id"]) as (bundle, storage_dir):
             expected_files = {
                 "results_for_database.json", "RESULTS_KLD.yaml", "KLD.yaml",
                 "solution.json", "kld.out", "kld.err",
@@ -200,10 +201,13 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         assert len(kld["kld_locals"]) == len(kld["kld_anisotropic"]) == 2
         assert math.isclose(kld["kld_global"], sum(kld["kld_locals"]), rel_tol=1e-9)
         assert math.isclose(kld["kld_global"], 0.016701534, rel_tol=1e-5)
-        assert stored["KLD"] == summary["main_record"]["KLD"] == kld["kld_global"]
+        assert stored["KLD"] == summary["record"]["KLD"] == kld["kld_global"]
         assert stored["KLD_local"] == kld["kld_locals"]
         assert stored["KLD_local_aniso"] == kld["kld_anisotropic"]
-        assert json.loads(run_summary["timing_list"]) == summary["run_summary"]["timings"] == kld["timings"]
+        archived_summary = summary["sub_entries"][f"{kld_table}_Run_Summary"]
+        assert archived_summary["id"] == stored["id"]
+        assert archived_summary["timing_list"] == run_summary["timing_list"]
+        assert json.loads(run_summary["timing_list"]) == kld["timings"]
 
         # Verify scientific code registration and reject conflicting metadata.
         with sqlite3.connect(config.parent / "hirshfeld.db") as database:
@@ -211,7 +215,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
             codes = {name: (tag, version) for name, tag, version in rows}
             assert {"run_psi4", "qcp_run_horton", "qcp_dens_exe"} <= codes.keys()
             tag, version = codes["qcp_dens_exe"]
-            assert tag in run_summary["warnings"] and version in run_summary["warnings"]
+            assert stored["code_tag"] == tag
             payload = {"code": "qcp_dens_exe", "tag": tag, "reported_version": version}
             repeat = requests.post(f"{address}/populate/Code", json=payload, timeout=10)
             repeat.raise_for_status()
@@ -219,6 +223,23 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
             conflict = requests.post(f"{address}/populate/Code",
                                      json={**payload, "reported_version": "different"}, timeout=10)
             assert conflict.status_code == 409
+
+        # Reuse the same partitioning for a standalone run on a different grid.
+        from orm_import.database_declaration import grid_setup
+        grid = grid_setup(radial_points=grid_setup().radial_points + 1)
+        response = requests.post(f"{address}/populate/grid_setup", json={"records": [grid.model_dump()]}, timeout=10)
+        response.raise_for_status()
+        run_cli(config, "populate", "kld")
+        second = get_record(address, kld_table, partitioning_id=result["id"], grid_id=grid.grid_hash)
+        assert second["id"] != stored["id"] and second["status"] == RecordStatus.pending
+        run_cli(config, "client", "kld", "--record-id", str(second["id"]), "--target_dir", scratch)
+        second = get_record(address, kld_table, second["id"])
+        assert second["status"] == RecordStatus.succeeded
+        assert second["KLD"] == pytest.approx(sum(second["KLD_local"]))
+        assert second["code_tag"] == stored["code_tag"]
+        assert get_record(address, f"{kld_table}_Run_Summary", second["id"])["timing_list"]
+        with open_run_archive(address, kld_table, second["id"]) as (bundle, directory):
+            assert bundle.getmember(f"{directory}/RESULTS_KLD.yaml").isfile()
     else:
         response = requests.get(f"{address}/get/KLD_calculation", params={"ids": "all"}, timeout=10)
         response.raise_for_status()
@@ -333,13 +354,24 @@ def check_kld_population(address, config, wave_function_id):
         session.add_all([*weights, fchk])
         session.commit()
 
-    response = requests.get(
-        f"{address}/get_next/KLD_calculation",
-        params={"for_production": True},
-        timeout=10,
-    )
-    response.raise_for_status()
-    job = response.json()
+    # Two simultaneous requests target the same pending ID while other jobs remain queued.
+    target = after[part_ids[-1], hashes[-1]]["id"]
+    url = f"{address}/get_next/KLD_calculation"
+    params = {"for_production": True, "record_id": target}
+    barrier = Barrier(2)
+
+    def claim():
+        barrier.wait(timeout=10)
+        return requests.get(url, params=params, timeout=10)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(claim) for _ in range(2)]
+        responses = [future.result() for future in futures]
+    assert sorted(response.status_code for response in responses) == [200, 204]
+    job = next(response.json() for response in responses if response.status_code == 200)
+    assert job["record"]["id"] == target
+    assert requests.get(url, params=params, timeout=10).status_code == 204
+    assert [row["id"] for row in snapshot().values() if row["status"] == RecordStatus.running] == [target]
     assert job["record_type"] == "KLD_calculation"
     sub_entries = job["sub_entries"]
     assert {
@@ -350,6 +382,28 @@ def check_kld_population(address, config, wave_function_id):
     assert sub_entries["Wave_Function"]["id"] == wave_function_id
     assert sub_entries["FCHK_File"]["id"] == wave_function_id
     assert sub_entries["grid_setup"]["grid_hash"] == job["record"]["grid_id"]
+
+    # An exact retry cannot claim the completed job or consume another pending one.
+    from server_external.client.main import claim_followup_kld
+    from server_external.client.registry import ChainRegistry
+    registry = ChainRegistry(address, config.parent / "scratch")
+    with Session(engine) as session:
+        part = session.get(ElectrostaticPartitioning, part_ids[0])
+        completed_grid = session.get(grid_setup, hashes[0])
+    assert claim_followup_kld(registry, str(config), part, completed_grid) is None
+    before = snapshot()
+    assert before[part_ids[0], hashes[0]]["id"] == completed["id"]
+
+    # A pending job for another producer is omitted until population is explicitly forced.
+    variant_grid = grid_setup(radial_points=150)
+    for table, record in (("grid_setup", variant_grid.model_dump()),
+                          ("KLD_calculation", {"partitioning_id": part.id, "grid_id": variant_grid.grid_hash,
+                                               "code_tag": tag})):
+        response = requests.post(f"{address}/populate/{table}", json={"records": [record]}, timeout=10)
+        response.raise_for_status()
+    before = snapshot()
+    assert claim_followup_kld(registry, str(config), part, variant_grid) is None
+    assert snapshot() == before
 
 
 def version_only_worker(directory, worker):

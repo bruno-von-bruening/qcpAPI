@@ -52,6 +52,7 @@ class Tracker_data(Tracker_data):
     test: bool=False
     config_file: pdtc_file|None=None
     working_dir: str
+    archive_exclusions: list[str] = Field(default_factory=list)
     record_type: SQLModelMetaclass
 
     def __init__(self,*args,**kwargs):

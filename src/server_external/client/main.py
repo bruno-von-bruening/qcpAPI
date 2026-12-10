@@ -3,35 +3,42 @@ from tempfile import TemporaryDirectory
 
 from . import *
 
-from orm_import.database_declaration import grid_setup
+from orm_import.database_declaration import grid_setup, KLD_calculation
 from util.config import qcAPI_server_config
 
 from .body import get_next_record, run_job
-from .push_results import process_job_results, populate_kld
-from .util import cd
+from .push_results import process_job_results
+from .util import cd, get_python_exc_and_script
 from .registry import ChainRegistry
-from .prepare_input import prepare_kld_script
+from util.code_version import populate_code_tag
 from util.job_warnings import capture_job_warnings
 
 
-# I already have a function for that somewhere else!! Use the old one!
-def identify_property(prop: str | type[SQLModel]) -> type[SQLModel]:
-    if isinstance(prop, SQLModelMetaclass):
-        return prop
-    if prop.lower() in {"kld", "kld_calculation"}:
-        from qcp_orm.linked_tables.linked_tables import KLD_calculation
+def claim_followup_kld(registry, config, part, grid):
+    # Populate the grid and get the exact KLD ID, including on an idempotent retry.
+    address = registry.address
+    response = requests.post(f"{address}/populate/grid_setup", json={"records": [grid.model_dump(mode="json")]},
+                             timeout=30)
+    response.raise_for_status()
+    inputs = {"partitioning_id": part.id, "grid_id": grid.grid_hash,
+              "code_tag": populate_code_tag(address, get_python_exc_and_script(config, "qcp_dens"))}
 
-        return KLD_calculation
-    return get_object_for_tag(get_unique_tag(prop))
+    # Apply normal population rules, including reuse across producer versions.
+    response = requests.post(f"{address}/populate/KLD_calculation",
+                             json={"records": [inputs]}, timeout=30)
+    response.raise_for_status()
+    population = response.json()
+    ids = population["ids"]
+    record_id, = ids["succeeded"] + ids["omitted"]
 
+    if ids["omitted"]:
+        print_flush(population["message"])
+        if registry.resolve(KLD_calculation, record_id).code_tag != inputs["code_tag"]:
+            return None
 
-def get_from_old_results(record, grid, registry, worker_id, meta_info):
-    tracker = Tracker(record_type=type(record), main_record_id=record.part_id,
-                      worker_id=worker_id, **meta_info)
-    Path(tracker.working_dir).mkdir(exist_ok=True)
-    with cd(tracker.working_dir):
-        script = prepare_kld_script(tracker, record, registry, grid)
-        return tracker, script()
+    # Claim only our follow-up. A competing worker may already own or have completed it.
+    return get_next_record(address, property="KLD_calculation", method=None, record_id=record_id,
+                           for_production=False)
 
 
 def main_single(
@@ -66,13 +73,14 @@ def main(
     do_test: bool = False,
     property_chain: str | type[SQLModel] | list[str | type[SQLModel]] = 'wfn',
     method: str | None = None,
+    record_id: str | int | None = None,
 ):
     """Process queued jobs and prepare any requested follow-up from each successful job."""
     properties = property_chain if isinstance(property_chain, list) else [property_chain]
-    chain = [identify_property(prop) for prop in properties]
+    chain = [get_object_for_tag(prop) for prop in properties]
     if not chain:
         raise ValueError("Provide at least one property.")
-    if len(chain) > 1 and chain != [ElectrostaticPartitioning, identify_property("kld")]:
+    if len(chain) > 1 and chain != [ElectrostaticPartitioning, KLD_calculation]:
         raise ValueError("The supported follow-up chain is 'part kld'.")
 
     address = qcAPI_server_config(config_file).address
@@ -88,7 +96,7 @@ def main(
     def main_core(property_chain: list[type[SQLModel]], client_warnings) -> bool:
         data = None
         try:
-            data = get_next_record(address, method=method, property=get_unique_tag(property_chain[0]))
+            data = get_next_record(address, method=method, property=get_unique_tag(property_chain[0]), record_id=record_id)
             if data is None:
                 return False
             with TemporaryDirectory(dir=meta_info["target_dir"]) as staging:
@@ -96,43 +104,32 @@ def main(
                 for entry in data.sub_entries.values():
                     registry.register(entry)
 
-                # A queued KLD already has a grid. A follow-up KLD needs to be populated.
-                queued_kld = type(data.record).__name__ == "KLD_calculation"
-                if queued_kld:
-                    kld = data.record
-                    grid = registry.resolve(grid_setup, kld.grid_hash)
-                elif len(property_chain) > 1:
-                    grid = grid_setup()
-                    kld = property_chain[1](part_id=data.record.id, grid_hash=grid.grid_hash)
-                    populate_kld(address, kld, grid)
+                # Execute and submit every claimed job through the same worker routine.
+                while data is not None:
+                    tracker, result = main_single(data, meta_info, max_iter, delay, do_test, registry)
+                    if result is None:
+                        break
 
-                # Compute each step and submit it before moving to the next calculation.
-                for index, _ in enumerate(property_chain):
-                    if index == 0 and not queued_kld:
-                        tracker, result = main_single(data, meta_info, max_iter, delay, do_test, registry)
-                        if result is None:
-                            return True
-                    else:
-                        if index > 0 and kld.status == RecordStatus.succeeded:
-                            break
-                        tracker, result = get_from_old_results(kld, grid, registry, data.worker_id, meta_info)
-
-                    # Stage the next step's inputs before result submission removes the scratch directory.
-                    record = result.record if isinstance(result, job_results) else result
-                    succeeded = record.status == RecordStatus.succeeded
-                    if succeeded and isinstance(result, job_results):
-                        registry.register_completed(record)
-                        if index + 1 < len(property_chain):
-                            for entry in result.sub_entries.values():
-                                if isinstance(entry, SQLModel):
-                                    registry.register(entry)
-                            registry.stage_files()
-
+                    # Preserve the successful partitioning inputs before its directory is cleaned up.
+                    part = result.record
+                    followup = (len(property_chain) > 1 and isinstance(part, ElectrostaticPartitioning)
+                                and part.status == RecordStatus.succeeded and ISA_Weights.__name__ in result.sub_entries)
+                    if followup:
+                        registry.register_completed(part)
+                        for entry in result.sub_entries.values():
+                            if isinstance(entry, SQLModel):
+                                registry.register(entry)
+                        registry.stage_files()
                     process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test,
                                         client_warnings=client_warnings)
-                    client_warnings.clear()
-                    if not succeeded:
+                    if not followup:
                         break
+
+                    # Give the follow-up its own worker and warning collection.
+                    client_warnings.clear()
+                    grid = grid_setup()
+                    registry.register(grid)
+                    data = claim_followup_kld(registry, config_file, part, grid)
             return True
         except KeyboardInterrupt:
             if data is not None:
@@ -144,5 +141,5 @@ def main(
     while True:
         # Include diagnostics from claiming and decoding the record before its tracker exists.
         with capture_job_warnings() as client_warnings:
-            if not main_core(chain, client_warnings):
+            if not main_core(chain, client_warnings) or record_id is not None:
                 return

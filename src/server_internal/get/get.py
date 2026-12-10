@@ -92,10 +92,11 @@ def get_functions(app, SessionDep):
         property: str,
         method: str = None,
         for_production: bool=True,
+        record_id: str | None = None,
     ):
         # Retrieve the record
         try:
-            data=create_new_worker(session,request,property, method, for_production=for_production)
+            data=create_new_worker(session,request,property, method, for_production=for_production, record_id=record_id)
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, detail=f"Could not get next entry: {str(ex)}")
         
@@ -104,7 +105,7 @@ def get_functions(app, SessionDep):
             if data is None:
                 raise HTTPException(HTTPStatus.NO_CONTENT, detail=f"No more record to process!")
             else:
-                return data.model_dump()
+                return data
         except HTTPException as ex: raise ex
         except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, detail=f"Could not return results: {analyse_exception(ex)}")
     
@@ -112,7 +113,6 @@ def get_functions(app, SessionDep):
     async def get_file( session: SessionDep,
         file_type:str,
         ids: List[str|int]=Query([]),
-        grid_hash: str | None = None,
     ) -> file_response:
         """ Returns a file 
         In case no errors are found
@@ -137,11 +137,6 @@ def get_functions(app, SessionDep):
             except Exception as ex:
                 raise HTTPException(HTTPStatus.BAD_REQUEST, f"Provided file type argument (\'{file_type}\') could not be recognized: {analyse_exception(ex)}")
         
-        if the_model.__name__ == "KLD_calculation_Run_Files" and "grid_hash" in the_model.model_fields:
-            if grid_hash is None or len(ids) != 1:
-                raise HTTPException(HTTPStatus.BAD_REQUEST, "Provide one partitioning ID and its grid hash")
-            ids = [(ids[0], grid_hash)]
-
         try:
             try:
                 objects=[session.get(the_model, id) for id in ids]

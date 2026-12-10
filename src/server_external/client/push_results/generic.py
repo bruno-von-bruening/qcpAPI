@@ -59,10 +59,9 @@ def pack_results_files(
                 raise
             return output_directory
 
-        # Send the key components separately to the upload endpoint.
-        record_id, grid_hash = key if isinstance(key, tuple) else (key, None)
+        # Run files share the primary key of the calculation.
         run_files_model = get_object_for_tag(f"{model.__name__}_Run_Files")
-        upload_file(tracker.server_address, run_files_model, record_id, str(archive), grid_hash=grid_hash)
+        upload_file(tracker.server_address, run_files_model, key, str(archive))
     return None
 
 

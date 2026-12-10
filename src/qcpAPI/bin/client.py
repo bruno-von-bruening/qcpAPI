@@ -18,6 +18,7 @@ def main(argv=None):
         "--property", "-p", dest="property_chain", nargs="+", required=True,
         help="Property to request. Use part for partitioning followed by KLD, or part_nokld for partitioning alone.",
     )
+    parser.add_argument("--record-id", help="Claim only this pending job")
     adar=parser.add_argument
 
     adar(
@@ -81,7 +82,7 @@ def main(argv=None):
         config_file, 
         num_threads, memory,
         max_iter, delay, target_dir=target_dir, do_test=do_test,
-        property_chain=prop_chain, method=method
+        property_chain=prop_chain, method=method, record_id=args.record_id
     )
 if __name__ == "__main__":
     main()
