@@ -22,8 +22,12 @@ class return_data(myBaseModel):
         # Cast record to correct SQLModel type
         if isinstance(kwargs.get('record_type'), str):
             model = get_object_for_tag(kwargs['record_type'])
-            if not isinstance(kwargs['record'], model):
-                kwargs['record'] = model(**kwargs['record']) if isinstance(kwargs['record'], dict) else kwargs['record']
+            if isinstance(kwargs['record'], dict):
+                record = model(**kwargs['record'])
+                # Partitioning IDs are constructed from the wire value before restoring the typed method.
+                if model is Hirshfeld_Partitioning:
+                    record.method = model.model_fields["method"].annotation(record.method)
+                kwargs['record'] = record
         # Cast sub_entries to correct SQLModel types
         if 'sub_entries' in kwargs and isinstance(kwargs['sub_entries'], dict):
             casted_sub_entries = {}

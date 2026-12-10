@@ -68,7 +68,7 @@ def make_auto_config_file(host:str|None, port:int|None, **kwargs):
         )
     if not 'database_file' in kwargs:
         kwargs['database_file']=f"{os.path.basename(os.getcwd())}.db"
-    config=qcAPI_server_config.construct(
+    config=qcAPI_server_config.model_construct(
         host=host,
         port=port,
         **kwargs,

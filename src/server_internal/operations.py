@@ -1,3 +1,5 @@
+from pydantic import ConfigDict
+
 from . import *
 from util.sql_util import get_primary_key, get_primary_key_name, get_duplicate_entries
 
@@ -26,8 +28,8 @@ def get_all_ids(session, object):
 
 
 class deleter(BaseModel):
-    class Config:
-        arbitrary_types_allowed=True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     doubly_converged:List[int|str]=[]
     pending: List[int|str]=[]
     failed: List[int|str]=[]

@@ -105,7 +105,7 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
             else:
                 return v
         data=dict(
-            main_record= record.model_dump(),
+            main_record=record.model_dump(mode="json"),
             sub_entries= dict( (k, drop_them(v))
                           for k,v in results.sub_entries.items()
             ),

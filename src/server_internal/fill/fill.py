@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.qcAPI_database import File_Model
+from orm_import.database_declaration import Molecular_Multipoles
 
 from ..populate.kld import KLDResult, fill_kld
 
@@ -28,10 +29,14 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
             try:
                 prim_key= get_primary_key_name(the_object)
                 id=entry[prim_key]
-                if the_object.has_unique_constraint:
-                    prev_record=the_object.check_for_unique(session,entry)
-                else:
-                    prev_record=None
+                # Only serialize fields involved in the uniqueness lookup.
+                unique_sets = the_object.unique_sets()
+                prev_record = None
+                if len(unique_sets) == 1:
+                    key = the_object(**entry).model_dump(include=unique_sets[0])
+                    prev_record = session.exec(select(the_object).filter_by(**key)).one_or_none()
+                elif unique_sets:
+                    prev_record = the_object.check_for_unique(session, entry)
 
                 if prev_record is None and id is not None:
                     prev_record = session.get(the_object, id)
@@ -49,6 +54,9 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
                     fill=( entry['status']==1 )
                 else: fill=False
                 record=the_object(**entry, fill=fill)
+                # Normalize JSON-backed moment fields before SQLAlchemy persists them.
+                if the_object is Molecular_Multipoles:
+                    record = record.validated()
                 converged_key='status'
                 if hasattr(record, converged_key):
                     record_status=getattr(record, 'status')

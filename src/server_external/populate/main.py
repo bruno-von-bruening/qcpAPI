@@ -1,3 +1,5 @@
+from pydantic import ConfigDict
+
 from . import *
 
 
@@ -22,9 +24,8 @@ def open_file(f):
         exit(f"Could not process file \'{f}\' as json or yaml file:\n{ex}")
 
 class MolPol_data(myBaseModel):
-    class Config:
-        extra='forbid'
-        validate_assignment = True
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
     ids: List[str]|Literal['all']='all' # wfn ids
     records: List[Molecular_Polarizability]=[ Molecular_Polarizability(blank=True) ]
     codes: List[Code]=[]

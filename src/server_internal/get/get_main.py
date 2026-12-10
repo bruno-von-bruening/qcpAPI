@@ -1,8 +1,22 @@
 from . import *
 from sqlmodel import SQLModel
 from qc_groups.groups_from_qcAPI import generate_tree
-from orm_import.database_declaration import Group, Group_to_Group, Compound_to_Group
-from server_internal.get.get_ext import return_data
+from orm_import.database_declaration import Group, Group_to_Group, Compound_to_Group, Molecular_Multipoles
+
+
+class RecordQueryResult(BaseModel):
+    """Serialized rows returned by /get, optionally grouped with linked rows."""
+
+    record: list[dict | list[dict]]
+    primary_keys: dict[str, str | tuple[str, ...]]
+    sub_entries: dict = Field(default_factory=dict)
+
+
+def dump_query_row(row):
+    # SQLite JSON columns can reload a molecular expansion center as a list or legacy string.
+    if isinstance(row, Molecular_Multipoles):
+        row = row.validated()
+    return row.model_dump()
 
 
 @val_cal
@@ -36,16 +50,13 @@ def get_group_structure(session, messanger:message_tracker) -> Union[ message_tr
 @val_cal
 def get_object(
     session: session_meta, messanger:message_tracker, object_table: SQLModelMetaclass , ids: List[int|str], links: List[str]=[], filters:dict={}
-)->Tuple[message_tracker,return_data]:
+)->Tuple[message_tracker,RecordQueryResult]:
     # Prepare connections links and merge
 
     try:
         messanger.start_timing()
-        return_di=return_data.construct()
-        
         the_link_tabs    = [ get_object_for_tag(y) for y in links ]
-        for tab in [object_table]+the_link_tabs:
-            return_di.primary_keys.update({tab.__name__:get_primary_key_name(tab)})
+        primary_keys = {tab.__name__: get_primary_key_name(tab) for tab in [object_table, *the_link_tabs]}
 
         # Get id mapper for the linked objects
         tree=get_connections(session,object_table)
@@ -68,9 +79,9 @@ def get_object(
         results=session.exec(query).all()
         for i,r in enumerate(results):
             if issubclass(type(r), BaseModel):
-                results[i]=r.model_dump()
+                results[i]=dump_query_row(r)
             elif hasattr(r, "__iter__"):
-                results[i]=[ x.model_dump() for x in r]
+                results[i]=[ dump_query_row(x) for x in r]
             else:
                 raise Exception(f"Cannot handle type: {type(r)}")
             
@@ -98,10 +109,10 @@ def get_object(
                     f" for {the_link.__name__}: {mapp}")
                     sub_ids=mapp[id]
                     assert isinstance(l, str), f"Expected type of link to be string, got {l}"
-                    r.update({l:[ session.get(the_link, id).model_dump() for id in sub_ids]})
+                    r.update({l:[ dump_query_row(session.get(the_link, id)) for id in sub_ids]})
                 new_results.append(r)
 
-        return_di.record=new_results
+        return_di = RecordQueryResult(record=new_results, primary_keys=primary_keys)
         
         messanger.stop_timing(f"Finding links")
     except Exception as ex: my_exception(f"Problem in enriching results", ex)
