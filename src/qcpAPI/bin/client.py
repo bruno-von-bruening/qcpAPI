@@ -19,6 +19,8 @@ def main(argv=None):
         help="Property to request. Use part for partitioning followed by KLD, or part_nokld for partitioning alone.",
     )
     parser.add_argument("--record-id", help="Claim only this pending job")
+    parser.add_argument("--keep-workdir", action="store_true",
+                        help="Keep each worker's directory under --target_dir after upload")
     adar=parser.add_argument
 
     adar(
@@ -82,7 +84,7 @@ def main(argv=None):
         config_file, 
         num_threads, memory,
         max_iter, delay, target_dir=target_dir, do_test=do_test,
-        property_chain=prop_chain, method=method, record_id=args.record_id
+        property_chain=prop_chain, method=method, record_id=args.record_id, keep_workdir=args.keep_workdir
     )
 if __name__ == "__main__":
     main()

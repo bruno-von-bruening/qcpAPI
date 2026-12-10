@@ -2,7 +2,7 @@ import gzip
 import json
 import lzma
 from pathlib import Path
-from shutil import copyfileobj
+from shutil import copy2, copyfileobj
 
 from orm_import.database_declaration import FCHK_File
 from receiver.get_request import get_file, get_row
@@ -56,18 +56,23 @@ class ChainRegistry:
                     copyfileobj(source, target)
                 path = extracted
         elif path.parent != directory:
-            path = self.move_file(path, directory)
+            path = self.transfer_file(path, directory)
         self.files[key] = path
         return path
 
     @staticmethod
-    def move_file(path, directory):
+    def transfer_file(path, directory, *, keep_source=False):
         destination = directory / path.name
         if destination.exists():
             raise FileExistsError(destination)
-        with path.open("rb"):
-            return path.rename(destination)
+        if keep_source:
+            return copy2(path, destination)
+        return path.rename(destination)
 
-    def stage_files(self):
+    def stage_files(self, *, keep_sources=False):
+        # Keep inspectable inputs in their job directory while passing them to the next worker.
         for key, path in self.files.items():
-            self.files[key] = self.move_file(path, self.staging)
+            self.files[key] = self.transfer_file(path, self.staging, keep_source=keep_sources)
+
+        # Retained inputs are still omitted from the producing job's archive.
+        return [path.name for path in self.files.values()] if keep_sources else []

@@ -644,6 +644,39 @@ def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
             assert json.loads(response.json()["json"])["record"] == []
 
 
+def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_environment):
+    import lzma
+
+    with workflow_server(tmp_path, worker_environment) as (address, config):
+        # Queue a two-job chain from an independently uploaded checkpoint.
+        geometry_id = populate_geometry(address, config)
+        wfn_id = populate_wave_function(address, config, geometry_id)
+        checkpoint = lzma.decompress(compute_wave_function(address, config, wfn_id))
+        table = ElectrostaticPartitioning.__name__
+        run_cli(config, "populate", table, "--method", "MBIS")
+        scratch = config.parent / "scratch"
+        run_cli(config, "client", "part", "--method", "MBIS", "--target_dir", str(scratch),
+                "--test", "--keep-workdir")
+
+        # Each job retains its checkpoint, inputs, and generated results after upload.
+        part_dir, = scratch.glob(f"{table}_*_wid-*")
+        kld_dir, = scratch.glob("KLD_calculation_*_wid-*")
+        part_input, = part_dir.glob("*.fchk")
+        kld_input = yaml.safe_load((kld_dir / "KLD.yaml").read_text())["wave_function"]
+        assert part_input.read_bytes() == (kld_dir / kld_input).read_bytes() == checkpoint
+
+        # Compare the retained results with their independently downloadable archives.
+        for model, directory, result_file, excluded in (
+            (table, part_dir, "solution.json", part_input.name),
+            ("KLD_calculation", kld_dir, "RESULTS_KLD.yaml", kld_input),
+        ):
+            row = get_record(address, model)
+            assert row["status"] == RecordStatus.succeeded
+            with open_run_archive(address, model, row["id"]) as (archive, prefix):
+                assert archive.extractfile(f"{prefix}/{result_file}").read() == (directory / result_file).read_bytes()
+                assert f"{prefix}/{excluded}" not in archive.getnames()
+
+
 def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
     # An invalid basis makes the worker fail after preparing its input files.
     with workflow_server(tmp_path, worker_environment) as (address, config):

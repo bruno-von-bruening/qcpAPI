@@ -74,6 +74,7 @@ def main(
     property_chain: str | type[SQLModel] | list[str | type[SQLModel]] = 'wfn',
     method: str | None = None,
     record_id: str | int | None = None,
+    keep_workdir: bool = False,
 ):
     """Process queued jobs and prepare any requested follow-up from each successful job."""
     properties = property_chain if isinstance(property_chain, list) else [property_chain]
@@ -119,9 +120,10 @@ def main(
                         for entry in result.sub_entries.values():
                             if isinstance(entry, SQLModel):
                                 registry.register(entry)
-                        registry.stage_files()
+                        retained_inputs = registry.stage_files(keep_sources=keep_workdir)
+                        tracker.archive_exclusions.extend(retained_inputs)
                     process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test,
-                                        client_warnings=client_warnings)
+                                        delete_local=not keep_workdir, client_warnings=client_warnings)
                     if not followup:
                         break
 
