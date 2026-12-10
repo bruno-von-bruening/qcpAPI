@@ -4,6 +4,7 @@ from pathlib import Path
 from shlex import join
 
 from qcp_global_utils.shell_processes.execution import run_shell_command
+from qcp_objects.objects.properties import DistributedMultipoleMoments
 
 from orm_import.database_declaration import (
     Distributed_Multipoles,
@@ -16,18 +17,20 @@ from qcpAPI.data_passing import job_results, my_run_data
 from util.import_helper import val_call
 from util.run_utils import Tracker
 
-from . import molecular_radial_basis, multipoles
+from . import molecular_radial_basis
 
 
-def recover_horton_results(partitioning_id: str):
+def read_distributed_moments(moment_file, partitioning_id):
+    # Parse the MOM file in qcp_objects and let qcp_orm encode it for storage.
+    moments = DistributedMultipoleMoments(moment_file)
+    return Distributed_Multipoles.from_object(moments, id=partitioning_id)
+
+
+def recover_horton_results(partitioning_id: int):
+    # Load the distributed moments and the fitted stockholder weights for this run.
     files = json.loads(Path("results.json").read_text())["files"]
     moment_file = Path(files["moments"]).resolve()
-    moment_data = multipoles(str(moment_file))
-    moments = moment_data.for_qcAPI()
-    ranks = moment_data.ranks_list[0]
-    if any(site_ranks != ranks for site_ranks in moment_data.ranks_list):
-        raise ValueError(f"Expected the same multipole ranks at every site in {moment_file}")
-    moments.update(ranks=ranks, length_units=moment_data.length_units)
+    moments = read_distributed_moments(moment_file, partitioning_id)
 
     solution_file = Path(files["solution"])
     solution = json.loads(solution_file.read_text())
@@ -46,7 +49,7 @@ def recover_horton_results(partitioning_id: str):
         raise ValueError(f"No finite final KLD value in {kld_history}")
 
     return (
-        Distributed_Multipoles(id=partitioning_id, **moments),
+        moments,
         ISA_Weights(id=partitioning_id, **weights),
         str(moment_file),
         history[-1],

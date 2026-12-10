@@ -246,8 +246,24 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         assert json.loads(response.json()["json"])["record"] == []
     weights = get_record(address, "ISA_Weights", result["id"])
     assert weights["types_of_sites"].split() == ["H", "H"]
+
+    # Match each stored site to its hydrogen nucleus in the wave function's coordinate frame.
     moments = get_record(address, "Distributed_Multipoles", result["id"])
-    assert len(json.loads(moments["multipoles"])) == 2
+    wfn = get_record(address, "Wave_Function", wave_function_id)
+    conformation = get_record(address, "Conformation", wfn["conformation_id"])
+    coordinates = [float(value) for value in conformation["coordinates"].split()]
+    assert moments["site_types"] == ["H", "H"]
+    assert moments["site_length_units"] == moments["length_units"] == "BOHR"
+    assert len(moments["site_coordinates"]) == 2
+    for i, site in enumerate(moments["site_coordinates"]):
+        assert site == pytest.approx(coordinates[3*i:3*i+3], abs=1e-7, rel=0)
+
+    # Each spherical rank l contributes 2l+1 coefficients per site.
+    assert moments["representation"] == "SPHERICAL"
+    assert moments["convention"] == "Stone" and moments["traceless"]
+    width = sum(2 * rank + 1 for rank in moments["ranks"])
+    assert [len(site) for site in json.loads(moments["multipoles"])] == [width, width]
+
     moment_file = requests.get(
         f"{address}/get_file/MOM_File", params={"ids": result["id"]}, timeout=10
     )
