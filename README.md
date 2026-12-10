@@ -118,3 +118,18 @@ Set `QCPAPI_WORKER_CONFIG` to a worker YAML file with `run_psi4` to enable the p
 ```bash
 QCPAPI_WORKER_CONFIG=/path/to/worker.yaml pytest
 ```
+
+Running `pytest tests/test_grand_workflow.py` replaces `tests/grand_test/`.
+Open `grand.db` there for all scientific jobs, including the standalone HF and PBE
+archives in `Wave_Function_Run_Files`. When a calculation produces another job's
+result, both `Run_Files` rows point to the producing calculation's stored archive.
+The population and producer-conflict tests
+use separate databases alongside it. All uploaded files remain in `storage/`.
+`ALL_WARNINGS.txt` groups pytest, client and worker warnings by test and command.
+Pass `--inspect` to also keep the clients' working files in `scratch/` until the next run.
+
+For LISA, pass `--method LISA --basis gbasis0` to use HORTON-Part's built-in
+GISA Gaussian pro-atom basis, or `--basis set2-11-ravqz` for the CamCASP-derived
+basis. The `ElectrostaticPartitioning` record stores the selected name in `settings.basis`.
+
+The H and O exponents in `gbasis0` come from [Table 1 of the GISA paper](https://backoffice.biblio.ugent.be/download/2996580/2997710#page=13).

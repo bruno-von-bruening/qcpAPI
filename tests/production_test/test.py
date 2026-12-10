@@ -261,7 +261,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             python=python # qcapi python
             #fchk_link_file="/home/bruno/1_PhD/2-2_Software/qcAPI_expand_db/test_copy_files_target/transfer_fchks/meta_info.json"
-            cmd=f"{python} {populate_script} --address {address} --property part --method LISA --basis set2-11-avqz"
+            cmd=f"{python} {populate_script} --address {address} --property part --method LISA --basis set2-11-ravqz"
             stdout, stderr=run_process(cmd, limit_time=True, time_limit=5, tag=tag)
 
         tag='compute_lisa'

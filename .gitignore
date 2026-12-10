@@ -21,6 +21,8 @@ install/run_psi4*/
 **/dummy_config.yaml
 **/sandbox/
 tests/production_test/storage/
+tests/grand_test/
+/check/*_WID-*_STORAGE/
 tests/molpol_run/*
 
 src/qcpAPI/_version.py
@@ -29,4 +31,9 @@ tests/package_docu
 .venv/
 
 **/scratch/
+
+# Local development notes
+/DEV_NOTES.md
+/QCP_ORM_HANDOFF.md
+/TASK.md
 

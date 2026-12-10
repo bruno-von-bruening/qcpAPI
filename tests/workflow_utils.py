@@ -1,0 +1,336 @@
+"""Shared helpers for live qcpAPI workflow tests."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import gzip
+import io
+import json
+import lzma
+import math
+import os
+from pathlib import Path
+from shlex import join, quote
+import socket
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import numpy as np
+
+import pytest
+import requests
+import yaml
+from qcp_global_utils.shell_processes.execution import run_shell_command
+
+from qcp_objects.objects.properties import geometry
+
+from orm_import.database_declaration import Conformation
+from orm_import.qcAPI_database import RecordStatus
+from server_external.launch_server import start_server
+from util.config import load_worker_config
+from server_external.client.util import DENSITY_OPERATIONS, get_python_exc_and_script
+from server_external.populate.main import main as populate_cli
+from util.code_version import populate_code_tag
+from workflow_warnings import record_client_files, record_output, reported_job_warnings, warning_command
+
+
+ROOT = Path(__file__).resolve().parents[1]
+H2_INPUT = ROOT / "tests" / "supplementary_files" / "geometries" / "dummy" / "h2.xyz"
+H2_INCHIKEY = "UFHFLCQGNIYNRP-UHFFFAOYSA-N"
+MOLPOL_INPUT = ROOT / "tests" / "supplementary_files" / "molpol" / "molpol_ff.yaml"
+
+
+def version_only_worker(directory, worker):
+    # Queue-only tests identify a producer without installing its scientific backend.
+    script = directory / "fixture_producer.py"
+    script.write_text("print('1.0')\n")
+    return {worker: {"python_env": Path(sys.prefix).name, "script": str(script)}}
+
+
+def run_cli(config, command, table, *args):
+    # Run the checkout's CLI with the same Python as the test.
+    source_paths = [str(ROOT / "src")]
+    if pythonpath := os.environ.get("PYTHONPATH"):
+        source_paths.append(pythonpath)
+    argv = [
+        "env", f"PYTHONPATH={os.pathsep.join(source_paths)}",
+        sys.executable, str(ROOT / "bin" / "qcp_server.py"), command,
+        "--config", str(config), "-p", table, *args,
+    ]
+    cmd = f"cd -- {quote(str(config.parent))} && {join(argv)}"
+    # Attribute client diagnostics to the invocation that created each worker directory.
+    scratch = config.parent / "scratch"
+    previous = set(scratch.glob("*_wid-*")) if command == "client" else set()
+    with warning_command(join(argv[2:])):
+        try:
+            result = run_shell_command(cmd, stdout_file=None, stderr_file=None, uncritical=True)
+            for stream in ("stdout", "stderr"):
+                record_output(stream, result[stream].splitlines())
+        finally:
+            if command == "client":
+                for directory in sorted(set(scratch.glob("*_wid-*")) - previous):
+                    record_client_files(directory)
+    print(result["stdout"], end="")
+    print(result["stderr"], end="", file=sys.stderr)
+
+    # Report intact output so CI annotations can show the worker's actual error.
+    if result["returncode"] != 0:
+        stdout_tail = "\n".join(result["stdout"].splitlines()[-25:])
+        stderr_tail = "\n".join(result["stderr"].splitlines()[-40:])
+        pytest.fail(
+            f"{command} {table} failed with exit code {result['returncode']}\n"
+            f"STDOUT:\n{stdout_tail}\nSTDERR:\n{stderr_tail}",
+            pytrace=False,
+        )
+    return result["stdout"]
+
+
+def get_records(address, table, record_id="all", **filters):
+    # Read matching records through the public API.
+    params = {"ids": record_id, "filters": [f"{key}--{json.dumps(value)}" for key, value in filters.items()]}
+    response = requests.get(f"{address}/get/{table}", params=params, timeout=10)
+    response.raise_for_status()
+    return json.loads(response.json()["json"])["record"]
+
+
+def get_record(address, table, record_id="all", **filters):
+    # Require exactly one match for a single-row assertion.
+    records = get_records(address, table, record_id, **filters)
+    assert len(records) == 1, f"Expected one {table} record for {record_id}, got {records}"
+    return records[0]
+
+
+def check_completed_run(config, table):
+    # Probe the completed job and confirm its worker directory was removed.
+    output = run_cli(config, "probe_server", table, "--refresh", "0")
+    assert "[100.00%]" in output and "(r,f,w = 0,0," in output
+    assert not list((config.parent / "scratch").glob(f"{table}_*_wid-*"))
+
+
+@contextmanager
+def open_run_archive(address, table, record_id, grid_hash=None):
+    # Download the archive and check the enclosing directory is named for the job key.
+    params = {"ids": record_id, "grid_hash": grid_hash}
+    response = requests.get(f"{address}/get_file/{table}_Run_Files", params=params, timeout=10)
+    response.raise_for_status()
+    job_key = record_id if grid_hash is None else f"{record_id}_{grid_hash}"
+    with tarfile.open(fileobj=io.BytesIO(response.content), mode="r:xz") as bundle:
+        storage_dir, = {name.split("/", 1)[0] for name in bundle.getnames()}
+        assert storage_dir.startswith(f"{table}_{job_key}_WID-")
+        assert storage_dir.endswith("_STORAGE")
+        assert bundle.getmember(storage_dir).isdir()
+        yield bundle, storage_dir
+
+
+def populate_geometry(address, config, xyz_file, compound=None, charge=None, multiplicity=None):
+    """Populate one XYZ geometry, using optional offline PubChem reference data."""
+    # Use supplied compound metadata when available. Otherwise use the CLI's normal lookup.
+    xyz_file = Path(xyz_file).resolve(strict=True)
+    entry = {"geometry": str(xyz_file)}
+    if compound is not None:
+        entry.update({key: compound[key] for key in ("inchikey", "charge", "multiplicity")})
+        for key, value in (("charge", charge), ("multiplicity", multiplicity)):
+            if value is not None and value != entry[key]:
+                raise ValueError(f"{key} disagrees with the supplied compound")
+
+    else:
+        entry.update(charge=0 if charge is None else charge,
+                     multiplicity=1 if multiplicity is None else multiplicity)
+
+    # Exercise the same file-based population path as the command-line workflow.
+    with TemporaryDirectory(dir=config.parent) as directory:
+        inputs = Path(directory) / "geometry.yaml"
+        inputs.write_text(yaml.safe_dump([entry]))
+        if compound is None:
+            with warning_command(join(["populate", "-p", "Conformation", "--config", str(config),
+                                       "--files", str(inputs)])):
+                populate_cli([str(inputs)], address, str(config), "Conformation")
+        else:
+            # Preserve implicit parent creation and replace only the external lookup.
+            def lookup(keys, **kwargs):
+                assert keys == [compound["inchikey"]]
+                return [compound]
+            with patch("server_external.populate.populate_extension.load_pubchem_data", side_effect=lookup):
+                populate_cli([str(inputs)], address, str(config), "Conformation")
+
+    # Retrieve this geometry by its ORM identifier even when the database has other conformations.
+    geom = geometry(str(xyz_file), charge=entry["charge"], multiplicity=entry["multiplicity"])
+    geom.units.LENGTH = "BOHR"
+    expected = Conformation(elements=geom.atom_types, coordinates=geom.coordinates)
+    record = get_record(address, "Conformation", expected.id)
+    assert record["elements"] == expected.elements
+    assert record["num_nuclei"] == len(geom.atom_types)
+    if compound is not None:
+        assert record["compound_id"] == get_record(address, "Compound", compound["inchikey"])["inchikey"]
+    return record
+
+
+def populate_h2_geometry(address, config):
+    # Supply the H2 compound locally and check the reference bond length in bohr.
+    compound = {
+        "inchikey": H2_INCHIKEY,
+        "elements": ["H", "H"],
+        "bonds": [{"aid1": 1, "aid2": 2, "order": 1}],
+        "charge": 0,
+        "multiplicity": 1,
+    }
+    record = populate_geometry(address, config, H2_INPUT, compound=compound)
+    coordinates = [float(value) for value in record["coordinates"].split()]
+    assert math.isclose(math.dist(coordinates[:3], coordinates[3:]), 1.3983973, rel_tol=1e-6)
+    return record["id"]
+
+
+def populate_water_geometry(address, config):
+    # Seed water locally so the test works without a PubChem connection.
+    water = {
+        "inchikey": "XLYOFNOQVPJJNP-UHFFFAOYSA-N",
+        "elements": ["O", "H", "H"],
+        "bonds": [{"aid1": 1, "aid2": atom, "order": 1} for atom in (2, 3)],
+        "charge": 0,
+        "multiplicity": 1,
+    }
+    xyz_file = ROOT / "tests" / "supplementary_files" / "conformations" / "h2o_nist.xyz"
+
+    return populate_geometry(address, config, xyz_file, compound=water)
+
+
+def populate_wave_function(address, config, conformation_id, basis="sto-3g", *, method="hf"):
+    # Queue the requested level for the geometry and return its pending row ID.
+    levels = config.parent / "levels.yaml"
+    levels.write_text(
+        yaml.safe_dump([{"method": method, "basis": basis, "protocol": {"type": "pk"}}])
+    )
+    run_cli(config, "populate", "Wave_Function", "--files", str(levels))
+    wave_function = get_record(address, "Wave_Function", conformation_id=conformation_id, method=method, basis=basis)
+    assert wave_function["conformation_id"] == conformation_id
+    assert wave_function["method"] == method
+    assert wave_function["basis"] == basis
+    assert wave_function["status"] == RecordStatus.pending
+    return wave_function["id"]
+
+
+@contextmanager
+def workflow_server(work_dir, environment=None, *, storage_dir=None, database=None):
+    # Give each run its own database, storage, and loopback address.
+    database = database or work_dir / "hirshfeld.db"
+    (work_dir / "scratch").mkdir()
+    storage_dir = storage_dir or work_dir / "storage"
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    host = "127.0.0.1"
+    with socket.socket() as listener:
+        listener.bind((host, 0))
+        port = listener.getsockname()[1]
+    address = f"http://{host}:{port}"
+    config = work_dir / "hirshfeld.yaml"
+    config.write_text(yaml.safe_dump({
+        "host": host,
+        "port": port,
+        "database_file": str(database),
+        "storage_info": {"storage_root_directory": str(storage_dir)},
+        "environment": environment or {},
+    }))
+
+    print(f"Workflow database: {database}", flush=True)
+    with start_server(str(config)):
+        yield address, config
+
+
+@pytest.fixture(scope="module")
+def worker_environment(pytestconfig):
+    # External scientific workers are optional for local pytest runs.
+    worker_config_path = os.environ.get("QCPAPI_WORKER_CONFIG")
+    if not worker_config_path:
+        pytest.skip("Set QCPAPI_WORKER_CONFIG to run the scientific workers")
+    config = pytestconfig.invocation_params.dir / worker_config_path
+    return load_worker_config(str(config.resolve())).model_dump()["environment"]
+
+
+def download(address, table, job_id):
+    # Read the scientific file attached to this job, unpacking stored inputs if needed.
+    response = requests.get(f"{address}/get_file/{table}", params={"ids": job_id}, timeout=30)
+    response.raise_for_status()
+    data = response.content
+    assert data, (table, job_id)
+    if data.startswith(b"\xfd7zXZ\x00"):
+        return lzma.decompress(data)
+    if data.startswith(b"\x1f\x8b"):
+        return gzip.decompress(data)
+    return data
+
+
+def populate_record(address, table, record, *, params=None):
+    # Submit inputs to the server and require a successful response from this specific stage.
+    response = requests.post(f"{address}/populate/{table}", json={"records": [record]}, params=params, timeout=30)
+    assert response.ok, f"populate {table}: {response.status_code} {response.text}"
+    return response.json()
+
+
+def worker_code_tag(address, config, worker):
+    # Register the executable which will produce the result.
+    command = get_python_exc_and_script(str(config), worker)
+    with warning_command(join([*command, "--version"])):
+        return populate_code_tag(address, command)
+
+
+@dataclass
+class Workflow:
+    address: str
+    config: Path
+    workers: dict
+    conformation: dict
+    completed: dict = field(default_factory=dict)
+
+    def queue_wave_function(self, method="hf", basis="sto-3g"):
+        # Target this conformation when multiple molecules share the workflow database.
+        fields = {"method": method, "basis": basis, "protocol": {"type": "pk"},
+                  "code_tag": worker_code_tag(self.address, self.config, "run_psi4")}
+        result = populate_record(self.address, "Wave_Function", fields, params={"ids": self.conformation["id"]})
+        wave_function_id, = result["ids"]["succeeded"]
+        return wave_function_id
+
+
+def run_stage(job):
+    # Reuse verified stages within this geometry's workflow.
+    completed = job.workflow.completed
+    if job.tag in completed:
+        previous = completed[job.tag]
+        assert type(previous) is type(job), f"Duplicate workflow tag {job.tag}"
+        return previous
+    missing = [tag for tag in job.requires if tag not in completed]
+    assert not missing, f"{job.tag} requires completed stages: {', '.join(missing)}"
+    require_workers(job.workflow.workers, job.worker)
+
+    # Publish the tag only after the populated job succeeds and its outputs pass.
+    print(f"{job.tag}: {job.description}", flush=True)
+    job.populate()
+    with reported_job_warnings() as job.reported_warnings:
+        job.run()
+    job.check()
+    completed[job.tag] = job
+    return job
+
+
+def map_values(address, table, job_id, vertices):
+    # Verify the map uses the mesh vertices in order and has one finite scalar per vertex.
+    data = json.loads(download(address, table, job_id))
+    np.testing.assert_allclose(data["vertices"], vertices, atol=1e-8, rtol=0)
+    values = np.asarray(data.get("scalars", data.get("surface_values")), dtype=float)
+    assert values.shape == (len(vertices),) and np.isfinite(values).all()
+    # Check the statistics row belongs to this result and describes these vertex values.
+    tables = {"RHO_MAP_File": "RHO_ESP_MAP_Stats", "DMP_MAP_File": "DMP_ESP_MAP_Stats",
+              "DMP_vs_RHO_MAP_File": "DMP_vs_RHO_MAP_Stats"}
+    stats = get_record(address, tables[table], job_id)
+    for field, expected in {"avr": values.mean(), "min": values.min(), "max": values.max()}.items():
+        assert stats[field] == pytest.approx(expected)
+    return values
+
+
+def require_workers(environment, *names):
+    # A partially configured machine can still run independent scientific branches.
+    available = set(environment)
+    if "qcp_dens" in available:
+        available.update(DENSITY_OPERATIONS)
+    missing = set(names).difference(available)
+    if missing:
+        pytest.skip(f"Missing scientific workers: {', '.join(sorted(missing))}")

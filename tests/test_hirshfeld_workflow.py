@@ -4,131 +4,23 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import argparse
-from contextlib import contextmanager
-import io
 import json
 import math
-import os
 from pathlib import Path
-from shlex import join, quote
-import socket
 import sqlite3
-import sys
-import tarfile
 from tempfile import mkdtemp
 
 import pytest
 import requests
 import yaml
 from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
-from qcp_global_utils.shell_processes.execution import run_shell_command
-
 from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.qcAPI_database import RecordStatus
-from server_external.launch_server import start_server
 from util.config import load_worker_config
-
-
-ROOT = Path(__file__).resolve().parents[1]
-H2_INPUT = ROOT / "tests" / "supplementary_files" / "conformations" / "h2.yaml"
-H2_INCHIKEY = "UFHFLCQGNIYNRP-UHFFFAOYSA-N"
-MOLPOL_INPUT = ROOT / "tests" / "supplementary_files" / "molpol" / "molpol_ff.yaml"
-
-
-def run_cli(config, command, table, *args):
-    # Run the checkout's CLI with the same Python as the test.
-    source_paths = [str(ROOT / "src")]
-    if pythonpath := os.environ.get("PYTHONPATH"):
-        source_paths.append(pythonpath)
-    argv = [
-        "env", f"PYTHONPATH={os.pathsep.join(source_paths)}",
-        sys.executable, str(ROOT / "bin" / "qcp_server.py"), command,
-        "--config", str(config), "-p", table, *args,
-    ]
-    cmd = f"cd -- {quote(str(config.parent))} && {join(argv)}"
-    result = run_shell_command(cmd, stdout_file=None, stderr_file=None, uncritical=True)
-    print(result["stdout"], end="")
-    print(result["stderr"], end="", file=sys.stderr)
-
-    # Report intact output so CI annotations can show the worker's actual error.
-    if result["returncode"] != 0:
-        stdout_tail = "\n".join(result["stdout"].splitlines()[-25:])
-        stderr_tail = "\n".join(result["stderr"].splitlines()[-40:])
-        pytest.fail(
-            f"{command} {table} failed with exit code {result['returncode']}\n"
-            f"STDOUT:\n{stdout_tail}\nSTDERR:\n{stderr_tail}",
-            pytrace=False,
-        )
-    return result["stdout"]
-
-
-def get_record(address, table, record_id="all", **filters):
-    params = {"ids": record_id, "filters": [f"{key}--{json.dumps(value)}" for key, value in filters.items()]}
-    response = requests.get(f"{address}/get/{table}", params=params, timeout=10)
-    response.raise_for_status()
-    records = json.loads(response.json()["json"])["record"]
-    assert len(records) == 1, f"Expected one {table} record for {record_id}, got {records}"
-    return records[0]
-
-
-def check_completed_run(config, table):
-    # Probe the completed job and confirm its worker directory was removed.
-    output = run_cli(config, "probe_server", table, "--refresh", "0")
-    assert "[100.00%]" in output and "(r,f,w = 0,0," in output
-    assert not list((config.parent / "scratch").glob(f"{table}_*_wid-*"))
-
-
-@contextmanager
-def open_run_archive(address, table, record_id, grid_hash=None):
-    # Download the archive and check the enclosing directory is named for the job key.
-    params = {"ids": record_id, "grid_hash": grid_hash}
-    response = requests.get(f"{address}/get_file/{table}_Run_Files", params=params, timeout=10)
-    response.raise_for_status()
-    job_key = record_id if grid_hash is None else f"{record_id}_{grid_hash}"
-    with tarfile.open(fileobj=io.BytesIO(response.content), mode="r:xz") as bundle:
-        storage_dir, = {name.split("/", 1)[0] for name in bundle.getnames()}
-        assert storage_dir.startswith(f"{table}_{job_key}_WID-")
-        assert storage_dir.endswith("_STORAGE")
-        assert bundle.getmember(storage_dir).isdir()
-        yield bundle, storage_dir
-
-
-def populate_geometry(address, config):
-    # Seed the known compound through the API to keep the XYZ test independent of PubChem.
-    compound = {
-        "inchikey": H2_INCHIKEY,
-        "elements": ["H", "H"],
-        "bonds": [{"aid1": 1, "aid2": 2, "order": 1}],
-        "charge": 0,
-        "multiplicity": 1,
-    }
-    response = requests.post(
-        f"{address}/populate/Compound", json={"records": [compound]}, timeout=10
-    )
-    response.raise_for_status()
-    run_cli(config, "populate", "Conformation", "--files", str(H2_INPUT))
-
-    conformation = get_record(address, "Conformation")
-    assert conformation["compound_id"] == H2_INCHIKEY
-    assert conformation["elements"].split() == ["H", "H"]
-    coordinates = [float(value) for value in conformation["coordinates"].split()]
-    assert len(coordinates) == 6
-    assert math.isclose(math.dist(coordinates[:3], coordinates[3:]), 1.3983973, rel_tol=1e-6)
-    return conformation["id"]
-
-
-def populate_wave_function(address, config, conformation_id, basis="sto-3g"):
-    levels = config.parent / "levels.yaml"
-    levels.write_text(
-        yaml.safe_dump([{"method": "hf", "basis": basis, "protocol": {"type": "pk"}}])
-    )
-    run_cli(config, "populate", "Wave_Function", "--files", str(levels))
-    wave_function = get_record(address, "Wave_Function")
-    assert wave_function["conformation_id"] == conformation_id
-    assert wave_function["method"] == "hf"
-    assert wave_function["basis"] == basis
-    assert wave_function["status"] == RecordStatus.pending
-    return wave_function["id"]
+from workflow_utils import (
+    ROOT, MOLPOL_INPUT, check_completed_run, get_record, open_run_archive,
+    populate_h2_geometry, populate_water_geometry, populate_wave_function, run_cli, version_only_worker, worker_environment, workflow_server,
+)
 
 
 def compute_wave_function(address, config, wave_function_id):
@@ -423,53 +315,21 @@ def check_kld_population(address, config, wave_function_id):
     assert snapshot() == before
 
 
-def version_only_worker(directory, worker):
-    # Queue-only tests identify a producer without installing its scientific backend.
-    script = directory / "fixture_producer.py"
-    script.write_text("print('1.0')\n")
-    return {worker: {"python_env": Path(sys.prefix).name, "script": str(script)}}
-
-
-@contextmanager
-def workflow_server(work_dir, environment=None):
-    # Give each run its own database, storage, and loopback address.
-    database = work_dir / "hirshfeld.db"
-    (work_dir / "scratch").mkdir()
-    (work_dir / "storage").mkdir()
-    host = "127.0.0.1"
-    with socket.socket() as listener:
-        listener.bind((host, 0))
-        port = listener.getsockname()[1]
-    address = f"http://{host}:{port}"
-    config = work_dir / "hirshfeld.yaml"
-    config.write_text(yaml.safe_dump({
-        "host": host,
-        "port": port,
-        "database_file": str(database),
-        "storage_info": {"storage_root_directory": str(work_dir / "storage")},
-        "environment": environment or {},
-    }))
-
-    print(f"Workflow database: {database}", flush=True)
-    with start_server(str(config)):
-        yield address, config
+def test_populate_geometry_in_shared_database(tmp_path):
+    # Check that a second molecule resolves to its own row in the same database.
+    with workflow_server(tmp_path) as (address, config):
+        h2_id = populate_h2_geometry(address, config)
+        record = populate_water_geometry(address, config)
+        assert record["id"] != h2_id
+        assert record["elements"].split() == ["O", "H", "H"]
 
 
 def test_h2_populates_missing_kld_jobs(tmp_path):
     # Exercise the CLI and database without running a scientific worker.
     with workflow_server(tmp_path, version_only_worker(tmp_path, "qcp_dens")) as (address, config):
-        conformation_id = populate_geometry(address, config)
+        conformation_id = populate_h2_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
         check_kld_population(address, config, wave_function_id)
-
-
-@pytest.fixture
-def worker_environment():
-    # External scientific workers are optional for local pytest runs.
-    worker_config_path = os.environ.get("QCPAPI_WORKER_CONFIG")
-    if not worker_config_path:
-        pytest.skip("Set QCPAPI_WORKER_CONFIG to run the scientific workers")
-    return load_worker_config(str(Path(worker_config_path).resolve())).model_dump()["environment"]
 
 
 def check_psi4_summary(address, table, record_id):
@@ -491,7 +351,7 @@ def check_psi4_summary(address, table, record_id):
 def test_standalone_wave_function_summary(tmp_path, worker_environment):
     # Run a single point independently of any downstream partitioning jobs.
     with workflow_server(tmp_path, worker_environment) as (address, config):
-        geometry_id = populate_geometry(address, config)
+        geometry_id = populate_h2_geometry(address, config)
         job_id = populate_wave_function(address, config, geometry_id)
         compute_wave_function(address, config, job_id)
         report = check_psi4_summary(address, "Wave_Function", job_id)
@@ -523,7 +383,7 @@ def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
         pytest.skip("Configure qcp_dens, horton and run_psi4 for the surface workflow")
     with workflow_server(tmp_path, worker_environment) as (address, config):
         # Produce both checkpoint and MOM file through independent client jobs.
-        geometry_id = populate_geometry(address, config)
+        geometry_id = populate_h2_geometry(address, config)
         wfn = populate_wave_function(address, config, geometry_id)
         compute_wave_function(address, config, wfn)
         compute_partitioning(address, config, wfn)
@@ -649,7 +509,7 @@ def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_envir
 
     with workflow_server(tmp_path, worker_environment) as (address, config):
         # Queue a two-job chain from an independently uploaded checkpoint.
-        geometry_id = populate_geometry(address, config)
+        geometry_id = populate_h2_geometry(address, config)
         wfn_id = populate_wave_function(address, config, geometry_id)
         checkpoint = lzma.decompress(compute_wave_function(address, config, wfn_id))
         table = ElectrostaticPartitioning.__name__
@@ -680,7 +540,7 @@ def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_envir
 def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
     # An invalid basis makes the worker fail after preparing its input files.
     with workflow_server(tmp_path, worker_environment) as (address, config):
-        geometry_id = populate_geometry(address, config)
+        geometry_id = populate_h2_geometry(address, config)
         job_id = populate_wave_function(address, config, geometry_id, basis="nonexistent-basis")
         with pytest.raises(pytest.fail.Exception, match="client Wave_Function failed with exit code"):
             run_cli(config, "client", "Wave_Function", "--target_dir", str(tmp_path / "scratch"), "--test")
@@ -704,7 +564,7 @@ def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
 
     # Compute a checkpoint, then verify the selected partitioning workflow.
     with workflow_server(tmp_path, worker_environment) as (address, config):
-        conformation_id = populate_geometry(address, config)
+        conformation_id = populate_h2_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
         checkpoint = compute_wave_function(address, config, wave_function_id)
         compute_partitioning(address, config, wave_function_id, checkpoint if with_kld else None)
@@ -713,7 +573,7 @@ def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
 def test_h2_computes_molecular_polarizability(tmp_path, worker_environment):
     # Populate a finite-field job for the small H2/STO-3G input.
     with workflow_server(tmp_path, worker_environment) as (address, config):
-        conformation_id = populate_geometry(address, config)
+        conformation_id = populate_h2_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
         table = "Molecular_Polarizability"
         run_cli(config, "populate", table, "--files", str(MOLPOL_INPUT))
@@ -767,7 +627,7 @@ def main():
     if args.config is not None:
         environment = load_worker_config(str(args.config.resolve())).model_dump()["environment"]
     with workflow_server(work_dir, environment) as (address, config):
-        conformation_id = populate_geometry(address, config)
+        conformation_id = populate_h2_geometry(address, config)
         if args.through == "geometry":
             return
         wave_function_id = populate_wave_function(address, config, conformation_id)

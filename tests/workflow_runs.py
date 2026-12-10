@@ -1,0 +1,349 @@
+"""Populate, execute and verify individual jobs in the grand workflow."""
+
+import json
+
+import numpy as np
+import pytest
+import yaml
+from qcp_orm.linked_tables import linked_tables as models
+
+from orm_import.qcAPI_database import RecordStatus
+from orm_import.database_declaration import ElectrostaticPartitioning
+from workflow_utils import (
+    MOLPOL_INPUT, download, get_record, get_records, map_values, open_run_archive,
+    populate_record, run_cli, worker_code_tag,
+)
+
+
+class IndividualRun:
+    tag: str
+    description: str
+    table: str
+    worker: str
+    requires: tuple[str, ...] = ()
+
+    def __init__(self, workflow):
+        self.workflow = workflow
+        self.address = workflow.address
+        self.config = workflow.config
+        self.completed = workflow.completed
+
+    def inputs(self):
+        raise NotImplementedError
+
+    def populate(self):
+        # Repeating the same scientific job must resolve to the original row.
+        self.fields = self.inputs()
+        self.fields["code_tag"] = worker_code_tag(self.address, self.config, self.worker)
+        first = populate_record(self.address, self.table, self.fields)
+        repeat = populate_record(self.address, self.table, self.fields)
+        assert repeat["ids"]["omitted"] == first["ids"]["succeeded"]
+        self.id, = first["ids"]["succeeded"]
+
+    def run(self):
+        # Identify the exact pending row and run the worker through its public CLI.
+        pending = (get_record(self.address, self.table, self.id) if hasattr(self, "id")
+                   else get_record(self.address, self.table, **self.fields))
+        assert pending["status"] == RecordStatus.pending, pending
+        self.id = pending["id"]
+        run_cli(self.config, "client", self.table, "--target_dir", str(self.config.parent / "scratch"),
+                "--record-id", str(self.id), "--delay", "0.5", "--test", "--keep-workdir")
+
+    def check(self):
+        # Every executed job must succeed and retain its inputs, timings and archive.
+        self.record = get_record(self.address, self.table, self.id)
+        assert self.record["status"] == RecordStatus.succeeded, self.record
+        for key, expected in self.fields.items():
+            actual = self.record[key]
+            if key == "settings":
+                actual = json.loads(actual)
+            assert actual == expected, key
+        with open_run_archive(self.address, self.table, self.id) as (archive, directory):
+            payload = json.load(archive.extractfile(f"{directory}/results_for_database.json"))
+
+        # Every reported job warning must survive upload to both the archive and the ORM row.
+        summary = get_record(self.address, f"{self.table}_Run_Summary", self.id)
+        assert summary["total_time"] > 0
+        archived = payload["run_info"]["warnings"]
+        assert self.reported_warnings <= set(archived)
+        assert len(archived) == len(set(archived))
+        assert summary["warnings"] == "\n".join(archived)
+        self.check_result()
+
+    def check_result(self):
+        raise NotImplementedError
+
+
+class HFWaveFunctionRun(IndividualRun):
+    tag = "hf-wave-function"
+    description = "Compute an HF checkpoint and verify its density-derived molecular moments."
+    table = "Wave_Function"
+    worker = "run_psi4"
+    method = "hf"
+    basis = "cc-pvdz"  # The finite-field job produces the HF/STO-3G checkpoint.
+
+    def populate(self):
+        # Queue a standalone single point at this method.
+        wfn_id = self.workflow.queue_wave_function(self.method, self.basis)
+        self.fields = {"id": wfn_id}
+
+    def check_result(self):
+        # A non-perturbative single point delivers its molecular moments alongside its checkpoint.
+        assert np.isfinite(self.record["energy"])
+        producer = get_record(self.address, "Code", self.record["code_tag"])
+        assert producer["code"] == self.worker and producer["reported_version"]
+        assert download(self.address, "FCHK_File", self.id)
+        moments = get_record(self.address, "Molecular_Multipoles", wfn_id=self.id, evaluated_through="density")
+        assert moments["side_result_from"] == f"{self.table}%{self.id}"
+        assert moments["ranks"] and 1 in moments["ranks"]
+        assert len(moments["multipoles"]) > 0 and np.isfinite(moments["multipoles"]).all()
+        assert moments["expansion_center_type"] == "CONC"
+        assert moments["traceless"] is False
+
+        # Compare with the standalone worker output, including a physical tensor component.
+        with open_run_archive(self.address, self.table, self.id) as (archive, directory):
+            storage, = (m for m in archive if m.name.startswith(f"{directory}/STORAGE_") and m.name.endswith(".yaml"))
+            report = yaml.safe_load(archive.extractfile(storage))
+
+        # Check that the database preserves measured CPU fractions, including zero parallel time.
+        usage = report["about_the_run"]["resource_usage"]
+        summary = get_record(self.address, "Wave_Function_Run_Summary", self.id)
+        assert summary["production_time"] == pytest.approx(usage["real_time"])
+        for mode in ("idle", "serial", "parallel"):
+            assert summary[f"frac_{mode}"] == pytest.approx(usage["time_ratios"][mode])
+
+        stored = report["results"]
+        components = stored["MolMoms_from_dens"]
+        assert sorted(moments["ranks"]) == sorted({len(key) for key in components})
+        np.testing.assert_allclose(moments["expansion_center"], stored["properties"]["expansion_center"])
+        assert moments["ranks"][0] == 1
+        np.testing.assert_allclose(moments["multipoles"][:3], [components[axis] for axis in "xyz"])
+
+
+class DFTWaveFunctionRun(HFWaveFunctionRun):
+    tag = "dft-wave-function"
+    description = "Compute a PBE checkpoint and verify its density-derived molecular moments."
+    method = "pbe"
+    basis = "sto-3g"
+
+
+class WaterDipoleRun(DFTWaveFunctionRun):
+    tag = "water-dipole"
+    description = "Compute the gas-phase water dipole at its experimental geometry."
+    method = "pbe0"
+    basis = "aug-cc-pvtz"
+
+
+class MolecularPolarizabilityRun(IndividualRun):
+    tag = "molecular-polarizability"
+    description = "Compute the finite-field polarizability, molecular moments and shared checkpoint."
+    table = "Molecular_Polarizability"
+    worker = "run_psi4"
+
+    def populate(self):
+        # Limit the finite-field request to this workflow's geometry and wave function.
+        self.wfn_id = self.workflow.queue_wave_function()
+        settings = yaml.safe_load(MOLPOL_INPUT.read_text())
+        settings["ids"] = [self.wfn_id]
+        inputs = self.config.parent / "molpol.yaml"
+        inputs.write_text(yaml.safe_dump(settings))
+        run_cli(self.config, "populate", self.table, "--files", str(inputs))
+        self.fields = {"wfn_id": self.wfn_id}
+
+    def check_result(self):
+        # The polarizability run owns the summary for its checkpoint and molecular moments.
+        moments = get_record(self.address, "Molecular_Multipoles", wfn_id=self.wfn_id, evaluated_through="energy")
+        assert len(moments["multipoles"]) > 0 and np.isfinite(moments["multipoles"]).all()
+        source = f"{self.table}%{self.id}"
+        assert moments["side_result_from"] == source
+        wave_function = get_record(self.address, "Wave_Function", self.wfn_id)
+        assert wave_function["side_result_from"] == source
+        assert wave_function["code_tag"] == self.record["code_tag"]
+
+        # Each completed side job exposes the producer's stored archive through its own file table.
+        archive = download(self.address, "Molecular_Polarizability_Run_Files", self.id)
+        assert download(self.address, "Wave_Function_Run_Files", self.wfn_id) == archive
+        for side in get_records(self.address, self.table, side_result_from=source):
+            assert download(self.address, "Molecular_Polarizability_Run_Files", side["id"]) == archive
+        assert get_records(self.address, "Wave_Function_Run_Summary", self.wfn_id) == []
+        assert download(self.address, "FCHK_File", self.wfn_id)
+
+
+class PartitioningRun(IndividualRun):
+    table = ElectrostaticPartitioning.__name__
+    requires = (MolecularPolarizabilityRun.tag,)
+    method: str
+    family: str
+
+    def inputs(self):
+        # The checkpoint comes from a standalone wave function or a polarizability job.
+        parent = self.completed[self.requires[0]]
+        return {"wave_function_id": parent.record.get("wfn_id", parent.id), "method": self.method}
+
+    def check_result(self):
+        # Each site must have moments and the downloadable MOM file must exist.
+        assert self.record["family"] == self.family
+        moments = get_record(self.address, "Distributed_Multipoles", self.id)
+        assert len(moments["site_coordinates"]) == len(json.loads(moments["multipoles"])) > 0
+        assert download(self.address, "MOM_File", self.id)
+
+
+class MBISRun(PartitioningRun):
+    tag = "mbis"
+    description = "Partition the density with MBIS and check the fitted ISA weights."
+    method = "MBIS"
+    family = "stockholder"
+    worker = "horton"
+
+    def check_result(self):
+        super().check_result()
+        self.weights = get_record(self.address, "ISA_Weights", self.id)
+        assert self.weights["types_of_sites"].split() == self.workflow.conformation["elements"].split()
+
+
+class WaterMBISRun(MBISRun):
+    requires = (WaterDipoleRun.tag,)
+
+
+class LISARun(MBISRun):
+    tag = "lisa-set2-11-ravqz"
+    method = "LISA"
+    basis = "set2-11-ravqz"
+    description = "Fit stockholder weights with the CamCASP-derived radial basis."
+
+    def inputs(self):
+        return {**super().inputs(), "settings": {"basis": self.basis}}
+
+
+class LISAGBasis0Run(LISARun):
+    tag = "lisa-gbasis0"
+    basis = "gbasis0"
+    description = "Fit stockholder weights with the HORTON-Part GISA Gaussian basis."
+
+
+class WaterLISAGBasis0Run(LISAGBasis0Run):
+    requires = (WaterDipoleRun.tag,)
+
+
+class GDMARun(PartitioningRun):
+    tag = "gdma"
+    description = "Compute GDMA distributed moments and verify that no ISA weights or KLD rows are created."
+    method = "GDMA"
+    family = "DMA"
+    worker = "camcasp"
+
+    def check_result(self):
+        super().check_result()
+        assert get_records(self.address, "ISA_Weights", self.id) == []
+        assert get_records(self.address, "KLD_calculation", partitioning_id=self.id) == []
+
+
+def quadrature_id(address):
+    # RHO and KLD use the same content-identified atom-centred grid settings.
+    setup = models.grid_setup()
+    populate_record(address, "grid_setup", setup.model_dump(mode="json"))
+    return setup.grid_hash
+
+
+class KLDRun(IndividualRun):
+    tag = "mbis-kld"
+    description = "Integrate the KLD using the MBIS weights and check its per-site decomposition."
+    table = "KLD_calculation"
+    worker = "qcp_dens"
+    requires = (MBISRun.tag,)
+
+    def inputs(self):
+        return {"partitioning_id": self.completed[MBISRun.tag].id, "grid_id": quadrature_id(self.address)}
+
+    def check_result(self):
+        local = self.record["KLD_local"]
+        assert len(local) == len(self.record["KLD_local_aniso"]) == self.workflow.conformation["num_nuclei"]
+        assert self.record["KLD"] == pytest.approx(sum(local))
+
+
+class IsodensitySurfaceRun(IndividualRun):
+    tag = "isodensity-surface"
+    description = "Construct the shared isodensity mesh and verify its stored vertices and faces."
+    table = "IsoDens_Surface"
+    worker = "iso_density_surface"
+    requires = (MolecularPolarizabilityRun.tag,)
+
+    def inputs(self):
+        setup = models.Isosurface_Setup()
+        populate_record(self.address, "Isosurface_Setup", setup.model_dump(mode="json"))
+        return {"wave_function_id": self.completed[MolecularPolarizabilityRun.tag].wfn_id, "setup_id": setup.setup_id}
+
+    def check_result(self):
+        mesh = json.loads(download(self.address, "IsoDens_Surf_File", self.id))
+        self.vertices = mesh["vertices"]
+        assert len(self.vertices) == self.record["num_vertices"] > 0
+        assert len(mesh["faces"]) == self.record["num_faces"] > 0
+        assert self.record["achieved_spacing"] == pytest.approx(models.Isosurface_Setup().spacing)
+
+
+class DensityESPRun(IndividualRun):
+    tag = "density-esp"
+    description = "Evaluate the density-derived reference potential on the shared surface."
+    table = "RHO_ESP_Map"
+    worker = "density_esp"
+    requires = (IsodensitySurfaceRun.tag,)
+
+    def inputs(self):
+        surface = self.completed[IsodensitySurfaceRun.tag]
+        return {"wave_function_id": surface.record["wave_function_id"], "surface_id": surface.id,
+                "grid_id": quadrature_id(self.address)}
+
+    def check_result(self):
+        surface = self.completed[IsodensitySurfaceRun.tag]
+        self.values = map_values(self.address, "RHO_MAP_File", self.id, surface.vertices)
+
+
+class MBISMapRun(IndividualRun):
+    tag = "mbis-esp"
+    description = "Evaluate the MBIS multipolar potential through quadrupoles on the shared surface."
+    table = "DMP_ESP_Map"
+    worker = "multipolar_esp"
+    partition = MBISRun
+    requires = (partition.tag, IsodensitySurfaceRun.tag)
+
+    def inputs(self):
+        return {"partitioning_id": self.completed[self.partition.tag].id,
+                "surface_id": self.completed[IsodensitySurfaceRun.tag].id, "rank_mask": 7}
+
+    def check_result(self):
+        surface = self.completed[IsodensitySurfaceRun.tag]
+        self.values = map_values(self.address, "DMP_MAP_File", self.id, surface.vertices)
+
+
+class GDMAMapRun(MBISMapRun):
+    tag = "gdma-esp"
+    description = "Evaluate the GDMA multipolar potential through quadrupoles on the shared surface."
+    partition = GDMARun
+    requires = (partition.tag, IsodensitySurfaceRun.tag)
+
+
+class MBISDifferenceRun(IndividualRun):
+    tag = "mbis-esp-difference"
+    description = "Compare the stored MBIS difference with the signed difference at each vertex."
+    table = "DMP_vs_RHO_ESP_Map"
+    worker = "esp_comparison"
+    trial = MBISMapRun
+    requires = (trial.tag, DensityESPRun.tag)
+
+    def inputs(self):
+        trial = self.completed[self.trial.tag]
+        reference = self.completed[DensityESPRun.tag]
+        return {"dmp_map_id": trial.id, "rho_map_id": reference.id, "surface_id": reference.record["surface_id"]}
+
+    def check_result(self):
+        surface = self.completed[IsodensitySurfaceRun.tag]
+        difference = map_values(self.address, "DMP_vs_RHO_MAP_File", self.id, surface.vertices)
+        expected = self.completed[self.trial.tag].values - self.completed[DensityESPRun.tag].values
+        np.testing.assert_allclose(difference, expected, rtol=1e-6, atol=1e-8)
+
+
+class GDMADifferenceRun(MBISDifferenceRun):
+    tag = "gdma-esp-difference"
+    description = "Compare the stored GDMA difference with the signed difference at each vertex."
+    trial = GDMAMapRun
+    requires = (trial.tag, DensityESPRun.tag)

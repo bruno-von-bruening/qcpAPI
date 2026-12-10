@@ -1,6 +1,32 @@
+# ADD
+- [ ] construct the tests according to an generic structure (basically testing each command individually, and chainging
+  them to step-wise build up database)
+- [ ] Provide some pin (hashes) for the dependency conda environments (which should be tested in a from-scratch test!)
+      Then when testing local pytest check if the versions match, and provide a warning, run anyway though.
+
+
 # CLEANUPS
-- [ ] put all the client stuff into an own folder (e.g. run_routines under client)
 - [ ] avoid all the pydantic basemodel warnings!
+- [ ] save KLD run_files in a directory and name it accordingly with id!!
+- [ ] Tell test how to run.
+- [x] cannot see progress bar for db. (multiple primary keys in KLD_calc)
+- [ ] maybe I shouldn't call GDMA hirshfeld partitioning.
+
+# Structure
+- [ ] Could put sql_util largely in qcp_orm  as helper functions
+- [ ] put all the client stuff into an own folder (e.g. run_routines under client)
+
+# Possible future issues
+- Currently KLD_calculation has two primary keys, is that even a good idea? (could assign id and and UNIQUE constraint)
+
+
+# Wave-function results
+
+- [ ] Have `run_psi4` report a `method_type` tag in its result metadata so qcpAPI can later store it on `Wave_Function`. HF and DFT single points are expected to deliver density-derived molecular multipoles. For other methods, establish which moments the worker actually supplies before making them a requirement.
+
+# Population examples
+
+- [ ] Replace the hand-written YAML templates in `src/server_external/populate/examples.py` with automatically generated examples for `populate --example`. Consider implementing the generator in `qcp_orm` so examples follow the model fields and defaults as they change.
 
 # CI tests
 The macOS workflow runs `pytest` for pushes with `[run-tests]` in the commit message. See [CI tests in the README](README.md#ci-tests) for local and scientific-worker runs.
