@@ -513,6 +513,75 @@ def test_standalone_wave_function_summary(tmp_path, worker_environment):
         assert row["multipoles"] == pytest.approx(expected)
 
 
+def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
+    from qcp_orm.linked_tables import linked_tables as models
+    from server_external.client.util import get_python_exc_and_script
+    from util.code_version import populate_code_tag
+    import numpy as np
+
+    if not {"qcp_dens", "horton", "run_psi4"} <= worker_environment.keys():
+        pytest.skip("Configure qcp_dens, horton and run_psi4 for the surface workflow")
+    with workflow_server(tmp_path, worker_environment) as (address, config):
+        # Produce both checkpoint and MOM file through independent client jobs.
+        geometry_id = populate_geometry(address, config)
+        wfn = populate_wave_function(address, config, geometry_id)
+        compute_wave_function(address, config, wfn)
+        compute_partitioning(address, config, wfn)
+        part = get_record(address, ElectrostaticPartitioning.__name__)
+
+        def populate(table, fields):
+            response = requests.post(f"{address}/populate/{table}", json={"records": [fields]}, timeout=10)
+            response.raise_for_status()
+            return response.json()
+
+        def run(table, worker, **fields):
+            command = get_python_exc_and_script(str(config), worker)
+            fields["code_tag"] = populate_code_tag(address, command)
+            job_id, = populate(table, fields)["ids"]["succeeded"]
+            run_cli(config, "client", table, "--record-id", str(job_id),
+                    "--target_dir", str(tmp_path / "scratch"), "--test")
+            row = get_record(address, table, job_id)
+            assert row["status"] == RecordStatus.succeeded and row["code_tag"] == fields["code_tag"]
+            with open_run_archive(address, table, job_id) as (archive, directory):
+                assert archive.getmember(f"{directory}/results_for_database.json").isfile()
+            return row
+
+        def download(table, key):
+            response = requests.get(f"{address}/get_file/{table}", params={"ids": key}, timeout=10)
+            response.raise_for_status()
+            return response.json()
+
+        # Use a coarse mesh to exercise every vertex without a long scientific run.
+        setup = models.Isosurface_Setup(spacing=0.6)
+        populate("Isosurface_Setup", setup.model_dump(mode="json"))
+        surf = run("IsoDens_Surface", "iso_density_surface", wave_function_id=wfn, setup_id=setup.setup_id)
+        mesh = download("IsoDens_Surf_File", surf["id"])
+        assert len(mesh["vertices"]) == surf["num_vertices"] > 0
+        assert len(mesh["faces"]) == surf["num_faces"] > 0
+        assert surf["achieved_spacing"] == pytest.approx(setup.spacing)
+
+        # Evaluate both potentials on this mesh and compare the signed difference.
+        grid = models.grid_setup()
+        populate("grid_setup", grid.model_dump(mode="json"))
+        rho = run("RHO_ESP_Map", "density_esp", wave_function_id=wfn, grid_id=grid.grid_hash, surface_id=surf["id"])
+        dmp = run("DMP_ESP_Map", "multipolar_esp", partitioning_id=part["id"], rank_mask=7, surface_id=surf["id"])
+        diff = run("DMP_vs_RHO_ESP_Map", "esp_comparison", dmp_map_id=dmp["id"], rho_map_id=rho["id"], surface_id=surf["id"])
+        values = []
+        for row, file_table, stats_table in (
+            (rho, "RHO_MAP_File", "RHO_ESP_MAP_Stats"),
+            (dmp, "DMP_MAP_File", "DMP_ESP_MAP_Stats"),
+            (diff, "DMP_vs_RHO_MAP_File", "DMP_vs_RHO_MAP_Stats"),
+        ):
+            data = download(file_table, row["id"])
+            np.testing.assert_allclose(data["vertices"], mesh["vertices"], atol=1e-8, rtol=0)
+            scalar = np.asarray(data.get("scalars", data.get("surface_values")))
+            assert scalar.shape == (surf["num_vertices"],) and np.isfinite(scalar).all()
+            stats = get_record(address, stats_table, row["id"])
+            assert [stats[k] for k in ("min", "avr", "max")] == pytest.approx([scalar.min(), scalar.mean(), scalar.max()])
+            values.append(scalar)
+        np.testing.assert_allclose(values[2], values[1] - values[0], atol=1e-8, rtol=1e-6)
+
+
 def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
     from qcp_objects.objects.properties import DistributedMultipoleMoments, geometry
     import lzma

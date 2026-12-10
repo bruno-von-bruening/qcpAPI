@@ -48,7 +48,7 @@ def get_objects(session, the_object, filters: dict={}):
 from orm_import.database_declaration import (
     Compound, Conformation, FCHK_File, ElectrostaticPartitioning,
     ISA_Weights, KLD_calculation, Molecular_Polarizability, Wave_Function,
-    grid_setup,
+    grid_setup, IsoDens_Surface, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map,
 )
 
 @val_call
@@ -99,30 +99,14 @@ def make_production_data(data:return_data)->return_data:
                 FCHK_File.__name__: fchk,
                 grid_setup.__name__: grid,
             })
-        #elif UNIQUE_NAME==NAME_IDSURF:
-        #    wfn_file=record.wave_function.wave_function_file
-        #    fchk_file=wfn_file.full_path
-        #    production_data={'fchk_file':fchk_file}
-        #elif NAME_ESPRHO==UNIQUE_NAME:
-        #    wfn_file=record.wave_function.wave_function_file
-        #    fchk_file=wfn_file.full_path
-        #    surface_file=record.isodensity_surface.surface_file
-        #    surface_file=surface_file.full_path
-        #    production_data={'fchk_file':fchk_file, 'surface_file':surface_file}
-        #elif    NAME_ESPDMP==UNIQUE_NAME:
-        #    moment_file=record.partitioning.moment_file.full_path
-        #    surface_file=record.isodensity_surface.surface_file.full_path
-        #    production_data={
-        #        'moment_file':moment_file,
-        #        'surface_file':surface_file
-        #    }
-        #elif    NAME_ESPCMP == UNIQUE_NAME:
-        #    rho_map_file=record.rho_map.map_file.full_path
-        #    dmp_map_file=record.dmp_map.map_file.full_path
-        #    production_data={
-        #        'rho_map_file':rho_map_file,
-        #        'dmp_map_file':dmp_map_file,
-        #    }
+        elif isinstance(data.record, (IsoDens_Surface, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map)):
+            # Send the pinned producer and the numerical settings needed by this worker.
+            data.sub_entries[Code.__name__] = data.record.code_entry
+            if isinstance(data.record, IsoDens_Surface):
+                setup = data.record.setup
+                data.sub_entries[type(setup).__name__] = setup
+            elif isinstance(data.record, RHO_ESP_Map):
+                data.sub_entries[grid_setup.__name__] = data.record.grid_setup
         #elif NAME_DISPOL == UNIQUE_NAME:
         #    production_data=dict(
         #        wfn_entry=record.wave_function,

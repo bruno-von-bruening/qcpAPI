@@ -4,8 +4,9 @@ from util.code_version import register_code_version
 from . import *
 from .registry import ChainRegistry
 
-from .util import get_python_exc_and_script
+from .util import PROPERTY_WORKERS, get_python_exc_and_script
 
+from run_routines.surfaces.workflow import SURFACE_WORKERS, run_surface_job
 from run_routines.wave_function.run_wfn import compute_wave_function
 from run_routines.pol.run_pol import compute_polarizability_psi4
 from run_routines.part.run_partitioning import exc_partitioning
@@ -13,39 +14,6 @@ from run_routines.part.run_partitioning_camcasp import run_gdma
 from util.sql_util import is_record_type
 
 from qcp_objects.objects.properties import geometry
-
-# @val_call
-# def prepare_script(config_file: pdtc_file, serv_adr, record, UNIQUE_NAME:str, max_iter:int) -> Callable:
-#     # Recover data for production
-#     prod_key='production_data' # Key under which production data is dumped
-#     assert prod_key in record.keys(), f"Could not find key \'{prod_key}\' in record keys ({list(record.keys())})"
-#     prod_data=record.pop(prod_key)
-# 
-#     if UNIQUE_NAME==NAME_WFN:
-#         script = prepare_wfn_script(config_file, record, serv_adr, max_iter=max_iter)
-#     elif NAME_PART==UNIQUE_NAME:
-#         script = prepare_part_script(config_file, record, serv_adr, max_iter=max_iter)
-#     elif UNIQUE_NAME==NAME_IDSURF:
-#         fchk_file=prod_data['fchk_file']
-#         script = prepare_idsurf_script(config_file, fchk_file=fchk_file)
-#     elif NAME_ESPRHO==UNIQUE_NAME:
-#         fchk_file=prod_data['fchk_file']
-#         surface_file=prod_data['surface_file']
-#         script = prepare_espmap_script(config_file, fchk_file=fchk_file, surface_file=surface_file)
-#     elif NAME_ESPDMP==UNIQUE_NAME:
-#         moment_file=prod_data['moment_file']
-#         surface_file=prod_data['surface_file']
-#         script = prepare_espdmp_script(config_file, moment_file=moment_file, surface_file=surface_file)
-#     elif NAME_ESPCMP == UNIQUE_NAME:
-#         rho_map_file=prod_data['rho_map_file']
-#         dmp_map_file=prod_data['dmp_map_file']
-#         script = prepare_espcmp_script(config_file, dmp_map_file=dmp_map_file, rho_map_file=rho_map_file)
-#     elif NAME_DISPOL == UNIQUE_NAME:
-#         script=prepare_dispol_script(config_file, prod_data, serv_adr)
-#     else:
-#         raise Exception(f"No routine defined for {UNIQUE_NAME}")
-#     return script
-#     # After extraction clean the record
 
 @val_call
 def get_geometry(compound:Compound,conformation:Conformation)-> geometry:
@@ -164,21 +132,18 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         script = prepare_part_script(tracker, results.record, registry)
     elif UNIQUE_NAME == "KLD_calculation":
         return prepare_kld_script(tracker, results.record, registry)
-    elif UNIQUE_NAME==NAME_IDSURF:
-        fchk_file=prod_data['fchk_file']
-        script = prepare_idsurf_script(config_file, fchk_file=fchk_file)
-    elif NAME_ESPRHO==UNIQUE_NAME:
-        fchk_file=prod_data['fchk_file']
-        surface_file=prod_data['surface_file']
-        script = prepare_espmap_script(config_file, fchk_file=fchk_file, surface_file=surface_file)
-    elif NAME_ESPDMP==UNIQUE_NAME:
-        moment_file=prod_data['moment_file']
-        surface_file=prod_data['surface_file']
-        script = prepare_espdmp_script(config_file, moment_file=moment_file, surface_file=surface_file)
-    elif NAME_ESPCMP == UNIQUE_NAME:
-        rho_map_file=prod_data['rho_map_file']
-        dmp_map_file=prod_data['dmp_map_file']
-        script = prepare_espcmp_script(config_file, dmp_map_file=dmp_map_file, rho_map_file=rho_map_file)
+    elif type(results.record) in SURFACE_WORKERS:
+        worker, = PROPERTY_WORKERS[type(results.record)]
+        command = get_python_exc_and_script(config_file, worker)
+        producer = results.sub_entries[Code.__name__]
+        register_code_version(command, tracker, results.record, expected=producer)
+        # The shared dispatcher requires a job keyword and an explicit execution flag.
+        if worker == "density_esp" and worker not in load_worker_config(config_file).environment:
+            command = (*command, "ESP", "--exe")
+            if tracker.num_threads is not None:
+                command = (*command, "--nthreads", str(tracker.num_threads))
+        settings = results.sub_entries.get(Isosurface_Setup.__name__) or results.sub_entries.get(grid_setup.__name__)
+        return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
         script=prepare_dispol_script(config_file, prod_data, serv_adr)
     elif is_record_type(results.record, Molecular_Polarizability):
@@ -195,45 +160,6 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
     if not isinstance(results.record, (Wave_Function, Molecular_Polarizability)):
         register_code_version(script.args[:2], tracker, results.record)
     script=partial(script, tracker, results.record)
-    return script
-
-def prepare_idsurf_script(config_file, fchk_file):
-
-    # Get the config for the current file
-    idsurf_key='iso_density_surface'
-    python_exc, script_exc=get_python_exc_and_script(config_file,idsurf_key)
-
-    script=partial(run_isodens_surf, python_exc, script_exc, fchk_file)
-    return script
-def prepare_espmap_script(config_file, fchk_file, surface_file):
-    # A dedicated density_esp entry uses the legacy argument format.
-    from run_routines.surfaces.run_esp_surf import run_esp_surf
-    entries = load_worker_config(config_file).environment
-    python, script = get_python_exc_and_script(config_file, "density_esp")
-    return partial(run_esp_surf, python, script, fchk_file, surface_file,
-                   dispatcher="density_esp" not in entries)
-
-
-@validate_call
-def prepare_espdmp_script(
-    config_file:str, moment_file:str, surface_file:str#, ranks:str
-):
-    """ """
-    the_script=run_dmp_esp
-    the_key='multipolar_esp'
-    python_exc, script_exc=get_python_exc_and_script(config_file,the_key)
-
-    script=partial(the_script, python_exc, script_exc, moment_file, surface_file)
-    return script
-
-def prepare_espcmp_script(config_file:file, dmp_map_file:file, rho_map_file:file):
-    the_script=run_espcmp
-    
-    the_key='esp_comparison'
-    query=('environment', the_key)
-    python_exc, script_exc=get_python_exc_and_script(config_file,the_key)
-
-    script=partial(the_script, python_exc, script_exc, dmp_map_file, rho_map_file)
     return script
 
 #@val_call
