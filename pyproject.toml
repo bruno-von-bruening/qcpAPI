@@ -14,6 +14,9 @@ classifiers = [
 # "qcp_server_start.py" = "qcpAPI.bin.server:main"
 server_external= ["*.ico"] # add favicon icon that lives under server_internal subfolder
 
+[tool.setuptools.data-files]
+"share/qcpAPI" = ["install/env_setup.yaml"]
+
 [tool.setuptools]
 script-files = ["bin/qcp_server.py", 'bin/qcp_export_envo.py','bin/qcp_export_gitclone.py']
 

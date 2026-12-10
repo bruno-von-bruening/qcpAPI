@@ -199,23 +199,14 @@ def prepare_idsurf_script(config_file, fchk_file):
     script=partial(run_isodens_surf, python_exc, script_exc, fchk_file)
     return script
 def prepare_espmap_script(config_file, fchk_file, surface_file):
-    """ """
-    # Get the config for the current file
-    the_key='density_esp'
-    the_script=run_esp_surf
+    # A dedicated density_esp entry uses the legacy argument format.
+    from run_routines.surfaces.run_esp_surf import run_esp_surf
+    entries = load_worker_config(config_file).environment
+    python, script = get_python_exc_and_script(config_file, "density_esp")
+    return partial(run_esp_surf, python, script, fchk_file, surface_file,
+                   dispatcher="density_esp" not in entries)
 
-    python_exc, script_exc=get_python_exc_and_script(config_file,the_key)
 
-    mode='fortran'
-    if mode=='fortran':
-        worker_config=load_worker_config(config_file)
-        shell_env_key='shell_env'
-        shell_env=worker_config.query( ('environment',the_key, shell_env_key))
-    else:
-        shell_env=None
-
-    script=partial(the_script, python_exc, script_exc, fchk_file, surface_file, shell_env=shell_env, mode=mode)
-    return script
 @validate_call
 def prepare_espdmp_script(
     config_file:str, moment_file:str, surface_file:str#, ranks:str

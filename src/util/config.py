@@ -1,3 +1,5 @@
+from pydantic import ConfigDict
+
 from . import *
 
 from .auxiliary import my_exception
@@ -80,8 +82,12 @@ def process_imports(config,imports):
 
 from qcp_global_utils.environment.conda_env import get_current_conda_env, get_conda_base
 class env_entry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     python_env: str
     script: List[str]
+    expected_version: str | None = None
+
     def __init__(self,*args, **kwargs):
         if 'script' in kwargs.keys():
             script=kwargs['script']

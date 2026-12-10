@@ -25,11 +25,23 @@ conda env create -f install/run_psi4_env.yaml
 python -m build && pip install
 ```
 
-Since there are some global definition defined in this script (`install/env_setup` defines names of environment to run)
-the script should know the path of the top-level. Add the following to the shell you want to run with.
-```
-export QCPAPI_HOME=<path-to-top-level-directory>
-```
+The `environment` section in `install/env_setup.yaml` locates the executables used
+to identify producers in the qcpAPI `Code` table. Each entry names a Conda
+environment, a script and its `expected_version`. A bare script name resolves in
+that environment’s `bin/`. KLD and density ESP use `qcp_dens_exe.py`. The
+isodensity and multipolar ESP operations use helpers from the same environment.
+Each producer must support `--version`. A `name version` response supplies both
+fields for the Code table. A bare version uses the executable filename without
+its extension as the producer name.
+
+Run `python install/dependency_envo.py` from the qcpAPI environment to compare
+installed executables with the recorded versions. Use `-c <config.yaml>` to
+check the producers configured on a particular machine. The checker exits
+with status 1 on a mismatch or an unavailable executable. Before submission,
+`populate` checks only the configured producers for the requested property. For
+example, wave functions use `run_psi4`, electrostatic partitioning can use Horton
+or CamCASP, and compound and conformation inputs need no producer check.
+Set `QCPAPI_HOME` to the repository root to use its registry in generated configurations.
 
 ## Usage example
 All server operation will be instigated through the ```qcp_server.py``` executable which gets available when activating the conda environment (as path variable deactivate and activate the environment if it does not appear immediately after install).

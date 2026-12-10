@@ -101,14 +101,14 @@ def espcmp_url(do_test=False):
     return opts, the_json
 
 @val_call
-def molpol_url(ids:List[str]|str='all', records:List[Molecular_Polarizability]=[], codes:List[Code]=[], do_test=False):
+def molpol_url(ids:List[str]|str='all', records:List[Molecular_Polarizability]=[], codes:List[dict | Code]=[], do_test=False):
     """ """
     opts=dict(
         ids=ids,
     )
     the_json=dict(
         records=[r.model_dump() for r in records],
-        codes=[c.model_dump() for c in codes]
+        codes=[c.model_dump() if isinstance(c, Code) else c for c in codes]
     )
     return opts, the_json
 

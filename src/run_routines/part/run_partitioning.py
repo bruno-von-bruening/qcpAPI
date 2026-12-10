@@ -67,7 +67,7 @@ def exc_partitioning(
             raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method}")
 
         args = [
-            "env", f"OMP_NUM_THREADS={tracker.num_threads or 1}", python, horton_script,
+            python, horton_script,
             "--method", method, "--wfn", str(checkpoint), "--ang_grid_dens", "insane", "--exc",
         ]
         if record.basis is not None:

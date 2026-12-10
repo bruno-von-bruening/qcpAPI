@@ -1,4 +1,6 @@
 #!/usr/bin/env python
+from shlex import join
+
 from . import *
 from qcp_global_utils.shell_processes.execution import run_shell_command
 
@@ -29,19 +31,13 @@ def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, 
     iso_dens_vals=[ record[isod_key] ]
     assert spac_key in record.keys()
     grid_spacings=[ record[spac_key] ]
-    # Settings as options
-    isod_str='-iso_dens '+' '.join([str(x) for x in iso_dens_vals])
-    if grid_spacings==None:
-        gs_str=''
-    else:
-        gs_str='-grid_spacing '+' '.join([str(x) for x in grid_spacings])
-
     converged=0
     run_data=None
-    # Excecution
+    # Run the configured surface script with its own runtime defaults.
     if tracker.no_error:
         try:
-            cmd=f"export OMP_NUM_THREADS={num_threads}; {python_exc} {esp_script} {linked_file} {isod_str} {gs_str}"
+            cmd = join([python_exc, esp_script, linked_file, "--iso_dens", *map(str, iso_dens_vals),
+                        "--grid_spacing", *map(str, grid_spacings)])
             stdout, stderr=run_shell_command(cmd)
         except Exception as ex:
             tracker.add_error(f"Error in executing horton: {ex}")

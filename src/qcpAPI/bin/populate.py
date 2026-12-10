@@ -2,9 +2,6 @@
 
 from . import *
 
-from server_external.populate.main import main as main_internal
-
-from . import *
 from .wrapper import add_client_args, add_property_arg, process_argv, process_client_args, get_property_args
 available_properties=list(prop_names.keys())
 
@@ -26,14 +23,21 @@ def main(argv:List[str]|Namespace):
     add('--test', action='store_true',help='test (less than 50 entries)')
 
     args=par.parse_args(argv)
+
+    # Resolve aliases once for both the version audit and submission.
+    from orm_import.utils import get_object_for_tag
+    model = get_object_for_tag(get_property_args(args))
+
+    from util.dependency_envo import check_dependencies
+    check_dependencies(args.config, model=model)
+    from server_external.populate.main import main as main_internal
     address, config_file=process_client_args(args, require_config=True)
-    property=get_property_args(args)
     filenames=args.files
     method=args.method
     basis=args.basis
     do_test=args.test
 
-    main_internal(filenames, address, config_file, property, method, basis, do_test=do_test)
+    main_internal(filenames, address, config_file, model, method, basis, do_test=do_test)
 
 if __name__ == "__main__":
     main()

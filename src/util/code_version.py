@@ -1,38 +1,21 @@
 """Identify the executable used by a worker and register its version."""
-from hashlib import sha256
 from pathlib import Path
 import re
-from shlex import join
+from subprocess import run
 from warnings import warn
 
 import requests
-from qcp_global_utils.shell_processes.execution import run_shell_command
-from qcp_versioning.foreign_version import get_foreign_version
 
-from orm_import.database_declaration import Code
+from orm_import.database_declaration import Code, Wave_Function
 
 
-# Legacy entry points whose package names differ from the script name.
-PACKAGES = {
-    "run_psi4_exe": "run_psi4",
-    "run_horton_wpart": "qcp_run_horton",
-    "qcp_dens_exe": "qcp_density_operations",
-}
-
-
-def fallback_version(python, script):
-    package = PACKAGES.get(script.stem)
-    if package:
-        try:
-            return get_foreign_version(python, package)
-        except Exception:
-            # Some older packages publish distribution metadata but no __version__.
-            query = "from importlib.metadata import version; import sys; print(version(sys.argv[1]))"
-            metadata = run_shell_command(join([python, "-c", query, package]), stdout_file=None,
-                                         stderr_file=None, uncritical=True)
-            if metadata["returncode"] == 0 and metadata["stdout"].strip():
-                return metadata["stdout"].strip()
-    return "sha256-" + sha256(script.read_bytes()).hexdigest()
+def warn_if_dirty(name, version, tracker=None):
+    # setuptools-scm marks uncommitted changes with a date or an explicit dirty suffix.
+    if re.search(r"(?:[+.]d[0-9]{8}|[+.-]dirty)$", version, re.IGNORECASE):
+        message = f"{name} version {version} is dirty. The working tree had uncommitted changes."
+        if tracker is not None:
+            tracker.add_warning(message)
+        warn(message, stacklevel=2)
 
 
 def executable_version(executable, tracker=None):
@@ -42,38 +25,39 @@ def executable_version(executable, tracker=None):
     else:
         command = list(map(str, executable))
     script = Path(command[-1])
-    name = PACKAGES.get(script.stem, script.stem)
-    probe = run_shell_command(join([*command, "--version"]), stdout_file=None,
-                              stderr_file=None, uncritical=True)
-    words = probe["stdout"].strip().split()
-    if probe["returncode"] == 0:
-        if len(words) == 1:
-            return name, words[0]
-        if len(words) == 2 and words[0] in {name, script.stem}:
-            return name, words[1]
+    probe = run([*command, "--version"], capture_output=True, text=True)
+    if probe.returncode:
+        detail = probe.stderr.strip() or probe.stdout.strip()
+        raise ValueError(f"{script.name} --version exited with status {probe.returncode}: {detail}")
 
-    message = f"{script.name} did not report a version with --version. Using the legacy fallback."
-    if tracker is not None:
-        tracker.add_warning(message)
-    warn(message)
-    python = command[0] if len(command) > 1 else str(script.with_name("python"))
-    return name, fallback_version(python, script)
+    # Read the reported identity. A worker may append its full Git revision in parentheses.
+    output = probe.stdout.strip()
+    report = re.sub(r"[ \t]+\(g?[0-9a-fA-F]{7,64}\)$", "", output)
+    fields = report.split()
+    if len(report.splitlines()) != 1 or len(fields) not in (1, 2):
+        raise ValueError(f"{script.name} --version must print 'version' or 'name version', got {output!r}")
+    name = fields[0] if len(fields) == 2 else script.stem
+    version = fields[-1]
+    warn_if_dirty(name, version, tracker)
+    return name, version
+
+
+def populate_code_tag(address, executable):
+    # Identify the same executable at population and execution.
+    name, version = executable_version(executable)
+    response = requests.post(f"{address}/populate/Code", json={"code": name, "version_hash": version}, timeout=30)
+    response.raise_for_status()
+    return response.json()["tag"]
 
 
 def register_code_version(executable, tracker, record, expected=None):
-    """Verify the worker command against an optional Code row or version hash."""
+    """Verify the worker command against an optional Code row or reported version."""
     name, version = executable_version(executable, tracker)
-    prior_hash = expected.version_hash if isinstance(expected, Code) else expected
-    # Older Psi4 rows store the package version, while the CLI reports the commit.
-    if name == "run_psi4" and prior_hash and prior_hash != version:
-        match = re.search(r"\+(g[0-9a-f]+)(?:\.|$)", prior_hash)
-        if match and match.group(1) == version:
-            python = (str(Path(executable).with_name("python")) if isinstance(executable, (str, Path))
-                      else str(executable[0]))
-            if get_foreign_version(python, name) == prior_hash:
-                version = prior_hash
-    if prior_hash is not None and prior_hash != version:
-        raise ValueError(f"{name} version mismatch: expected {prior_hash}, detected {version}")
+    expected_version = expected.version_hash if isinstance(expected, Code) else expected
+
+    # Compare the verbatim version before registering the producer.
+    if expected_version is not None and expected_version != version:
+        raise ValueError(f"{name} version mismatch: expected {expected_version}, detected {version}")
     if isinstance(expected, Code) and expected.code != name:
         raise ValueError(f"Expected executable for {expected.code}, detected {name}")
 
@@ -87,7 +71,10 @@ def register_code_version(executable, tracker, record, expected=None):
     saved = Code(**response.json())
     if (saved.tag, saved.code, saved.version_hash) != (code.tag, name, version):
         raise ValueError(f"Server returned a different code identity for {code.tag}")
-    if "code_tag" in type(record).model_fields:
+    if isinstance(record, Wave_Function) and "code_tag" in type(record).model_fields and tag is None:
+        # An existing untagged wave function already has its own primary key.
+        tracker.add_message(f"Producer for untagged wave function: {saved.tag}")
+    elif "code_tag" in type(record).model_fields:
         record.code_tag = saved.tag
     else:
         message = f"{type(record).__name__} has no code_tag field. Code {saved.tag}, version {version}"

@@ -2,6 +2,8 @@
 
 # import sys, os ; sys.path.insert(1, os.environ['SCR'])
 # import modules.mod_utils as m_utl
+from shlex import join
+
 from . import *
 from util.environment import file
 from qcp_global_utils.shell_processes.execution import  run_shell_command
@@ -27,40 +29,21 @@ def setup_environment(tracker: Tracker, record_id: str|int, worker_id: str, fchk
     for grid_fi in grid_fis:
         shutil.copy(grid_fi,'.')
     return tracker, work_dir, linked_file, [ os.path.basename(x) for x in grid_fis]
-@validate_call
-def setup_bash_env(tracker: Tracker, mode: str='fortran', shell_env=None, num_threads:int=1):
-    export_lines=[f"export OMP_NUM_THREADS={num_threads}"]
-    if mode in ['fortran']:
-        assert isinstance(shell_env, dict), f"shell_env should be dict but is {shell_env}"
-        #env_path_key='env_paths'
-        #assert env_path_key in shell_env.keys(), f"key {env_path_key} is not in {shell_env.keys()}"
-        #env_paths=shell_env[env_path_key]
-        #assert isinstance(env_paths, dict)
-        for key, value in shell_env.items():
-            export_lines.append(f"export {key}={value}")
-        return export_lines
-    elif mode in ['python']:
-        return export_lines
-    else:
-        raise Exception(f"unkown mode: {mode}")
-    # the calculation is interfaced with fortran, hence we need to copy library file (or could also reference as hardcoded path)
-    #for x in ['.f90','.F90', '.so', '.sh']:
-    #    [ shutil.copy(y,'.') for y in glob.glob(os.path.dirname(script_exc)+f"/*{x}")  ]
+
 
 @validate_call
-def execute(Tracker: Tracker, python_exc:file, script_exc:file, linked_file:file, grid_fis:List[file], shell_lines:List[str]):
-    grid_fis_str=' '.join(grid_fis)
-
-    cmd=' ; '.join(shell_lines+[
-        f"{python_exc} {script_exc} --dens {linked_file} --surf {grid_fis_str}"
-    ])
-    stdout, stderr = run_shell_command(cmd)
-    
-    return Tracker
+def execute(tracker: Tracker, python_exc: file, script_exc: file, linked_file: file,
+            grid_fis: List[file], num_threads: int | None, dispatcher: bool = False):
+    # The qcp_dens dispatcher configures threading inside its ESP backend.
+    job = ["ESP", "--exe"] if dispatcher else []
+    if dispatcher and num_threads is not None:
+        job.extend(["--nthreads", str(num_threads)])
+    run_shell_command(join([python_exc, script_exc, *job, "--dens", linked_file, "--surf", *grid_fis]))
+    return tracker
 
 
 def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker_id, num_threads, target_dir, do_test,
-        shell_env=None, mode='fortran',
+        dispatcher=False,
 ):
     """ """
     starting_time=time.time()
@@ -71,17 +54,11 @@ def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker
     converged=0
     run_data=None
 
-    ##
-    ## autodelete fchk file?
-    ##
-
-    setup_lines=setup_bash_env(tracker, shell_env=shell_env, mode=mode, num_threads=num_threads)
-
     tracker,work_dir, dens_file, grid_fis=setup_environment(tracker, record_id, worker_id, fchk_file, grid_fis )
 
     if tracker.no_error:
         try:
-            tracker=execute(tracker, python_exc, script_exc, dens_file, grid_fis, shell_lines=setup_lines) 
+            tracker=execute(tracker, python_exc, script_exc, dens_file, grid_fis, num_threads, dispatcher=dispatcher)
         except Exception as ex:
             tracker.add_error(f"Error in execution {ex}")
     

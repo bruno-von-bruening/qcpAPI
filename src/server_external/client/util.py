@@ -1,3 +1,6 @@
+from pathlib import Path
+from subprocess import check_output
+
 from . import *
 from util.environment import get_python_from_conda_env
 
@@ -7,45 +10,58 @@ def get_camcasp_path():
     camcasp_path=os.environ[CAMCASP]
     return camcasp_path
 
+# These operations share the qcp_dens installation. Older configs can override each one.
+DENSITY_OPERATIONS = {"iso_density_surface", "density_esp", "multipolar_esp", "esp_comparison"}
+
+# Population uses the first worker by default. GDMA uses a dedicated CamCASP driver.
+PROPERTY_WORKERS = {
+    Wave_Function: ("run_psi4",),
+    Molecular_Polarizability: ("run_psi4",),
+    Hirshfeld_Partitioning: ("horton", "camcasp", "gdma"),
+    Distributed_Polarisabilities: ("camcasp",),
+    KLD_calculation: ("qcp_dens",),
+    IsoDens_Surface: ("iso_density_surface",),
+    RHO_ESP_Map: ("density_esp",),
+    DMP_ESP_Map: ("multipolar_esp",),
+    DMP_vs_RHO_ESP_Map: ("esp_comparison",),
+}
+
+
+def configured_command(entry):
+    """Resolve an executable in the Conda environment declared for a Code producer."""
+    python = Path(get_python_from_conda_env(entry.python_env))
+    parts = [os.environ[part[1:]] if part.startswith("$") else part for part in entry.script]
+    script = Path(os.path.join(*parts))
+    if len(script.parts) == 1 and "/" not in parts[0]:
+        script = python.with_name(script.name)
+    if not script.is_file():
+        raise FileNotFoundError(f"Cannot find {script} for Conda environment {entry.python_env}")
+    return str(python), str(script)
+
+
 @val_call
 def get_python_exc_and_script(config_file:file, tag)->Tuple[file,file]:
-    worker_config=load_worker_config(config_file)
-    python_env=worker_config.query( ('environment',tag, 'python_env'))
-    script_exc=  worker_config.query( ('environment',tag, 'script')) 
-    python_exc=os.path.join(get_python_from_conda_env(python_env))
-    import copy
+    # An explicit job entry takes precedence for existing local configurations.
+    entries = load_worker_config(config_file).environment
+    if tag in entries or tag not in DENSITY_OPERATIONS:
+        return configured_command(entries[tag])
 
-    old_script=copy.deepcopy(script_exc)
+    # ESP uses the same dispatcher as KLD. Other operations have dedicated entry points.
+    python, dispatcher = configured_command(entries["qcp_dens"])
+    if tag == "density_esp":
+        return python, dispatcher
+    script_name = {"iso_density_surface": "calc_IsoDensSurf.py", "multipolar_esp": "calc_mul_esp.py",
+                   "esp_comparison": "compare_esp.py"}[tag]
+    script = Path(python).with_name(script_name)
 
+    # Some qcp_objects installations provide the comparison CLI only as a runnable module.
+    if tag == "esp_comparison" and not script.is_file():
+        query = "from importlib.util import find_spec; print(find_spec('qcp_objects.exe.compare_esp').origin)"
+        script = Path(check_output([python, "-c", query], text=True).strip())
+    if not script.is_file():
+        raise FileNotFoundError(f"Cannot find {script} for {tag} in {entries['qcp_dens'].python_env}")
+    return python, str(script)
 
-    try: # I could allow path variable but be careful, this may lead to loading them from current environment!
-        try:
-            script_exc=[
-                ( x if not x.startswith('$') else os.environ[x.lstrip('$')] ) for x in script_exc 
-            ]
-        except Exception as ex: 
-            raise Exception(f"Problem in getting system variable: {ex}")
-
-        script_exc=os.path.join( *script_exc )
-
-        # def from_path(s):
-        #     script_exc_test=shutil.which( s )
-        #     path_exc=(script_exc_test is not None)
-            
-        # If not a path, then try to get from system variable
-        if not '/' in script_exc:
-
-
-            # maybe its conda
-            script_exc_test=get_python_from_conda_env(python_env).replace('python',script_exc)  # remove python from the end
-            if not os.path.isfile(script_exc_test):
-                raise Exception(f"Could not find executable {script_exc_test} for conda env {python_env}")
-            script_exc=script_exc_test
-        else:
-            assert os.path.isfile(script_exc), f"Not a file {script_exc}"
-    except Exception as ex: raise Exception(f"Provided script {old_script} (for {tag}) does not yield valid file. {ex}") from ex
-
-    return python_exc, script_exc
 
 from contextlib import contextmanager
 @contextmanager

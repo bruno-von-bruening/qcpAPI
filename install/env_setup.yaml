@@ -1,25 +1,20 @@
 TAG: "QCPAPI"
+# Executables used to identify producers in the qcpAPI Code table.
+# Reference versions are from the H2/H2O grand run.
 environment:
     run_psi4:
-        python_env: "run_psi4_newpar"
-        script: ['run_psi4_exe.py']
+        python_env: run_psi4
+        script: run_psi4_exe.py
+        expected_version: "0.2.1.dev19+g6b0e1f547.d20261210"
     horton:
-        python_env: "horton_part"
-        script: '$HORTON_SCRIPT'
-    iso_density_surface: 
-        python_env: 'qcDENS'
-        script: ['$DENSITY_OPERATIONS_HOME', 'bin/calc_IsoDensSurf.py']
-    camcasp:  
-        python_env: 'run_camcasp'
-        script: ['$RUN_CAMCASP_HOME','bin/my_runcamcasp.py']
-    density_esp: 
-        python_env: 'qcDENS'
-        script: ['$DENSITY_OPERATIONS_HOME', 'bin/calc_esp.py']
-        shell_env:
-            QC_DENSITY_OPERATIONS_LIB: '$DENSITY_OPERATIONS_LIB'
-    multipolar_esp:
-        python_env: 'qcp_objects'
-        script: ['$PROPERTY_OBJECTS_HOME', 'bin/compute_dmp_esp.py']
-    esp_comparison:
-        python_env: 'qcp_objects'
-        script: ['$PROPERTY_OBJECTS_HOME', 'bin/compare_esp.py']
+        python_env: run_horton
+        script: run_horton_wpart.py
+        expected_version: "0.1.1.dev0+g689c41b9e.d20261210"
+    qcp_dens:
+        python_env: qcp_dens
+        script: qcp_dens_exe.py
+        expected_version: "0.2.2.dev6+g8ea6219dd.d20261209"
+    camcasp:
+        python_env: run_camcasp
+        script: my_runcamcasp.py
+        # Add expected_version once this executable reports its version.

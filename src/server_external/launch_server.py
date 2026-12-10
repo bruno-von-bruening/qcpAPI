@@ -51,17 +51,15 @@ DEFAULT_CONFIG_FILE="auto_config.yaml"
 def make_auto_config_file(host:str|None, port:int|None, **kwargs):
 
     def find_setup():
-        valid_path=False
-        path=get_qcpAPI_home()
-        sub_path=('install','env_setup.yaml')
-        if not path is None:
-            imports=os.path.join( path, *sub_path )
-            if not os.path.isfile(imports) and valid_path:
-                warn(f"Could not find setup under default path {imports}")
-                imports=f"< fix this : {imports} >"
-        else:
-            imports=os.path.join('<find_me>',*sub_path)
-        return imports
+        # Prefer a configured checkout, then use the shipped executable registry.
+        from util.dependency_envo import reference_config
+        path = get_qcpAPI_home(verbose=False)
+        if path:
+            setup = os.path.join(path, 'install', 'env_setup.yaml')
+            if os.path.isfile(setup):
+                return setup
+        return str(reference_config())
+
     if not 'storage_info' in kwargs:
         kwargs['storage_info']=qcAPI_storage_info(
             storage_root_directory=f"{os.getcwd()}/storage",

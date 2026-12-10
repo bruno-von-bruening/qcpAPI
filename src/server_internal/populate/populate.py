@@ -62,7 +62,7 @@ def populate_functions(app, SessionDep):
         try:
             if object.lower() == "code":
                 return register_code(session, json)
-            obj=get_object_for_tag("KLD_calculation" if object.lower() == "kld" else object)
+            obj=get_object_for_tag(object)
             if obj.__name__ == "KLD_calculation":
                 if not json:
                     return populate_missing_kld(session)

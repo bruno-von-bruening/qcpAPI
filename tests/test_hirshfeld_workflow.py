@@ -209,10 +209,10 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         with sqlite3.connect(config.parent / "hirshfeld.db") as database:
             rows = database.execute("SELECT code, tag, version_hash FROM code").fetchall()
             codes = {name: (tag, version) for name, tag, version in rows}
-            assert {"run_psi4", "qcp_run_horton", "qcp_density_operations"} <= codes.keys()
-            tag, version = codes["qcp_density_operations"]
+            assert {"run_psi4", "qcp_run_horton", "qcp_dens_exe"} <= codes.keys()
+            tag, version = codes["qcp_dens_exe"]
             assert tag in run_summary["warnings"] and version in run_summary["warnings"]
-            payload = {"code": "qcp_density_operations", "tag": tag, "version_hash": version}
+            payload = {"code": "qcp_dens_exe", "tag": tag, "version_hash": version}
             repeat = requests.post(f"{address}/populate/Code", json=payload, timeout=10)
             repeat.raise_for_status()
             assert repeat.json()["tag"] == tag

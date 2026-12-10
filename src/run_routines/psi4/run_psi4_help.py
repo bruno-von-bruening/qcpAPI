@@ -1,3 +1,5 @@
+from shlex import join
+
 from . import *
 from qcp_objects.objects.properties import geometry
 from orm_import.database_declaration import FCHK_File
@@ -118,16 +120,18 @@ def compute_core(
     max_iter: int | None = None,
 ):
 
-    register_code_version((python_exc, psi4_script), tracker, super_record, expected=code)
+    # The same executable produces the checkpoint when a polarizability job owns the run.
+    producer = register_code_version((python_exc, psi4_script), tracker, super_record, expected=code)
+    wave_function_tag = getattr(record, "code_tag", None)
+    if wave_function_tag is not None and wave_function_tag != producer.tag:
+        raise ValueError(f"Wave function requires {wave_function_tag}, worker registered {producer.tag}")
 
+    # Prepare the input using the requested method and worker resources.
     config=config_base(tracker, geom, record)
     if max_iter is not None:
         config["method"].setdefault("convergence", {})["maxiter"] = max_iter
     config.update( machine_settings(tracker) )
     config.update( job_settings(job_tag, super_record) )
-    config.update(
-        jobtag=job_tag.value,
-    )
 
     config_file=f"config_{tracker.job_name}.yaml"
     with open(config_file,'w') as f:
@@ -135,7 +139,7 @@ def compute_core(
     
     # Generic
     try:
-        cmd=f"{python_exc} {psi4_script}"
+        cmd = join([python_exc, psi4_script])
         my_sep('START psi4 calculation',tracker.job_name,'+')
 
         # Default for psi4 threads
@@ -154,7 +158,8 @@ def compute_core(
             warn(f"No memory specified, using default ({mem_per_thread_GB} GB per thread): {mem} GB")
 
 
-        ret=run_shell_command(cmd, [ config_file ], dict(exc=True, **extra_cmdln_opts))
+        # Select the calculation using the run_psi4 job subcommand.
+        ret = run_shell_command(cmd, [job_tag.value, config_file], dict(exc=True, **extra_cmdln_opts))
         if ret.get('returncode', 0)!=0:
             tracker.add_error(ret.get('stderr',[]))
     except Exception as ex: my_exception(f"Problem in running psi4 job:", ex)
@@ -181,8 +186,7 @@ def recover_code() -> pdtc_file:
 def get_code_entry() -> Code:
     code_file=recover_code()
     code_data=load_json_or_yaml(code_file)
-    code_entry=Code.model_validate(code_data)
-    return code_entry
+    return Code.model_validate(code_data)
 
     
     

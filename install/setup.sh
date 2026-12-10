@@ -1,7 +1,7 @@
 
 conda_env='qcpAPI'
 conda_file="install/${conda_env}_env.yaml"
-dependencies=("PROPERTY_OBJECTS_HOME" "DENSITY_OPERATIONS_HOME" "PROPERTY_DATABASE_HOME" "QC_GLOBAL_UTILITIES_HOME")
+dependencies=("PROPERTY_DATABASE_HOME" "QC_GLOBAL_UTILITIES_HOME")
 
 if [ ! -f ${conda_file} ]; then
    echo "The file \'${conda_file}\' does not exist"

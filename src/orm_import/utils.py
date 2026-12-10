@@ -49,6 +49,7 @@ def make_name_dict():
     names={
         NAME_CONF:[],
         NAME_WFN:['wfn'],
+        KLD_calculation.__name__: ['kld'],
         NAME_PART:['part'],
         NAME_IDSURF: ['isosurf'],
         NAME_ESPRHO: ['esprho'],
@@ -112,6 +113,8 @@ for k,v in object_mapper.items():
 
 def get_object_for_tag(tag):
     try:
+        # Resolve registered aliases before looking up the ORM class.
+        tag = get_unique_tag(tag)
         classes=dict([ (v.__name__,v) for k,v in object_mapper.items()])
 
         mapper=dict([ (v.__name__,[k, v.__name__]) for k,v in object_mapper.items()])

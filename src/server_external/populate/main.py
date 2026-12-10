@@ -28,7 +28,7 @@ class MolPol_data(myBaseModel):
 
     ids: List[str]|Literal['all']='all' # wfn ids
     records: List[Molecular_Polarizability]=[ Molecular_Polarizability(blank=True) ]
-    codes: List[Code]=[]
+    codes: List[dict] = []
     # def create_records(self)-> List[dict]:
     #     pass
     # def model_dump(self,**kwargs)-> dict:
@@ -38,7 +38,6 @@ class MolPol_data(myBaseModel):
     def model_dump(self,**kwargs)-> dict:
         dic= super().model_dump(**kwargs)
         dic['records']= [ x.model_dump() for x in self.records ]
-        dic['codes']= [ x.model_dump() for x in self.codes ]    
         return dic
 
 @val_call
@@ -64,14 +63,11 @@ def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
         from util.code_version import executable_version
         from server_external.client.util import get_python_exc_and_script
         python_exc,script=get_python_exc_and_script(config_file,'run_psi4')
-        name, version_hash = executable_version((python_exc, script))
-        code=Code(
-            code=name,
-            version_hash=version_hash
-        )
+        name, version = executable_version((python_exc, script))
+        code = Code(code=name, version_hash=version)
         for rec in checked_d.records:
             rec.code_tag=code.tag
-        checked_d.codes.append(code)
+        checked_d.codes.append(code.model_dump())
     except Exception as ex:
         raise Exception(f"Could not generate code entry for run_psi4: {ex}")
 
@@ -89,7 +85,7 @@ def main(
 ):
     """ Switch dependant on which property to compute"""
     if isinstance(prop, str):
-        prop=get_object_for_tag("KLD_calculation" if prop.lower() == "kld" else prop)
+        prop=get_object_for_tag(prop)
 
     if prop.__name__ == "KLD_calculation":
         return post_populate(make_url(address, "populate/KLD_calculation", {}), json={})
@@ -224,7 +220,20 @@ def main(
         elif cnt==1:
             exit(f"Provided only method or basis set but both needed to make wave function level of theory.")
         else: # cnt==2
-            lots+=[ Wave_Function(method=method, basis=basis)]
+            lots+=[ Wave_Function(method=method, basis=basis, blank=True)]
+
+        # The ORM uses the producer tag when it generates the wave-function ID.
+        if "code_tag" in Wave_Function.model_fields:
+            from server_external.client.util import get_python_exc_and_script
+            from util.code_version import populate_code_tag
+            from util.config import load_worker_config
+
+            default_tag = None
+            if any(not lot.code_tag for lot in lots):
+                if "run_psi4" in load_worker_config(config_file).environment:
+                    default_tag = populate_code_tag(address, get_python_exc_and_script(config_file, "run_psi4"))
+            for lot in lots:
+                lot.code_tag = lot.code_tag or default_tag
         kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids='all')
     elif prop==Hirshfeld_Partitioning:
         kwargs=dict(method=method, basis=basis)
