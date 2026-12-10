@@ -272,25 +272,12 @@ def prep_compound_pop(
 
     except Exception as ex: my_exception(f"Problem in preparing compound population:", ex)
 
-    # This is a root objects no ancestors to check
-    records=[]
+    # Let the ORM validate the payload and retain all compound metadata.
     try:
-        for compound_raw in compounds:
-            records+=[
-                Compound(
-                    inchikey=compound_raw['inchikey'],
-                    elements=compound_raw['elements'],
-                    charge=compound_raw.get('charge',0),
-                    multiplicity=compound_raw.get('multiplicity',1),
-                    formula=compound_raw.get('formula',None),
-                    smiles=compound_raw.get('smiles',None),
-                    mass=compound_raw.get('mass',None),
-                    bonds=compound_raw.get('bonds',None),
-                )
-            ]
+        records = [Compound(**compound).model_dump() for compound in compounds]
     except Exception as ex: my_exception(f"Problem in interpreting input as compounds",ex)
 
-    return tracker, [ x.model_dump() for x in records ]
+    return tracker, records
 
 def prep_conformation_pop(
         tracker:pop_tracker, ids:List[str]|str='all', 
