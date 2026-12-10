@@ -20,6 +20,7 @@ from tempfile import mkdtemp
 import pytest
 import requests
 import yaml
+from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
 from qcp_global_utils.shell_processes.execution import run_shell_command
 
 from orm_import.database_declaration import ElectrostaticPartitioning
@@ -477,12 +478,14 @@ def check_psi4_summary(address, table, record_id):
     with open_run_archive(address, table, record_id) as (bundle, directory):
         storage, = (item for item in bundle if item.name.startswith(f"{directory}/STORAGE_")
                     and item.name.endswith(".yaml"))
-        usage = yaml.safe_load(bundle.extractfile(storage))["about_the_run"]["resource_usage"]
+        report = yaml.safe_load(bundle.extractfile(storage))
+        usage = report["about_the_run"]["resource_usage"]
         payload = json.load(bundle.extractfile(f"{directory}/results_for_database.json"))
     assert summary["production_time"] == pytest.approx(usage["real_time"])
     for mode in ("idle", "serial", "parallel"):
         assert summary[f"frac_{mode}"] == pytest.approx(usage["time_ratios"][mode])
     assert (summary["warnings"] or "") == "\n".join(payload["run_info"]["warnings"])
+    return report
 
 
 def test_standalone_wave_function_summary(tmp_path, worker_environment):
@@ -491,7 +494,23 @@ def test_standalone_wave_function_summary(tmp_path, worker_environment):
         geometry_id = populate_geometry(address, config)
         job_id = populate_wave_function(address, config, geometry_id)
         compute_wave_function(address, config, job_id)
-        check_psi4_summary(address, "Wave_Function", job_id)
+        report = check_psi4_summary(address, "Wave_Function", job_id)
+
+        # Read back the density moments and verify their provenance and origin.
+        row = get_record(address, "Molecular_Multipoles", wfn_id=job_id, evaluated_through="density")
+        assert row["side_result_from"] == f"Wave_Function%{job_id}"
+        assert row["expansion_center_type"] == "CONC"
+        assert row["traceless"] is False
+        results = report["results"]
+        assert row["expansion_center"] == pytest.approx(results["properties"]["expansion_center"])
+
+        # Compare each stored Cartesian component with its label in the worker report.
+        components = results["MolMoms_from_dens"]
+        assert row["ranks"] == sorted({len(label) for label in components})
+        assert 1 in row["ranks"]
+        order = CartesianComponentOrder.LOWER_TRIANGULAR
+        expected = [components[label] for rank in row["ranks"] for label in order.labels(rank)]
+        assert row["multipoles"] == pytest.approx(expected)
 
 
 def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
