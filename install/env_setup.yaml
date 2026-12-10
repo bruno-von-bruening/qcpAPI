@@ -16,5 +16,6 @@ environment:
         expected_version: "0.2.2.dev6+g8ea6219dd.d20261209"
     camcasp:
         python_env: run_camcasp
-        script: my_runcamcasp.py
-        # Add expected_version once this executable reports its version.
+        # qcpAPI installs the driver in its active environment. Run it with CamCASP Python.
+        script: ["$CONDA_PREFIX", "bin", "qcp_camcasp.py"]
+        expected_version: "7.2.2.003"

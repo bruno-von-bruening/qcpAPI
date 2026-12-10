@@ -9,6 +9,7 @@ from .util import get_python_exc_and_script
 from run_routines.wave_function.run_wfn import compute_wave_function
 from run_routines.pol.run_pol import compute_polarizability_psi4
 from run_routines.part.run_partitioning import exc_partitioning
+from run_routines.part.run_partitioning_camcasp import run_gdma
 from util.sql_util import is_record_type
 
 from qcp_objects.objects.properties import geometry
@@ -99,6 +100,10 @@ def prepare_molpol_script(tracker:Tracker, record:SQLModel, code:Code, conformat
 
 def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
     checkpoint = registry.checkpoint(record.wave_function_id, Path(tracker.working_dir))
+    if record.method == "GDMA":
+        command = get_python_exc_and_script(tracker.config_file, "camcasp")
+        wfn = registry.resolve(Wave_Function, record.wave_function_id)
+        return partial(run_gdma, *command, checkpoint=checkpoint, basis=wfn.basis)
     python, horton_script = get_python_exc_and_script(tracker.config_file, "horton")
     return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint)
 

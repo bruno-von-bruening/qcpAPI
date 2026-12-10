@@ -1,4 +1,8 @@
+from pathlib import Path
+from shlex import join
+
 from . import *
+from .run_partitioning import read_distributed_moments
 
 @validate_call
 def modify_cks(cks_file:file, heavy_Z:int=11):
@@ -146,45 +150,73 @@ class camcasp_config(BaseModel):
         return filename
 
 
-@validate_call
-def prepare_input(jobname,method,camcasp_path:directory, fchk_file:temporary_file, molecule_name:str='The_Molecule'):
-    """ """
-    executable=os.path.join(camcasp_path, 'bin','runcamcasp.py')
-    assert os.path.isfile(executable)
-
-
-    # Get lines in format for CAMCASP coordinates (Tag, Z, Coor)
-    camcasp_coordinates=geometry(fchk_file.file).camcasp_coordinates_string
-
-    job_tag='dummy_name'
-    if method=='BSISA':
-        method_file='isa-A_v1'
-    elif method=='GDMA':
-        method_file='GDMA'
-    else:
-        raise Exception(f"Unkown method: {method}")
-    out_file=camcasp_config(jobname=job_tag, molecule_name=molecule_name, Molecule={'coordinates__plain__':camcasp_coordinates},
-                            Run__hyph__Type={'METHOD__hash__':method_file}
+def prepare_camcasp_checkpoint(job_tag, method, checkpoint, *, driver, reader, molecule_name, basis=None, ifexists="abort"):
+    """Set up the requested CamCASP method and supply the orbitals from the checkpoint."""
+    # Use the same CLUSTER method definitions for GDMA and BS-ISA.
+    geom = geometry(str(checkpoint))
+    method_file = {"GDMA": "GDMA", "BSISA": "isa-A_v1"}[method]
+    camcasp_config(
+        jobname=job_tag, molecule_name=molecule_name,
+        Molecule={"coordinates__plain__": geom.camcasp_coordinates_string},
+        Run__hyph__Type={"METHOD__hash__": method_file},
     ).make_input_file()
+    run_shell_command(join([*driver, job_tag, "--setup", "--ifexists", ifexists]),
+                      stdout_file="setup.out", stderr_file="setup.err")
 
-    # Setup camcasp
-    cmd=f"{executable} {job_tag} --setup --ifexists 'delete'"
-    ret = run_shell_command(cmd)
-    sitenames=f"{job_tag}/{job_tag}.sites"
-    assert os.path.isfile(sitenames),f"Expected file {sitenames} after generating CamCASP setup directory"
+    # Replace CLUSTER's template orbitals and basis with those in the supplied FCHK.
+    prefix = Path(job_tag) / job_tag
+    run_shell_command(join([*reader, str(checkpoint), "--prefix", f"{prefix}-A",
+                            "--sites", f"{prefix}.sites", "--dalton"]),
+                      stdout_file="orbitals.out", stderr_file="orbitals.err")
+    cks = prefix.with_suffix(".cks")
+    modify_cks(str(cks), heavy_Z=11)
+    if basis is not None:
+        template = cks.read_text()
+        if f"#include {job_tag}-A.basis" not in template:
+            raise ValueError("Expected the CamCASP main basis to come from the checkpoint")
+        cks.write_text(re.sub(r"(?im)^TITLE Basis: .*?$", lambda _: f"TITLE Basis: {basis}", template))
+    return geom
 
-    # Read FCHK File
-    read_fchk_exc=os.path.join(camcasp_path,'bin','readfchk.py')
-    assert os.path.isfile(read_fchk_exc)
-    cmd=f"{read_fchk_exc} {fchk_file.file} --prefix {job_tag}/{job_tag}-A --sites {sitenames} --dalton"
-    stdout, stderr=run_shell_command(cmd)
-    # Change the cks file for heavy elements
-    cks_file=f"{job_tag}/{job_tag}.cks"
-    modify_cks(cks_file, heavy_Z=11) 
 
+def run_gdma(python, driver, tracker, record, *, checkpoint, basis):
+    """Run the revised DMA method with the checkpoint supplied by the client."""
+    files, children = {}, {}
+    try:
+        # Prepare the checkpoint through the shared CamCASP calculation setup.
+        if json.loads(record.settings):
+            raise ValueError(f"Unsupported GDMA settings: {record.settings}")
+        command = [python, driver, "runcamcasp"]
+        geom = prepare_camcasp_checkpoint("dma", "GDMA", checkpoint, driver=command,
+                             reader=[python, driver, "readfchk"], molecule_name="dma", basis=basis)
+        run_shell_command(join([*command, "dma", "--restart", "--cores", str(tracker.num_threads or 1),
+                                "--scratch", str(Path.cwd())]), stdout_file="gdma.out", stderr_file="gdma.err")
+
+        # The revised (switch 3) punch file is the distributed-moment result.
+        moment_file = Path("dma/OUT/DMA_Z3_L5.mom").resolve()
+        moments = read_distributed_moments(moment_file, record.id, site_geometry=geom)
+        if max(moments.ranks) < 5 and re.search(r"\bRank\s+5\b", moment_file.read_text(), re.I):
+            tracker.add_warning("GDMA rank 5 is preserved in the MOM file. Distributed_Multipoles stores ranks 0–4.")
+        children[Distributed_Multipoles.__name__] = moments
+        files[MOM_File.__name__] = str(moment_file)
+        record.status = RecordStatus.succeeded
+    except Exception as exc:
+        tracker.add_error(f"Could not complete GDMA: {exc}")
+        record.status = RecordStatus.failed
+    return tracker, job_results(record=record, run_data=my_run_data(run_directory=tracker.working_dir),
+                                sub_entries=children, files_for_entries=files)
+
+
+@validate_call
+def prepare_input(jobname, method, camcasp_path: directory, fchk_file: temporary_file, molecule_name: str = "The_Molecule"):
+    # This caller owns its downloaded temporary file and uses the installation's native scripts.
+    bin_dir = Path(camcasp_path) / "bin"
+    executable = str(bin_dir / "runcamcasp.py")
+    job_tag = "dummy_name"
+    prepare_camcasp_checkpoint(job_tag, method, fchk_file.file, driver=[executable],
+                               reader=[str(bin_dir / "readfchk.py")], molecule_name=molecule_name, ifexists="delete")
     fchk_file.remove_tmp()
-
     return executable, job_tag
+
 
 def exc_partitioning_camcasp(address, camcasp_path, fchk_file_entry, record, worker_id, num_threads=1, max_iter=150, target_dir=None, do_test=False):
     """ """
@@ -203,7 +235,7 @@ def exc_partitioning_camcasp(address, camcasp_path, fchk_file_entry, record, wor
             loaded_fchk_file=load_fchk_file(address,fchk_file_entry)
             temporary_fchk=temporary_file(loaded_fchk_file)
         except Exception as ex: my_exception(f"Problem while loading fchk_file", ex)
-        executable, job_tag=prepare_input(jobname, method, camcasp_path, temporary_fchk, molecule_name=molecule_name)
+        executable, job_tag = prepare_input(jobname, method, camcasp_path, temporary_fchk, molecule_name=molecule_name)
     except Exception as ex: 
         tracker.add_error(f"Failed in preparing input: {analyse_exception(ex)}")
    

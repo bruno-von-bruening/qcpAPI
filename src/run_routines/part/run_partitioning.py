@@ -3,6 +3,8 @@ import math
 from pathlib import Path
 from shlex import join
 
+import numpy as np
+
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_objects.objects.properties import DistributedMultipoleMoments
 
@@ -20,9 +22,17 @@ from util.run_utils import Tracker
 from . import molecular_radial_basis
 
 
-def read_distributed_moments(moment_file, partitioning_id):
+def read_distributed_moments(moment_file, partitioning_id, site_geometry=None):
     # Parse the MOM file in qcp_objects and let qcp_orm encode it for storage.
     moments = DistributedMultipoleMoments(moment_file)
+
+    if site_geometry is not None:
+        # CamCASP labels sites by atom index. Match the checkpoint before assigning atom types.
+        site_geometry.units.LENGTH = moments.length_units
+        if (np.shape(site_geometry.coordinates) != moments.atom_coordinates.shape
+                or not np.allclose(site_geometry.coordinates, moments.atom_coordinates, atol=1e-7, rtol=0)):
+            raise ValueError("GDMA site coordinates differ from the checkpoint geometry")
+        moments.atom_types = site_geometry.atom_types
     return Distributed_Multipoles.from_object(moments, id=partitioning_id)
 
 

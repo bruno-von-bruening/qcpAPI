@@ -18,7 +18,7 @@ server_external= ["*.ico"] # add favicon icon that lives under server_internal s
 "share/qcpAPI" = ["install/env_setup.yaml"]
 
 [tool.setuptools]
-script-files = ["bin/qcp_server.py", 'bin/qcp_export_envo.py','bin/qcp_export_gitclone.py']
+script-files = ["bin/qcp_camcasp.py", "bin/qcp_server.py", 'bin/qcp_export_envo.py','bin/qcp_export_gitclone.py']
 
 [tool.setuptools_scm]
 # version_scheme = "post-release"
