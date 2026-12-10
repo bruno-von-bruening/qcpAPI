@@ -241,16 +241,23 @@ def check_kld_population(address, config, wave_function_id):
     )
 
     engine = create_engine(f"sqlite:///{config.parent / 'hirshfeld.db'}")
+    # Register the partitioning producer used by the queue fixture.
+    response = requests.post(f"{address}/populate/Code", json={"code": "fixture", "reported_version": "v1"}, timeout=10)
+    response.raise_for_status()
+    tag = response.json()["tag"]
+
     def snapshot():
         with Session(engine) as session:
-            return {(row.part_id, row.grid_hash): row.model_dump()
+            return {(row.partitioning_id, row.grid_id): row.model_dump()
                     for row in session.exec(select(KLD_calculation))}
 
     with Session(engine) as session:
-        parts = [ElectrostaticPartitioning(method=method, basis=basis, wave_function_id=wave_function_id)
-                 for method, basis in [("MBIS", None), ("LISA", "a"), ("LISA", "b")]]
-        part_ids = [part.id for part in parts]
+        parts = [ElectrostaticPartitioning(method=method, settings={"basis": basis} if basis else {}, wave_function_id=wave_function_id, code_tag=tag)
+                 for method, basis in [("MBIS", None), ("LISA", "gbasis0"), ("LISA", "set2-11-ravqz")]]
         session.add_all(parts)
+        session.add(ElectrostaticPartitioning(method="GDMA", wave_function_id=wave_function_id, code_tag=tag))
+        session.flush()
+        part_ids = [part.id for part in parts]
         session.commit()
 
     run_cli(config, "populate", "kld")
@@ -275,7 +282,7 @@ def check_kld_population(address, config, wave_function_id):
                for key, row in first.items() if key[1] in hashes[:2])
 
     with Session(engine) as session:
-        completed = session.get(KLD_calculation, (part_ids[0], hashes[0]))
+        completed = session.exec(select(KLD_calculation).filter_by(partitioning_id=part_ids[0], grid_id=hashes[0])).one()
         completed.status = RecordStatus.succeeded
         completed.KLD = 0.25
         session.commit()
@@ -297,8 +304,8 @@ def check_kld_population(address, config, wave_function_id):
     assert f" 1/{len(after)} " in output
 
     # Fetch the completed grid for a partitioning that has several KLD records.
-    completed = get_record(address, "KLD_calculation", part_ids[0], grid_hash=hashes[0])
-    assert completed["grid_hash"] == hashes[0]
+    completed = get_record(address, "KLD_calculation", partitioning_id=part_ids[0], grid_id=hashes[0])
+    assert completed["grid_id"] == hashes[0]
     assert completed["status"] == RecordStatus.succeeded
 
     weights = [
@@ -338,11 +345,18 @@ def check_kld_population(address, config, wave_function_id):
     assert {
         ElectrostaticPartitioning.__name__, "ISA_Weights", "Wave_Function", "FCHK_File", "grid_setup",
     } <= sub_entries.keys()
-    assert sub_entries[ElectrostaticPartitioning.__name__]["id"] == job["record"]["part_id"]
-    assert sub_entries["ISA_Weights"]["id"] == job["record"]["part_id"]
+    assert sub_entries[ElectrostaticPartitioning.__name__]["id"] == job["record"]["partitioning_id"]
+    assert sub_entries["ISA_Weights"]["id"] == job["record"]["partitioning_id"]
     assert sub_entries["Wave_Function"]["id"] == wave_function_id
     assert sub_entries["FCHK_File"]["id"] == wave_function_id
-    assert sub_entries["grid_setup"]["grid_hash"] == job["record"]["grid_hash"]
+    assert sub_entries["grid_setup"]["grid_hash"] == job["record"]["grid_id"]
+
+
+def version_only_worker(directory, worker):
+    # Queue-only tests identify a producer without installing its scientific backend.
+    script = directory / "fixture_producer.py"
+    script.write_text("print('1.0')\n")
+    return {worker: {"python_env": Path(sys.prefix).name, "script": str(script)}}
 
 
 @contextmanager
@@ -372,7 +386,7 @@ def workflow_server(work_dir, environment=None):
 
 def test_h2_populates_missing_kld_jobs(tmp_path):
     # Exercise the CLI and database without running a scientific worker.
-    with workflow_server(tmp_path) as (address, config):
+    with workflow_server(tmp_path, version_only_worker(tmp_path, "qcp_dens")) as (address, config):
         conformation_id = populate_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
         check_kld_population(address, config, wave_function_id)

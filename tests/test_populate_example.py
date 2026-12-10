@@ -1,0 +1,81 @@
+import json
+from pathlib import Path
+from shutil import copyfile
+
+import requests
+import yaml
+
+from orm_import.database_declaration import ElectrostaticPartitioning
+from qcpAPI.bin.populate import main
+from test_hirshfeld_workflow import get_record, populate_wave_function, run_cli, version_only_worker, workflow_server
+
+
+def populate_water_from_example(tmp_path, monkeypatch, capsys, address, config):
+    # Use the example unchanged with a bare YAML filename and its neighboring XYZ.
+    xyz = Path(__file__).resolve().parent / "supplementary_files/conformations/h2o_nist.xyz"
+    monkeypatch.chdir(tmp_path)
+    capsys.readouterr()
+    main(["-p", "Conformation", "--example"])
+    Path("input.yaml").write_text(capsys.readouterr().out)
+    copyfile(xyz, "water.xyz")
+
+    # Seed water locally so the round trip exercises only the CLI and database.
+    compound = {"inchikey": "XLYOFNOQVPJJNP-UHFFFAOYSA-N", "elements": ["O", "H", "H"],
+                "charge": 0, "multiplicity": 1,
+                "bonds": [{"aid1": 1, "aid2": 2, "order": 1}, {"aid1": 1, "aid2": 3, "order": 1}]}
+    response = requests.post(f"{address}/populate/Compound", json={"records": [compound]}, timeout=10)
+    response.raise_for_status()
+    main(["-p", "Conformation", "--config", str(config), "--files", "input.yaml"])
+    row = get_record(address, "Conformation", compound_id=compound["inchikey"])
+    assert row["elements"] == "O H H"
+    return row["id"]
+
+
+def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys):
+    # Generate table input offline and preserve its comments while editing the ID.
+    main(["-p", "part", "--example"])
+    example = capsys.readouterr().out
+    record, = yaml.safe_load(example)["records"]
+    assert record["method"] == "LISA" and record["settings"] == {"basis": "gbasis0"}
+
+    # Submit the generated file and verify the selected inputs in the actual row.
+    environment = version_only_worker(tmp_path, "horton")
+    environment["run_psi4"] = environment["horton"]
+    camcasp = tmp_path / "camcasp.py"
+    camcasp.write_text("print('1.0')\n")
+    environment["camcasp"] = {**environment["horton"], "script": str(camcasp)}
+    with workflow_server(tmp_path, environment) as (address, config):
+        geometry_id = populate_water_from_example(tmp_path, monkeypatch, capsys, address, config)
+        wave_function_id = populate_wave_function(address, config, geometry_id)
+        path = tmp_path / "partitioning.yaml"
+        path.write_text(example.replace(record["wave_function_id"], wave_function_id))
+        run_cli(config, "populate", "part", "--files", str(path))
+        stored = get_record(address, ElectrostaticPartitioning.__name__, wave_function_id=wave_function_id)
+        assert stored["code_tag"] == "fixture_producer@1.0"
+        assert stored["method"] == record["method"] and json.loads(stored["settings"]) == record["settings"]
+
+        # Both CamCASP methods share a producer even when requested in the same file.
+        methods = tmp_path / "camcasp.yaml"
+        methods.write_text(yaml.safe_dump({"records": [
+            {"wave_function_id": wave_function_id, "method": method} for method in ("gdma", "bsisa")
+        ]}))
+        run_cli(config, "populate", "part", "--files", str(methods))
+        for method in ("GDMA", "BSISA"):
+            row = get_record(address, ElectrostaticPartitioning.__name__, wave_function_id=wave_function_id, method=method)
+            assert row["code_tag"] == "camcasp@1.0"
+
+        # Select one wave function for the finite-field calculation.
+        capsys.readouterr()
+        main(["-p", "Molecular_Polarizability", "--example"])
+        molpol = tmp_path / "molpol.yaml"
+        template = capsys.readouterr().out
+        molpol.write_text(template.replace("<wave-function-id>", wave_function_id))
+        run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
+
+        # A producer upgrade reuses the existing job unless explicitly requested.
+        Path(environment["horton"]["script"]).write_text("print('2.0')\n")
+        for table, inputs in (("part", path), ("wfn", tmp_path / "levels.yaml"), ("Molecular_Polarizability", molpol)):
+            args = ("populate", table, "--files", str(inputs))
+            assert "Omitted 1" in run_cli(config, *args)
+            assert "Populated 1 " in run_cli(config, *args, "--force")
+            assert "Populated 0 " in run_cli(config, *args, "--force")

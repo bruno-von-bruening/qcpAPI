@@ -35,7 +35,7 @@ def test_audit_checks_local_executables_against_reference(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize(("name", "checked"), [
     ("wfn", {"run_psi4"}), ("Molecular_Polarizability", {"run_psi4"}),
-    ("ElectrostaticPartitioning", {"horton", "camcasp", "gdma"}), ("dispol", {"camcasp"}),
+    ("ElectrostaticPartitioning", {"horton", "camcasp"}), ("dispol", {"camcasp"}),
     ("kld", {"qcp_dens"}), ("isosurf", {"qcp_dens"}), ("espdmp", {"qcp_dens"}),
     ("esprho", {"density_esp"}), ("espcmp", {"qcp_dens"}),
     ("Conformation", set()), ("grid_setup", set()),
@@ -60,7 +60,9 @@ def test_populate_checks_only_matching_workers(tmp_path, monkeypatch, name, chec
     monkeypatch.setattr(populate, "process_client_args", lambda *a, **kw: ("http://local", str(config)))
     monkeypatch.setattr(implementation, "main", lambda *a, **kw: calls.append("submit"))
 
-    # Submission probes only eligible producers before it runs.
+    # An example is offline. Submission probes only eligible producers before it runs.
+    populate.main(["-p", "wfn", "--example"])
+    assert not calls
     with warnings.catch_warnings(record=True) as emitted:
         warnings.simplefilter("always")
         populate.main(["-p", name, "-c", str(config)])

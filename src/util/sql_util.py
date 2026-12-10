@@ -57,22 +57,19 @@ def get_primary_key(the_object: Union[SQLModel, SQLModelMetaclass]):
 @val_call
 def  get_ids_for_table(session: session_meta, the_object:SQLModelMetaclass, filtered_ids:str|List[str|int]='all', return_status:bool=False):
     """ Get ids of a given object and filter for given ids in case ids have been provided """
-    # Get available keys
-    prim_key=get_primary_key_name(the_object)
-
+    # Select scalar IDs or ID/status pairs and apply the same filter to either query.
+    key = get_primary_key(the_object)
     if return_status:
-        assert hasattr(the_object, 'status'), f"Expected object {the_object.__name__} to have attribute \'status\' for return_status=True"
-    items=[ get_primary_key(the_object) ]+([ getattr(the_object, 'status') ] if return_status else [])
-    statement=select( *items )
-    id_status_pairs=session.exec( statement).all()
-
-    if isinstance(filtered_ids,str):
-        if filtered_ids=='all':
-            pass
-        else: raise Exception(f"Unkown key for conformations_ids: \'{filtered_ids}\'")
+        assert hasattr(the_object, "status"), f"{the_object.__name__} has no status"
+        statement = select(key, the_object.status)
     else:
-        id_status_pairs=[ (the_id, *status) for the_id,*status in id_status_pairs if the_id in filtered_ids ]
+        statement = select(key)
+    if isinstance(filtered_ids, list):
+        statement = statement.where(key.in_(filtered_ids))
+    elif filtered_ids != "all":
+        raise ValueError(f"Unknown ID selection: {filtered_ids}")
 
+    id_status_pairs = session.exec(statement).all()
     if not return_status:
         return  id_status_pairs
     else:

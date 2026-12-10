@@ -1,12 +1,11 @@
 ## These functions will run on fastapi server
 from . import *
 from .util import pop_tracker
-from enum import Enum
 from .prepare_populate import register_code
 
 from fastapi import Query
 from .body import generic_populate, gen_prepare_records_switch
-from .kld import populate_kld, populate_missing_kld
+from orm_import.database_declaration import grid_setup, Isosurface_Setup
 
 @val_call
 def populate_main(
@@ -14,18 +13,37 @@ def populate_main(
         session:Session,
         ids: List[str|int]|Literal['all']='all',
         json:dict={},
+        force:bool=False,
+        method: str | None = None,
+        basis: str | None = None,
 ):
     """ Populate a given objects """
 
     try:
         tracker=pop_tracker(session=session)
-        tracker,prep_rec=gen_prepare_records_switch(tracker, object, ids, json_data=json)
-        tracker = generic_populate(tracker, object, prep_rec)
+        defaults = {}
+        direct_inputs = hasattr(object, "job_key") or object in (grid_setup, Isosurface_Setup)
 
-        return {'ids':tracker.id_tracker, 'counts':tracker.counter,'message':tracker.messanger.message}
+        # Jobs accept explicit inputs or generate them from eligible parents.
+        if direct_inputs:
+            records = json.get("records")
+            if "records" not in json and hasattr(object, "job_key"):
+                if not json.get("code_tag"):
+                    raise HTTPException(422, "Provide the scientific worker code_tag for population")
+                defaults = dict(code_tag=json["code_tag"], ids=ids,
+                                method=json.get("method", method), basis=json.get("basis", basis))
+        else:
+            tracker, records = gen_prepare_records_switch(tracker, object, ids, json_data=json)
+
+        # Direct job requests report insertions and reuse. Prepared inputs also report prerequisites.
+        tracker = generic_populate(tracker, object, records, force, **defaults)
+        return {"ids": tracker.id_tracker.model_dump(include={"succeeded", "omitted"} if direct_inputs else None),
+                "counts": tracker.counter.model_dump(include={"populated", "already_there"} if direct_inputs else None),
+                "message": tracker.messanger.message}
+    except HTTPException:
+        raise
     except Exception as ex: my_exception(f"Population did not work for object {object}:", ex)
 
-import json as json_mod
 def populate_functions(app, SessionDep): 
 
     @app.post("/populate/{object}")
@@ -35,6 +53,7 @@ def populate_functions(app, SessionDep):
         ids: List[str|int|Literal['all']|None]=Query(None),
         method: str | None = None,
         basis: str | None = None,
+        force: bool = False,
         # specs: str='{}', # suspect this is not needed anymore
         json: dict={},
     ):
@@ -63,17 +82,7 @@ def populate_functions(app, SessionDep):
             if object.lower() == "code":
                 return register_code(session, json)
             obj=get_object_for_tag(object)
-            if obj.__name__ == "KLD_calculation":
-                if not json:
-                    return populate_missing_kld(session)
-                return populate_kld(session, json)
-            if obj == ElectrostaticPartitioning:
-                if ids == "all":
-                    ids = json.get("ids", ids)
-                # Accept the query parameters used by the original partitioning client.
-                json = {"method": method, "basis": basis, **json}
-            messages=populate_main(obj, session, ids=ids, json=json)
-            return messages
+            return populate_main(obj, session, ids=ids, json=json, force=force, method=method, basis=basis)
         except HTTPException:
             raise
         except Exception as ex:

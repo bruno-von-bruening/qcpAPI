@@ -20,14 +20,18 @@ def process_argv(func):
 
 from argparse import ArgumentParser, Namespace
 
-def add_client_args(par:ArgumentParser, require_config=False):
-    if not require_config:
-        mex=par.add_mutually_exclusive_group(required=False)
-        mex.add_argument( f"--config", "-c", type=str, help="Client yaml file to use" )
-        mex.add_argument( f"--address", "-a", type=str, help="Address of the server in URL:PORT format (could also be read from client yaml file!)" )
-    else:
-        par.add_argument( f"--config", "-c", type=str, help="Client yaml file to use", required=True )
+def add_client_args(par: ArgumentParser, require_config: bool = False, *, allow_address: bool = True):
+    # Offer a server address as an alternative only when the config is optional.
+    options = par
+    if allow_address and not require_config:
+        options = par.add_mutually_exclusive_group()
+        options.add_argument("--address", "-a", help="Server address in URL:PORT format")
+
+    # Keep the parsed address available to process_client_args in config-only mode.
+    par.set_defaults(address=None)
+    options.add_argument("--config", "-c", required=require_config, help="Client YAML configuration file")
     return par
+
 def add_property_arg(par:ArgumentParser):
     par.add_argument( f"--property", "-p", type=str, help="Which property is of interest", required=True )
     return par

@@ -112,37 +112,6 @@ def prep_molpol_pop(
         the_ids, stati=tracker.get_ids_for_table(ancestor, ids=ids, return_status=True)
     except Exception as ex: raise my_exception(f"Problem in getting available ids for {the_object.__name__} population:", ex)
 
-    # Get wfn ids that already exist
-    constraints=get_unique_constraint_cols(the_object)
-    query=select( *(getattr( the_object, c) for c in constraints) )
-    existing_entries=tracker.session.exec(query).all()
-
-    # Make the specs
-    # approach=specs.get('approach', the_object.allowed_approaches.finite_field)
-    #  if approach==Molecular_Polarizability.allowed_approaches.finite_field:
-    #      specs_setup=Molecular_Polarizability.specs_model_ff
-    #      specs_setup=specs_setup( finfie_stepsize_dip=1.e-3, finfie_stepsize_qad=1.e-4, eval_through=specs_setup.allowed_eval_from.energy )
-    #  elif approach==Molecular_Polarizability.allowed_approaches.linear_response:
-    #      specs_setup=Molecular_Polarizability.specs_model_lr
-    #      specs_setup=specs_setup()
-    #  else:
-    #      raise Exception(f"Unknown approach provided for {the_object.__name__} population: {approach}")
-    # kwargs_def=dict(
-        # approach=approach,
-        # code='psi4',
-        # specs=specs_setup.model_dump(),
-    # )
-    # for k,v in specs.items():
-    #     for r in records_raw:
-    #         r[k]=v
-        # if k in kwargs_def.keys():
-        #     if isinstance(kwargs_def[k], dict):
-        #         kwargs_def[k].update(v)
-        #     else:
-        #         kwargs_def[k]=v
-        # else:
-        #     kwargs_def[k]=v
-    
     candidates=[]
     try: # Add all new ids
         for the_id,status in zip(the_ids, stati): 
@@ -156,23 +125,12 @@ def prep_molpol_pop(
                 )]
     except Exception as ex: raise my_exception(f"Problem in preparing new {the_object.__name__} objects:", ex)
 
-    records=[]
-    tracker.messanger.start_timing()
-    try: # Filter out existing entries
-        for cand in candidates:
-            combo=tuple( getattr(cand, c) for c in constraints )
-            if not combo in existing_entries:
-                records+=[ cand ]
-            else:
-                tracker.id_tracker.add_omitted( cand.wfn_id )
-    except Exception as ex: raise my_exception(f"Problem in filtering existing {the_object.__name__} objects:", ex)
-    tracker.messanger.stop_timing(f"Get existing combos")
-
-    for x in records:
+    # The shared population routine checks exact and alternate producer versions.
+    for x in candidates:
         if not x.code_tag in found_code_tags:
             raise Exception(f"For {the_object.__name__} to be populated, the code_tag \'{x.code_tag}\' was not found among provided code entries: {found_code_tags}")
 
-    return tracker,[ x.model_dump() for x in records]
+    return tracker,[ x.model_dump() for x in candidates]
 
 @val_call
 def prep_wfn_pop(

@@ -1,8 +1,11 @@
 from . import *
 from .populate_ext import *
 from .util import pop_tracker
+from .make_jobs_to_populate import populate_records
+from orm_import.database_declaration import grid_setup, Isosurface_Setup
 
 from .prepare_populate import (
+    get_unique_constraint_cols,
     prep_compound_pop,
     prep_wfn_pop,
     prep_conformation_pop,
@@ -41,8 +44,19 @@ def gen_prepare_records_switch(
 
     except Exception as ex: raise my_exception(f"Problem in preparing records for {model.__name__} with {func}:", ex)
 
+def generic_populate(tracker, model, records, force=False, **defaults):
+    # Prepared Psi4 rows use their ORM unique constraint as the job key.
+    if model in (Wave_Function, Molecular_Polarizability):
+        return populate_records(tracker, model, records, force, prepared_key=get_unique_constraint_cols(model))
+
+    # Other jobs declare their key. Setups use a content-derived primary key.
+    if hasattr(model, "job_key") or model in (grid_setup, Isosurface_Setup):
+        return populate_records(tracker, model, records, force, **defaults)
+    return _populate_prepared_rows(tracker, model, records)
+
+
 @val_call
-def generic_populate(
+def _populate_prepared_rows(
     tracker:pop_tracker,object: SQLModelMetaclass, records: List[dict | SQLModel],
 ) -> pop_tracker:
     

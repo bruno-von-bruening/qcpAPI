@@ -43,6 +43,20 @@ example, wave functions use `run_psi4`, electrostatic partitioning can use Horto
 or CamCASP, and compound and conformation inputs need no producer check.
 Set `QCPAPI_HOME` to the repository root to use its registry in generated configurations.
 
+### Populating tables
+
+Generate a population YAML file offline, replace the wave-function ID, then submit it using your client config.
+
+```bash
+qcp_server.py populate -p ElectrostaticPartitioning --example > partitioning.yaml
+qcp_server.py populate -p ElectrostaticPartitioning --config client.yaml --files partitioning.yaml
+```
+
+By default, population queues missing combinations of scientific inputs. If an
+existing job differs only in its producer or setup tag, the command reports how
+many entries it omitted. Pass `--force` to add the requested variant. Repeating
+the same request reuses the existing job, including when `--force` is set.
+
 ## Usage example
 All server operation will be instigated through the ```qcp_server.py``` executable which gets available when activating the conda environment (as path variable deactivate and activate the environment if it does not appear immediately after install).
 The different operations are provided as positional arguments following the script ```qcp_server.py```. Consult the ````--help``` option to learn more about passing arguments.

@@ -9,12 +9,8 @@ def wave_functions_url(
         conf_ids: List[str]|str='all', 
         do_test:bool=False
 ):
-    request_code=f"populate/wave_function"
-    opts={'json':dict(
-        records=records,
-    )}
-    the_json={'ids':conf_ids, 'records':records}
-    return opts, the_json
+    # Keep selected conformation IDs in the query and levels of theory in the body.
+    return {"ids": conf_ids}, {"records": records}
 
 def conformations_url(conformations):
     """ Given a list of conformations generate """

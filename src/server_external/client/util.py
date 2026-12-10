@@ -13,11 +13,11 @@ def get_camcasp_path():
 # These operations share the qcp_dens installation. Older configs can override each one.
 DENSITY_OPERATIONS = {"iso_density_surface", "density_esp", "multipolar_esp", "esp_comparison"}
 
-# Population uses the first worker by default. GDMA uses a dedicated CamCASP driver.
+# Population uses the first worker by default.
 PROPERTY_WORKERS = {
     Wave_Function: ("run_psi4",),
     Molecular_Polarizability: ("run_psi4",),
-    ElectrostaticPartitioning: ("horton", "camcasp", "gdma"),
+    ElectrostaticPartitioning: ("horton", "camcasp"),
     Distributed_Polarisabilities: ("camcasp",),
     KLD_calculation: ("qcp_dens",),
     IsoDens_Surface: ("iso_density_surface",),

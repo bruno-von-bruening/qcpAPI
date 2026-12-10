@@ -75,21 +75,66 @@ def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
 
     return kwargs
 
+def build_job_payload(content, method, basis):
+    """Build the request body from CLI defaults or explicit YAML records."""
+    # Without a file, the server chooses eligible parents for these inputs.
+    if content is None:
+        return {"method": method, "basis": basis}
+
+    # Copy each explicit record so adding producer tags preserves the caller's input.
+    records = content.get("records") if isinstance(content, dict) else content
+    if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):
+        raise ValueError("Supply a list of job inputs or a mapping containing records")
+    return {"records": [row.copy() for row in records]}
+
+
+def fill_job_code_tags(payload, prop, address, config, method):
+    """Fill missing code_tag fields with the registered producer's tag, in place."""
+    from server_external.client.util import PROPERTY_WORKERS, get_python_exc_and_script
+    from util.code_version import populate_code_tag
+
+    # A default request has one top-level tag. Explicit records can each specify their own.
+    tags = {}
+    for inputs in payload.get("records", [payload]):
+        if inputs.get("code_tag"):
+            continue
+
+        # Partitioning uses Horton for MBIS and LISA, and CamCASP for GDMA and BSISA.
+        producer = PROPERTY_WORKERS[prop][0]
+        if prop is ElectrostaticPartitioning:
+            partitioning = str(inputs.get("method", method)).upper()
+            if partitioning in {"GDMA", "BSISA"}:
+                producer = "camcasp"
+
+        # Probe --version and register the executable once per producer in this request.
+        if producer not in tags:
+            command = get_python_exc_and_script(config, producer)
+            tags[producer] = populate_code_tag(address, command)
+        inputs["code_tag"] = tags[producer]
+
+
 @val_call
 def main(
     filenames:List[file_pdtc],address, config_file:pdtc_file,
     prop:sqlmodel_meta|str, 
     method:str|None=None, 
     basis:str|None=None, 
-    do_test=False
+    do_test=False, force=False
 ):
     """ Switch dependant on which property to compute"""
     if isinstance(prop, str):
         prop=get_object_for_tag(prop)
 
-    if prop.__name__ == "KLD_calculation":
-        return post_populate(make_url(address, "populate/KLD_calculation", {}), json={})
-
+    # Models with job_key() expose the unique job columns used by the shared population routine.
+    if hasattr(prop, "job_key"):
+        content = process_arguments(filenames)[0] if filenames else None
+        payload = build_job_payload(content, method, basis)
+        fill_job_code_tags(payload, prop, address, config_file, method)
+        return post_populate(f"{address}/populate/{prop.__name__}?force={str(force).lower()}", json=payload)
+    if prop.__name__ in {"grid_setup", "Isosurface_Setup"} and filenames:
+        content, _ = process_arguments(filenames)
+        records = content.get("records", [content]) if isinstance(content, dict) else content
+        return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
     content, content_file= ( process_arguments(filenames)
                             if len(filenames)>0 else (None, None) )
     func=get_url_func(prop)
@@ -137,8 +182,8 @@ def main(
                             if re.match(r'\$HERE', data['geometry']):
                                 if not source_file:
                                     raise Exception(f"Provided geometry path starts with $HERE but no source file provided to resolve it.")
-                                else:
-                                    data['geometry']=data['geometry'].replace('$HERE', os.path.dirname(source_file))
+                                directory = os.path.dirname(os.path.abspath(source_file))
+                                data['geometry'] = data['geometry'].replace('$HERE', directory, 1)
                             data['geometry']=os.path.expandvars(data['geometry'])
                         super().__init__(**data)
                     @property
@@ -235,16 +280,6 @@ def main(
             for lot in lots:
                 lot.code_tag = lot.code_tag or default_tag
         kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids='all')
-    elif prop==ElectrostaticPartitioning:
-        kwargs=dict(method=method, basis=basis)
-    elif prop==IsoDens_Surface:
-        kwargs={}
-    elif prop==RHO_ESP_Map:
-        kwargs={}
-    elif prop==DMP_ESP_Map:
-        kwargs={}
-    elif prop==DMP_vs_RHO_ESP_Map:
-        kwargs={}
     elif prop==Group:
         kwargs=dict(content_file=content_file)
     elif prop==Distributed_Polarisabilities:
@@ -256,6 +291,8 @@ def main(
 
     
     opts, json_content= func(**kwargs)
+    if force and prop in (Wave_Function, Molecular_Polarizability):
+        opts["force"] = True
     request_body=f"populate/{prop.__name__}"
     request_code=make_url(address, request_body, opts)
     print(f"Posting request code: {request_code}")
