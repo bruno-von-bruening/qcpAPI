@@ -152,3 +152,22 @@ refresh the registry and worker recipes. After a successful refresh the hook
 stages the project recipe, registry, and generated worker YAMLs together for
 the current commit. The reusable refresh command accepts `--recipe` and
 `--exporter` for projects with different layouts.
+
+The pre-push hook checks each commit at the tip of a ref being pushed in a
+temporary checkout. Conda and read access to the private
+dependency repositories are required. To simulate the check on your working tree:
+
+```bash
+git hook run pre-push
+```
+
+The checker first verifies Git pins and upstream worker recipes. If those are
+reachable, it runs Conda dry-run solves and checks pip package candidates for
+all environments. Only after these checks pass does it create fresh environments,
+install the dependencies, and run `pip check`. Other projects can supply just a Conda
+YAML and omit `--registry`.
+
+GitHub Actions runs **Install dependency environments** on pushes, pull requests,
+and merge queues. Set the repository secret `GH_PAT2` to a token with read
+access to the private dependencies. To enforce the result for merges, require
+**Install dependency environments** in the target branch's GitHub ruleset.

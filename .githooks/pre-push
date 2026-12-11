@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Check the committed trees being pushed, including refs other than HEAD.
+root=$(git rev-parse --show-toplevel)
+unset $(git rev-parse --local-env-vars)
+if [[ $# -eq 0 ]]; then
+    # A manual invocation checks the current files, including pending changes.
+    cd "$root"
+    printf '\n== [NET] Check online dependencies for the working tree ==\n'
+    exec "$(conda info --base)/bin/python" tools/check_dependencies.py install/qcpAPI_env.yaml --registry install/env_setup.yaml
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+while read -r local_ref oid remote_ref remote_oid; do
+    [[ "$oid" =~ ^0+$ ]] && continue
+    commit=$(git rev-parse "$oid^{commit}")
+    snapshot="$work/$commit"
+    [[ -d "$snapshot" ]] && continue
+    printf '\n== [LOC] Check out %s for dependency checks ==\n' "$commit"
+    git clone --quiet --shared --no-checkout "$root" "$snapshot"
+    git -C "$snapshot" checkout --quiet --detach "$commit"
+    if [[ ! -f "$snapshot/tools/check_dependencies.py" ]]; then
+        printf 'ERROR: [LOC] Commit %s does not contain tools/check_dependencies.py. To test pending changes, run git hook run pre-push.\n' "$commit" >&2
+        exit 1
+    fi
+    (
+        cd "$snapshot"
+        python="$(conda info --base)/bin/python"
+        "$python" tools/check_dependencies.py install/qcpAPI_env.yaml --registry install/env_setup.yaml
+    )
+done

@@ -1,0 +1,25 @@
+name: Dependencies
+on: [push, pull_request, merge_group, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  install:
+    name: Install dependency environments
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: ""
+      - name: Verify remote recipes and install dependencies
+        shell: bash -el {0}
+        env:
+          DEPENDENCY_TOKEN: ${{ secrets.GH_PAT2 }}
+          CONDA_PLUGINS_AUTO_ACCEPT_TOS: "yes"
+        run: |
+          git config --global url."https://github.com/".insteadOf ssh://git@github.com/
+          git config --global credential.https://github.com.helper '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$DEPENDENCY_TOKEN"; fi; }; f'
+          "$(conda info --base)/bin/python" tools/check_dependencies.py install/qcpAPI_env.yaml --registry install/env_setup.yaml
