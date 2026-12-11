@@ -40,8 +40,7 @@ def read_distributed_moments(moment_file, partitioning_id, site_geometry=None):
 
 def recover_horton_results(partitioning_id: int):
     # Load the distributed moments and the fitted stockholder weights for this run.
-    manifest = Path("store_results.yaml")
-    files = yaml.safe_load(manifest.read_text())["files"]
+    files = json.loads(Path("results.json").read_text())["files"]
     moment_file = Path(files["moments"]).resolve()
     moments = read_distributed_moments(moment_file, partitioning_id)
 

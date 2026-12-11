@@ -21,9 +21,9 @@ def check_dependencies(config_file, reference=None, *, model=None):
     """Check configured producers for one property, or all entries for the standalone audit."""
     entries = load_worker_config(str(config_file)).environment
     if model is not None:
-        # A dedicated density worker overrides the shared qcp_dens entry for that operation.
+        # Surface operations use the qcp_dens environment.
         workers = PROPERTY_WORKERS.get(model, ())
-        names = {"qcp_dens" if name in DENSITY_OPERATIONS and name not in entries else name for name in workers}
+        names = {"qcp_dens" if name in DENSITY_OPERATIONS else name for name in workers}
         entries = {name: entry for name, entry in entries.items() if name in names}
 
     if not entries:

@@ -4,11 +4,26 @@ set -euo pipefail
 # Check the committed trees being pushed, including refs other than HEAD.
 root=$(git rev-parse --show-toplevel)
 unset $(git rev-parse --local-env-vars)
+
+check_tree() {
+    # Select the tested environment declared by this ref, even from an unactivated shell.
+    local base_python name
+    base_python="$(conda info --base)/bin/python"
+    name=$("$base_python" -c 'from pathlib import Path; from ruamel.yaml import YAML; print(YAML(typ="safe").load(Path("install/qcpAPI_env.yaml"))["name"])')
+    local runner=(conda run --no-capture-output -n "$name" python)
+
+    # Reject worker mismatches and dirty builds before any remote clones or installs.
+    PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" "${runner[@]}" -W error::UserWarning:util.code_version install/env_setup.py check
+    PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" "${runner[@]}" "$root/bin/qcp_export_envo.py" --check -f install/qcpAPI_env.yaml
+    "$base_python" tools/check_dependencies.py install/qcpAPI_env.yaml --registry install/env_setup.yaml
+}
+
 if [[ $# -eq 0 ]]; then
     # A manual invocation checks the current files, including pending changes.
     cd "$root"
-    printf '\n== [NET] Check online dependencies for the working tree ==\n'
-    exec "$(conda info --base)/bin/python" tools/check_dependencies.py install/qcpAPI_env.yaml --registry install/env_setup.yaml
+    printf '\n== [NET] Check dependencies for the working tree ==\n'
+    check_tree
+    exit 0
 fi
 
 work=$(mktemp -d)
@@ -27,7 +42,6 @@ while read -r local_ref oid remote_ref remote_oid; do
     fi
     (
         cd "$snapshot"
-        python="$(conda info --base)/bin/python"
-        "$python" tools/check_dependencies.py install/qcpAPI_env.yaml --registry install/env_setup.yaml
+        check_tree </dev/null
     )
 done

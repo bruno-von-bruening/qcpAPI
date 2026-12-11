@@ -206,11 +206,11 @@ class MBISRun(PartitioningRun):
 
     def check_result(self):
         super().check_result()
-        # Confirm the worker actually used the grid referenced by the database.
+        # Check the archived worker input against the registered grid.
         with open_run_archive(self.address, self.table, self.id) as (archive, directory):
-            manifest = yaml.safe_load(archive.extractfile(f"{directory}/store_results.yaml"))
-        used_grid = models.grid_setup.from_horton_grid(manifest["settings"]["grid"])
-        assert used_grid.grid_hash == self.record["grid_id"]
+            worker_input = yaml.safe_load(archive.extractfile(f"{directory}/horton.yaml"))
+        requested_grid = models.grid_setup.from_horton_grid(worker_input["grid"])
+        assert requested_grid.grid_hash == self.record["grid_id"]
         self.weights = get_record(self.address, "ISA_Weights", self.id)
         assert self.weights["types_of_sites"].split() == self.workflow.conformation["elements"].split()
 

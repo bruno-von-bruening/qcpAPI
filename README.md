@@ -23,8 +23,8 @@ conda env create -f install/run_envos/run_psi4_env.yaml
 The `environment` section in `install/env_setup.yaml` locates the executables used
 to identify producers in the qcpAPI `Code` table. Each entry names a Conda
 environment, a script and its `expected_version`. A bare script name resolves in
-that environment’s `bin/`. KLD and density ESP use `qcp_dens_exe.py`. The
-isodensity and multipolar ESP operations use helpers from the same environment.
+that environment’s `bin/`. KLD uses `qcp_dens_exe.py`. The dispatcher also supplies the
+`ISODENS`, `ESP`, and `MUL_ESP` commands. Map comparison uses qcp_objects in the same environment.
 Each producer must support `--version`. A `name version` response supplies both
 fields for the Code table. A bare version uses the executable filename without
 its extension as the producer name.
@@ -141,7 +141,7 @@ Assuming port 8080 has been bound at local machine we can reach the server via "
 # CI tests
 Run `pytest` from the repository root with the qcpAPI Conda environment active. The default suite checks server startup and H₂ job population using a temporary database and a local server. When the pushed commit message contains `[run-tests]`, GitHub Actions also runs the finite-field molecular polarizability test with Psi4.
 
-Set `QCPAPI_WORKER_CONFIG` to a worker YAML file with `run_psi4` to enable the polarizability calculation locally. Include `horton` and configure the density worker to also run the partitioning and KLD calculations.
+Workflow tests load `install/env_setup.yaml` from this checkout automatically. The scientific calculations require the worker environments listed there. To use a different worker configuration, set `QCPAPI_WORKER_CONFIG`.
 
 ```bash
 QCPAPI_WORKER_CONFIG=/path/to/worker.yaml pytest
@@ -183,7 +183,20 @@ dependency repositories are required. To simulate the check on your working tree
 git hook run pre-push
 ```
 
-The checker first verifies Git pins and upstream worker recipes. If those are
+Before network access, the hook runs `install/env_setup.py check` in the Conda
+environment named by the pushed recipe. A worker version mismatch or dirty build
+blocks the push. The hook then runs the exporter's read-only check:
+
+```bash
+python bin/qcp_export_envo.py --check -f install/qcpAPI_env.yaml
+```
+
+This verifies the running Conda environment and compares the three custom pip
+dependencies with the Git revisions in the recipe. It rejects dirty builds. For
+local source installs it also verifies the checkout's HEAD and reports staged,
+unstaged, or untracked files.
+
+The online checker verifies Git pins and upstream worker recipes. If those are
 reachable, it runs Conda dry-run solves and checks pip package candidates for
 all environments. Only after these checks pass does it create fresh environments,
 install the dependencies, and run `pip check`. Other projects can supply just a Conda

@@ -37,13 +37,13 @@ def test_audit_checks_local_executables_against_reference(tmp_path, monkeypatch)
     ("wfn", {"run_psi4"}), ("Molecular_Polarizability", {"run_psi4"}),
     ("ElectrostaticPartitioning", {"horton", "camcasp"}), ("dispol", {"camcasp"}),
     ("kld", {"qcp_dens"}), ("isosurf", {"qcp_dens"}), ("espdmp", {"qcp_dens"}),
-    ("esprho", {"density_esp"}), ("espcmp", {"qcp_dens"}),
+    ("esprho", {"qcp_dens"}), ("espcmp", {"qcp_dens"}),
     ("Conformation", set()), ("grid_setup", set()),
 ])
 def test_populate_checks_only_matching_workers(tmp_path, monkeypatch, name, checked):
     from server_external.populate import main as implementation
 
-    # Every probe will warn, including a dedicated density ESP override if selected.
+    # An old density_esp entry must not displace the registered density dispatcher.
     scripts = ("run_psi4", "horton", "camcasp", "gdma", "qcp_dens", "density_esp")
     config = tmp_path / "config.yaml"
     config.write_text(yaml.safe_dump({"environment": {

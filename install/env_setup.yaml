@@ -5,17 +5,17 @@ environment:
     run_psi4:
         python_env: run_psi4
         script: run_psi4_exe.py
-        expected_version: "0.3.1.dev0+g597955406.d20261210"
+        expected_version: "0.3.1.dev1+g6de66f152"
     horton:
         python_env: run_horton
         script: run_horton_wpart.py
-        expected_version: "0.1.dev20+gd08f7e019.d20261211"
+        expected_version: "0.1.dev29+g8554ee071"
     qcp_dens:
         python_env: qcp_dens
         script: qcp_dens_exe.py
-        expected_version: "0.2.2.dev6+g8ea6219dd.d20261209"
+        expected_version: "0.2.2.dev9+g328557e92"
     camcasp:
         python_env: run_camcasp
         # qcpAPI installs the driver in its active environment. Run it with CamCASP Python.
         script: ["$CONDA_PREFIX", "bin", "qcp_camcasp.py"]
-        expected_version: "0.1.1.dev2+g9da5207c8.d20261211"
+        expected_version: "0.1.1.dev3+g28156aca0"

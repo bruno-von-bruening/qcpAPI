@@ -15,6 +15,7 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+import warnings
 
 import numpy as np
 
@@ -241,11 +242,16 @@ def workflow_server(work_dir, environment=None, *, storage_dir=None, database=No
 
 @pytest.fixture(scope="module")
 def worker_environment(pytestconfig):
-    # External scientific workers are optional for local pytest runs.
-    worker_config_path = os.environ.get("QCPAPI_WORKER_CONFIG")
-    if not worker_config_path:
-        pytest.skip("Set QCPAPI_WORKER_CONFIG to run the scientific workers")
-    config = pytestconfig.invocation_params.dir / worker_config_path
+    # Resolve overrides from the pytest invocation and the default from this checkout.
+    override = os.environ.get("QCPAPI_WORKER_CONFIG")
+    config = ROOT / "install" / "env_setup.yaml"
+    if override:
+        config = pytestconfig.invocation_params.dir / override
+        warnings.warn(
+            f"Using worker configuration {config}. Set QCPAPI_WORKER_CONFIG only when you "
+            "intend to override install/env_setup.yaml.",
+            stacklevel=1,
+        )
     return load_worker_config(str(config.resolve())).model_dump()["environment"]
 
 
@@ -331,9 +337,7 @@ def map_values(address, table, job_id, vertices):
 
 def require_workers(environment, *names):
     # A partially configured machine can still run independent scientific branches.
-    available = set(environment)
-    if "qcp_dens" in available:
-        available.update(DENSITY_OPERATIONS)
-    missing = set(names).difference(available)
+    required = {"qcp_dens" if name in DENSITY_OPERATIONS else name for name in names}
+    missing = required.difference(environment)
     if missing:
         pytest.skip(f"Missing scientific workers: {', '.join(sorted(missing))}")

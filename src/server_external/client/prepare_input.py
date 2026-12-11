@@ -4,7 +4,7 @@ from util.code_version import register_code_version
 from . import *
 from .registry import ChainRegistry
 
-from .util import PROPERTY_WORKERS, get_python_exc_and_script
+from .util import DENSITY_COMMANDS, PROPERTY_WORKERS, get_python_exc_and_script
 
 from run_routines.surfaces.workflow import SURFACE_WORKERS, run_surface_job
 from run_routines.wave_function.run_wfn import compute_wave_function
@@ -138,11 +138,10 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         command = get_python_exc_and_script(config_file, worker)
         producer = results.sub_entries[Code.__name__]
         register_code_version(command, tracker, results.record, expected=producer)
-        # The shared dispatcher requires a job keyword and an explicit execution flag.
-        if worker == "density_esp" and worker not in load_worker_config(config_file).environment:
-            command = (*command, "ESP", "--exe")
-            if tracker.num_threads is not None:
-                command = (*command, "--nthreads", str(tracker.num_threads))
+
+        # The density dispatcher executes each surface command immediately.
+        if worker in DENSITY_COMMANDS:
+            command = (*command, DENSITY_COMMANDS[worker])
         settings = results.sub_entries.get(Isosurface_Setup.__name__) or results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:

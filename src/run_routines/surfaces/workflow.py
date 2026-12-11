@@ -26,7 +26,7 @@ def run_command(command, arguments):
 def surface(record, command, registry, settings, directory):
     # The installed marching-cubes CLI fixes the bounding-box margin at eight bohr.
     if settings.algorithm != "marching_cubes" or settings.margin != 8:
-        raise ValueError("calc_IsoDensSurf.py supports marching_cubes with an 8-bohr margin")
+        raise ValueError("ISODENS supports marching_cubes with an 8-bohr margin")
     checkpoint = registry.checkpoint(record.wave_function_id, directory)
     path = directory / "surface.json"
     run_command(command, [checkpoint, "--iso_dens", settings.iso_density, "--grid_spacing", settings.spacing,
@@ -47,9 +47,9 @@ def input_file(registry, model, key, directory):
 
 
 def density_map(record, command, registry, settings, directory):
-    # calc_esp integrates with its built-in atom-centred quadrature.
+    # ESP integrates with its built-in atom-centred quadrature.
     if settings.grid_hash != grid_setup().grid_hash:
-        raise ValueError("calc_esp.py supports only the default atom-centred grid")
+        raise ValueError("ESP supports only the default atom-centred grid")
     checkpoint = registry.checkpoint(record.wave_function_id, directory)
     mesh = input_file(registry, IsoDens_Surf_File, record.surface_id, directory)
     path = directory / "density.json"
@@ -61,7 +61,7 @@ def multipole_map(record, command, registry, settings, directory):
     # The CLI expresses a contiguous rank selection as maxN.
     highest = record.rank_mask.bit_length() - 1
     if record.rank_mask != (1 << (highest + 1)) - 1 or highest < 0:
-        raise ValueError(f"compute_dmp_esp.py requires consecutive ranks starting at zero, got mask {record.rank_mask}")
+        raise ValueError(f"MUL_ESP requires consecutive ranks starting at zero, got mask {record.rank_mask}")
     DMP_ESP_Map.mask_for_ranks(range(highest + 1))
     mesh = input_file(registry, IsoDens_Surf_File, record.surface_id, directory)
     moments = input_file(registry, MOM_File, record.partitioning_id, directory)

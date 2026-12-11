@@ -1,5 +1,4 @@
 from pathlib import Path
-from subprocess import check_output
 
 from . import *
 from util.environment import get_python_from_conda_env
@@ -10,8 +9,9 @@ def get_camcasp_path():
     camcasp_path=os.environ[CAMCASP]
     return camcasp_path
 
-# These operations share the qcp_dens installation. Older configs can override each one.
-DENSITY_OPERATIONS = {"iso_density_surface", "density_esp", "multipolar_esp", "esp_comparison"}
+# All surface operations run in the registered qcp_dens environment.
+DENSITY_COMMANDS = {"iso_density_surface": "ISODENS", "density_esp": "ESP", "multipolar_esp": "MUL_ESP"}
+DENSITY_OPERATIONS = {*DENSITY_COMMANDS, "esp_comparison"}
 
 # Population uses the first worker by default.
 PROPERTY_WORKERS = {
@@ -41,26 +41,18 @@ def configured_command(entry):
 
 @val_call
 def get_python_exc_and_script(config_file:file, tag)->Tuple[file,file]:
-    # An explicit job entry takes precedence for existing local configurations.
+    # Density operations share one registry entry.
     entries = load_worker_config(config_file).environment
-    if tag in entries or tag not in DENSITY_OPERATIONS:
+    if tag not in DENSITY_OPERATIONS:
         return configured_command(entries[tag])
 
-    # ESP uses the same dispatcher as KLD. Other operations have dedicated entry points.
+    # Probe the dispatcher itself for all commands it supplies.
     python, dispatcher = configured_command(entries["qcp_dens"])
-    if tag == "density_esp":
+    if tag in DENSITY_COMMANDS:
         return python, dispatcher
-    script_name = {"iso_density_surface": "calc_IsoDensSurf.py", "multipolar_esp": "calc_mul_esp.py",
-                   "esp_comparison": "compare_esp.py"}[tag]
-    script = Path(python).with_name(script_name)
 
-    # Some qcp_objects installations provide the comparison CLI only as a runnable module.
-    if tag == "esp_comparison" and not script.is_file():
-        query = "from importlib.util import find_spec; print(find_spec('qcp_objects.exe.compare_esp').origin)"
-        script = Path(check_output([python, "-c", query], text=True).strip())
-    if not script.is_file():
-        raise FileNotFoundError(f"Cannot find {script} for {tag} in {entries['qcp_dens'].python_env}")
-    return python, str(script)
+    # Comparison is provided by qcp_objects installed in the density worker environment.
+    return python, str(Path(__file__).with_name("compare_esp.py"))
 
 
 from contextlib import contextmanager

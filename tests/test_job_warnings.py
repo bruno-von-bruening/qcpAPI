@@ -3,12 +3,14 @@ import sys
 import warnings
 from pathlib import Path
 
+import pytest
+
 from util.job_warnings import capture_job_warnings, job_log_warnings
 
 
 def test_calculation_warnings_stay_with_the_job(capsys):
     # Keep normal output visible, including warnings printed across several writes.
-    with capture_job_warnings() as messages:
+    with pytest.warns(UserWarning, match=r"^first line\nsecond line$"), capture_job_warnings() as messages:
         print("Warn", end="")
         print("ing: rank limited")
         warnings.warn("first line\nsecond line")

@@ -110,10 +110,11 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
             codes = {name: (tag, version) for name, tag, version in rows}
             horton, reported_version = executable_version(get_python_exc_and_script(str(config), "horton"))
             assert codes[horton] == (result["code_tag"], reported_version)
-            assert {"run_psi4", "qcp_dens_exe"} <= codes.keys()
-            tag, version = codes["qcp_dens_exe"]
-            assert stored["code_tag"] == tag
-            payload = {"code": "qcp_dens_exe", "tag": tag, "reported_version": version}
+            density, version = executable_version(get_python_exc_and_script(str(config), "qcp_dens"))
+            assert "run_psi4" in codes
+            tag = stored["code_tag"]
+            assert codes[density] == (tag, version)
+            payload = {"code": density, "tag": tag, "reported_version": version}
             repeat = requests.post(f"{address}/populate/Code", json=payload, timeout=10)
             repeat.raise_for_status()
             assert repeat.json()["tag"] == tag
