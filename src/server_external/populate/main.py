@@ -185,9 +185,8 @@ def main(
             # Inline ORM records already carry the parent ID. Geometry-file records need RDKit.
             if not isinstance(rec, dict) or "coordinates" in rec or "geometry" not in rec:
                 try:
-                    # Validate locally, then send the original coordinates for server-side normalization.
-                    Conformation(**rec)
-                    validated_inputs.append(rec)
+                    # Send the checked geometry and ID together so the server preserves its frame.
+                    validated_inputs.append(Conformation(**rec).model_dump())
                 except Exception as ex:
                     invalid_records.append(f"{source}: {ex}")
                 continue
@@ -235,8 +234,7 @@ def main(
                     key = generated_key if conf.inchikey.lower() == "auto" else conf.inchikey
                     raw = dict(compound_id=key, coordinates=geom.coordinates.reshape(-1).tolist(),
                                elements=geom.atom_types)
-                    Conformation(**raw)
-                    validated_inputs.append(raw)
+                    validated_inputs.append(Conformation(**raw).model_dump())
                 except Exception as ex:
                     invalid_records.append(f"{source} ({rec.get('geometry')}): {ex}")
                     continue

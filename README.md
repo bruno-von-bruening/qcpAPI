@@ -85,6 +85,12 @@ rounded to **5 decimal places in bohr**. For example, `-0.42291194` and
 `-0.42291195` both contribute `-0.42291` to the hash. A value crossing a rounding
 boundary can still change the ID.
 
+When importing coordinates with a conformation ID, the constructor verifies
+the supplied ID in that coordinate frame. A match preserves the coordinates.
+A mismatch raises an error. Omit the ID when creating a new conformation from
+edited coordinates. The population client sends the generated ID alongside
+the normalized geometry so the server can verify and store it directly.
+
 Workers read existing conformations using their stored coordinates and IDs, so
 wave functions continue to refer to their original rows. Reimporting the same
 geometry as new input can produce a different ID from an older qcp_orm version

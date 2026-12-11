@@ -6,11 +6,12 @@ import pytest
 import yaml
 
 from server_external.populate.main import main
+from orm_import.database_declaration import Conformation
 from server_external.populate.populate_extension import load_pubchem_data
 
 
-def test_inline_conformation_posts_original_coordinates(tmp_path, monkeypatch):
-    # These coordinates would change on centering, rotation and eight-decimal rounding.
+def test_inline_conformation_normalizes_once_across_submission(tmp_path, monkeypatch):
+    # Start with an input that requires centering and rotation.
     record = {"compound_id": "water", "elements": ["O", "H", "H"],
               "coordinates": [1.1234567891, 2, 3, 2, 3, 4, 0, 2, 4]}
     inputs = tmp_path / "inline.yaml"
@@ -18,10 +19,14 @@ def test_inline_conformation_posts_original_coordinates(tmp_path, monkeypatch):
     post = Mock()
     monkeypatch.setattr("server_external.populate.main.post_populate", post)
 
-    # Inline records already supply the parent and use the server's original-input path.
+    # Population sends the generated ID and coordinates together.
     main([str(inputs)], "http://localhost", str(inputs), "Conformation")
     post.assert_called_once()
-    assert post.call_args.kwargs["json"] == {"records": [record]}
+    sent, = post.call_args.kwargs["json"]["records"]
+    assert sent == Conformation(**record).model_dump()
+    monkeypatch.setattr("qcp_orm.tables.tables.normalize_coordinates",
+                        lambda *args: pytest.fail("server normalized an identified geometry"))
+    assert Conformation(**sent).model_dump() == sent
 
 
 def test_direct_lookup_preserves_key_order_and_selects_lowest_cid(tmp_path, monkeypatch):
