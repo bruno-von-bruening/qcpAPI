@@ -31,7 +31,6 @@ def config_base(
         freeze_core=dat.frozen_core
         reference=dat.reference
         cd_thres=dat.cd_thres
-        df_basis=dat.df_basis
         dft_opts=dat.dft_settings
         convergence=dat.convergence
         if dat.fno_thres: # not zero or none
@@ -53,6 +52,10 @@ def config_base(
         )
     except Exception as ex: my_exception(f"Could not get data from geometry:\n{geom}",ex)
     
+    # The Psi4 worker accepts plain df when the protocol omits the auxiliary basis.
+    if scf_type.lower() == 'df' and dat.df_basis:
+        scf_type = f"{scf_type}_{dat.df_basis}"
+
     return dict(
         do_moments=False,
         geom=geom,
@@ -61,7 +64,7 @@ def config_base(
             **( dict(convergence=convergence.model_dump()) if convergence else {} ),
             method_tag=method,
             basis_set=basis,
-            scf_type='_'.join([scf_type]+([df_basis] if scf_type.lower()=='df' else [])),
+            scf_type=scf_type,
             freeze_core=freeze_core,
             reference=reference,
             fno=do_fno,
