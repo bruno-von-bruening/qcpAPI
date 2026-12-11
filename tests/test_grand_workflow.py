@@ -16,7 +16,7 @@ from qcp_objects.objects.properties import MolecularMultipoleMoments, convert_mu
 from workflow_runs import (
     DFTWaveFunctionRun, DensityESPRun, GDMADifferenceRun, GDMAMapRun, GDMARun, HFWaveFunctionRun,
     IsodensitySurfaceRun, KLDRun, LISARun, MBISDifferenceRun, MBISMapRun, MBISRun, MolecularPolarizabilityRun,
-    LISAGBasis0Run, WaterDipoleRun, WaterLISAGBasis0Run, WaterMBISRun,
+    LISAGBasis0Run, WaterDipoleRun, WaterSmokeDipoleRun, WaterLISAGBasis0Run, WaterMBISRun,
 )
 from workflow_warnings import warning_report
 from workflow_utils import (
@@ -127,14 +127,15 @@ def test_requires_completed_partitioning(grand_run_dir):
 
 
 @pytest.fixture(scope="module")
-def workflow(grand_run_dir, worker_environment, h2_case):
+def workflow(grand_run_dir, worker_environment, h2_case, pytestconfig):
     # Share calculated data across all downstream branches.
     with workflow_server(grand_run_dir / "scratch", worker_environment, database=grand_run_dir / "grand.db",
                          storage_dir=grand_run_dir / "storage") as (address, config):
         conf = populate_geometry(address, config, h2_case)
-        yield Workflow(address, config, worker_environment, conf)
+        yield Workflow(address, config, worker_environment, conf, full=pytestconfig.getoption("--full"))
 
 
+@pytest.mark.extended
 @pytest.mark.parametrize("run", [HFWaveFunctionRun, DFTWaveFunctionRun], ids=lambda run: run.tag)
 def test_standalone_wave_function(run, workflow):
     # Keep the single-point archives in the same database as the downstream jobs.
@@ -147,12 +148,13 @@ def water_workflow(workflow):
     water = populate_water_geometry(workflow.address, workflow.config)
     assert water["compound_id"] != workflow.conformation["compound_id"]
     assert get_record(workflow.address, "Conformation", workflow.conformation["id"])["compound_id"] == H2_INCHIKEY
-    return Workflow(workflow.address, workflow.config, workflow.workers, water)
+    return Workflow(workflow.address, workflow.config, workflow.workers, water, full=workflow.full)
 
 
 def test_water_dipole(water_workflow):
     water = water_workflow.conformation
-    run = run_stage(WaterDipoleRun(water_workflow))
+    stage = WaterDipoleRun if water_workflow.full else WaterSmokeDipoleRun
+    run = run_stage(stage(water_workflow))
     assert run.record["conformation_id"] == water["id"]
 
     # Read the Cartesian dipole in e·bohr from the persisted density multipoles.
@@ -172,13 +174,14 @@ def test_water_dipole(water_workflow):
     reference_norm = np.linalg.norm(reference)
     assert reference_norm == pytest.approx(1.85498 / 2.54174647, abs=0.0001)
 
-    # Allow 2% for the fixed-geometry DFT calculation against the vibrational ground-state measurement.
+    # The minimal-basis smoke test checks the unit scale. The full DFT reference is tighter.
     dipole_norm = np.linalg.norm(dipole)
-    assert dipole_norm == pytest.approx(reference_norm, rel=0.02)
+    assert dipole_norm == pytest.approx(reference_norm, rel=0.02 if water_workflow.full else 0.15)
     assert np.dot(dipole, reference) / (dipole_norm * reference_norm) > 0.999
 
 
 @pytest.mark.parametrize("partition", [WaterMBISRun, WaterLISAGBasis0Run], ids=lambda stage: stage.tag)
+@pytest.mark.extended
 def test_water_distributed_multipoles(water_workflow, partition):
     # Both sets of moments must come from the same water checkpoint.
     wave_function = run_stage(WaterDipoleRun(water_workflow))
@@ -214,7 +217,7 @@ def test_molecular_checkpoint(workflow):
 
 
 @pytest.mark.parametrize("stage,exponents", [
-    (LISARun, [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0.125]),
+    pytest.param(LISARun, [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0.125], marks=pytest.mark.extended),
     (LISAGBasis0Run, [5.672, 1.505, 0.5308, 0.2204]),
 ], ids=["set2-11-ravqz", "gbasis0"])
 def test_lisa_weights(workflow, stage, exponents):
@@ -234,11 +237,14 @@ def test_mbis_kld(workflow):
     run_stage(MolecularPolarizabilityRun(workflow))
     run_stage(MBISRun(workflow))
     kld = run_stage(KLDRun(workflow))
-    assert kld.record["KLD"] == pytest.approx(H2_MBIS_KLD, rel=1e-5)
+    assert np.isfinite(kld.record["KLD"]) and kld.record["KLD"] > 0
+    if workflow.full:
+        assert kld.record["KLD"] == pytest.approx(H2_MBIS_KLD, rel=1e-5)
 
 
 @pytest.mark.parametrize("partition,trial,difference", [
-    (MBISRun, MBISMapRun, MBISDifferenceRun), (GDMARun, GDMAMapRun, GDMADifferenceRun),
+    pytest.param(MBISRun, MBISMapRun, MBISDifferenceRun, marks=pytest.mark.extended),
+    (GDMARun, GDMAMapRun, GDMADifferenceRun),
 ], ids=[MBISRun.tag, GDMARun.tag])
 def test_esp_difference(workflow, partition, trial, difference):
     for stage in (MolecularPolarizabilityRun, partition, IsodensitySurfaceRun, DensityESPRun, trial, difference):

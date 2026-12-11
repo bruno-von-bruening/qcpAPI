@@ -78,4 +78,5 @@ information to reproduce this package:
 * For run_camcasp I wonder if would also have to manage camcasp version.. leave that for now though.
 
 # Tests
-The default suite is intended to finish in under five minutes. Set `QCPAPI_WORKER_CONFIG` to include the scientific calculation tests.
+The default suite is intended to finish in under five minutes and includes real worker smoke tests.
+Use `pytest --full` for the extended regressions and `QCPAPI_WORKER_CONFIG` to select a different worker registry.

@@ -158,13 +158,23 @@ Assuming port 8080 has been bound at local machine we can reach the server via "
 
 
 # CI tests
-Run `pytest` from the repository root with the qcpAPI Conda environment active. The default suite checks server startup and H₂ job population using a temporary database and a local server. When the pushed commit message contains `[run-tests]`, GitHub Actions also runs the finite-field molecular polarizability test with Psi4.
+Run `pytest` for the essential suite and `pytest --full` to include the extended
+regressions. Both commands use the active qcpAPI Conda environment. The essential
+suite uses density-fitted RHF/STO-3G with the def2-universal-JKFIT auxiliary basis
+for H₂O and H₂. It checks the H₂O dipole magnitude and direction against a reference to catch
+unit and frame errors, and compares stored multipoles with the worker’s labelled
+Cartesian components to verify their order. It also runs a shared H₂ workflow using STO-3G wave functions, a
+finite-field polarizability calculation, Horton MBIS and LISA partitioning,
+CamCASP GDMA, and density, KLD and ESP workers. Surface and map jobs share a
+coarse mesh with spacing 0.6. Essential Horton and KLD calculations use 60 radial points
+and the coarse angular preset. Density-derived ESP uses the worker’s required default quadrature. Tests check that results and archives can be retrieved through the API.
 
-Workflow tests load `install/env_setup.yaml` from this checkout automatically. The scientific calculations require the worker environments listed there. To use a different worker configuration, set `QCPAPI_WORKER_CONFIG`.
-
-```bash
-QCPAPI_WORKER_CONFIG=/path/to/worker.yaml pytest
-```
+The full suite uses the PBE0/aug-cc-pVTZ water reference and finer integration
+grids. It adds distributed water multipoles, alternative basis sets and independent
+end-to-end runs, including failed jobs and retained worker directories. Workflow
+tests use `install/env_setup.yaml` by default. To use a different worker registry,
+set `QCPAPI_WORKER_CONFIG`. The macOS workflow runs the essential suite with its
+Psi4-only registry when the pushed tip commit contains `[run-tests]`.
 
 Running `pytest tests/test_grand_workflow.py` replaces `tests/grand_test/`.
 Open `grand.db` there for all scientific jobs, including the standalone HF and PBE

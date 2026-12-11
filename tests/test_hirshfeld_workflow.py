@@ -20,7 +20,7 @@ from server_external.client.util import get_python_exc_and_script
 from util.code_version import executable_version
 from util.config import load_worker_config
 from workflow_utils import (
-    ROOT, H2_MBIS_KLD, MOLPOL_INPUT, check_completed_run, get_record, open_run_archive,
+    ROOT, H2_MBIS_KLD, MOLPOL_INPUT, check_completed_run, get_record, open_run_archive, require_workers,
     populate_h2_geometry, populate_water_geometry, populate_wave_function, run_cli, version_only_worker, worker_environment, workflow_server,
 )
 
@@ -353,6 +353,7 @@ def check_psi4_summary(address, table, record_id):
     return report
 
 
+@pytest.mark.extended
 def test_standalone_wave_function_summary(tmp_path, worker_environment):
     # Run a single point independently of any downstream partitioning jobs.
     with workflow_server(tmp_path, worker_environment) as (address, config):
@@ -378,6 +379,7 @@ def test_standalone_wave_function_summary(tmp_path, worker_environment):
         assert row["multipoles"] == pytest.approx(expected)
 
 
+@pytest.mark.extended
 def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
     from qcp_orm.linked_tables import linked_tables as models
     from util.code_version import populate_code_tag
@@ -446,6 +448,7 @@ def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
         np.testing.assert_allclose(values[2], values[1] - values[0], atol=1e-8, rtol=1e-6)
 
 
+@pytest.mark.extended
 def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
     from qcp_objects.objects.properties import DistributedMultipoleMoments, geometry
     import lzma
@@ -508,9 +511,12 @@ def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
             assert json.loads(response.json()["json"])["record"] == []
 
 
+@pytest.mark.extended
 def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_environment):
     import lzma
 
+    # This archive check runs the entire Psi4, Horton and KLD chain.
+    require_workers(worker_environment, "run_psi4", "horton", "qcp_dens")
     with workflow_server(tmp_path, worker_environment) as (address, config):
         # Queue a two-job chain from an independently uploaded checkpoint.
         geometry_id = populate_h2_geometry(address, config)
@@ -541,6 +547,7 @@ def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_envir
                 assert f"{prefix}/{excluded}" not in archive.getnames()
 
 
+@pytest.mark.extended
 def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
     # An invalid basis makes the worker fail after preparing its input files.
     with workflow_server(tmp_path, worker_environment) as (address, config):
@@ -561,6 +568,7 @@ def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
 
 
 @pytest.mark.parametrize("with_kld", [False, True], ids=["partitioning-only", "with-kld"])
+@pytest.mark.extended
 def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
     # A Psi4-only worker configuration can run molecular polarizability.
     if "horton" not in worker_environment:
@@ -574,6 +582,7 @@ def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
         compute_partitioning(address, config, wave_function_id, checkpoint if with_kld else None)
 
 
+@pytest.mark.extended
 def test_h2_computes_molecular_polarizability(tmp_path, worker_environment):
     # Populate a finite-field job for the small H2/STO-3G input.
     with workflow_server(tmp_path, worker_environment) as (address, config):

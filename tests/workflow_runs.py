@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import yaml
 from qcp_orm.linked_tables import linked_tables as models
+from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
 
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.database_declaration import ElectrostaticPartitioning
@@ -117,7 +118,10 @@ class HFWaveFunctionRun(IndividualRun):
         assert sorted(moments["ranks"]) == sorted({len(key) for key in components})
         np.testing.assert_allclose(moments["expansion_center"], stored["properties"]["expansion_center"])
         assert moments["ranks"][0] == 1
-        np.testing.assert_allclose(moments["multipoles"][:3], [components[axis] for axis in "xyz"])
+        # Compare every stored Cartesian component to the worker's independently labelled value.
+        order = CartesianComponentOrder.LOWER_TRIANGULAR
+        expected = [components[label] for rank in moments["ranks"] for label in order.labels(rank)]
+        np.testing.assert_allclose(moments["multipoles"], expected)
 
 
 class DFTWaveFunctionRun(HFWaveFunctionRun):
@@ -132,6 +136,11 @@ class WaterDipoleRun(DFTWaveFunctionRun):
     description = "Compute the gas-phase water dipole at its experimental geometry."
     method = "pbe0"
     basis = "aug-cc-pvtz"
+
+
+class WaterSmokeDipoleRun(WaterDipoleRun):
+    method = "hf"
+    basis = "sto-3g"
 
 
 class MolecularPolarizabilityRun(IndividualRun):
@@ -198,8 +207,8 @@ class MBISRun(PartitioningRun):
     def inputs(self):
         # Register the integration grid used for the stockholder fit.
         grid = models.grid_setup.from_horton_grid({
-            "radial": {"scheme": "exponential", "points": 200, "rmin": 0.0005, "rmax": 20.0},
-            "angular": {"scheme": "pruned", "preset": "ultrafine"},
+            "radial": {"scheme": "exponential", "points": 200 if self.workflow.full else 60, "rmin": 0.0005, "rmax": 20.0},
+            "angular": {"scheme": "pruned", "preset": "ultrafine" if self.workflow.full else "coarse"},
         })
         populate_record(self.address, "grid_setup", grid.model_dump(mode="json"))
         return {**super().inputs(), "grid_id": grid.grid_hash}
@@ -252,9 +261,8 @@ class GDMARun(PartitioningRun):
         assert get_records(self.address, "KLD_calculation", partitioning_id=self.id) == []
 
 
-def quadrature_id(address):
-    # RHO and KLD use the same content-identified atom-centred grid settings.
-    setup = models.grid_setup()
+def quadrature_id(address, setup):
+    # Register the quadrature before referring to its hash in a job.
     populate_record(address, "grid_setup", setup.model_dump(mode="json"))
     return setup.grid_hash
 
@@ -267,7 +275,8 @@ class KLDRun(IndividualRun):
     requires = (MBISRun.tag,)
 
     def inputs(self):
-        return {"partitioning_id": self.completed[MBISRun.tag].id, "grid_id": quadrature_id(self.address)}
+        grid = models.grid_setup() if self.workflow.full else models.grid_setup(radial_points=60, angular_preset="coarse")
+        return {"partitioning_id": self.completed[MBISRun.tag].id, "grid_id": quadrature_id(self.address, grid)}
 
     def check_result(self):
         local = self.record["KLD_local"]
@@ -280,10 +289,11 @@ class IsodensitySurfaceRun(IndividualRun):
     description = "Construct the shared isodensity mesh and verify its stored vertices and faces."
     table = "IsoDens_Surface"
     worker = "iso_density_surface"
+    spacing = 0.6  # A coarse H₂ mesh exercises every map operation.
     requires = (MolecularPolarizabilityRun.tag,)
 
     def inputs(self):
-        setup = models.Isosurface_Setup()
+        setup = models.Isosurface_Setup(spacing=self.spacing)
         populate_record(self.address, "Isosurface_Setup", setup.model_dump(mode="json"))
         return {"wave_function_id": self.completed[MolecularPolarizabilityRun.tag].wfn_id, "setup_id": setup.setup_id}
 
@@ -292,7 +302,7 @@ class IsodensitySurfaceRun(IndividualRun):
         self.vertices = mesh["vertices"]
         assert len(self.vertices) == self.record["num_vertices"] > 0
         assert len(mesh["faces"]) == self.record["num_faces"] > 0
-        assert self.record["achieved_spacing"] == pytest.approx(models.Isosurface_Setup().spacing)
+        assert self.record["achieved_spacing"] == pytest.approx(self.spacing)
 
 
 class DensityESPRun(IndividualRun):
@@ -305,7 +315,7 @@ class DensityESPRun(IndividualRun):
     def inputs(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
         return {"wave_function_id": surface.record["wave_function_id"], "surface_id": surface.id,
-                "grid_id": quadrature_id(self.address)}
+                "grid_id": quadrature_id(self.address, models.grid_setup())}
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]

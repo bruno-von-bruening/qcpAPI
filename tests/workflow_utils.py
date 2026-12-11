@@ -289,10 +289,14 @@ class Workflow:
     workers: dict
     conformation: dict
     completed: dict = field(default_factory=dict)
+    full: bool = True
 
     def queue_wave_function(self, method="hf", basis="sto-3g"):
+        # Use density fitting for smoke jobs and retain the protocol of the full reference calculations.
+        protocol = {"type": "pk"} if self.full else {"type": "df", "df_basis": "def2-universal-jkfit"}
+
         # Target this conformation when multiple molecules share the workflow database.
-        fields = {"method": method, "basis": basis, "protocol": {"type": "pk"},
+        fields = {"method": method, "basis": basis, "protocol": protocol,
                   "code_tag": worker_code_tag(self.address, self.config, "run_psi4")}
         result = populate_record(self.address, "Wave_Function", fields, params={"ids": self.conformation["id"]})
         wave_function_id, = result["ids"]["succeeded"]
