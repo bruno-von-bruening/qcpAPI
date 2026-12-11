@@ -42,6 +42,7 @@ from server_internal.get.info import info_functions
 
 from util.config import load_server_config, qcAPI_server_config, qcAPI_storage_info
 import os
+from orm_import.result_provenance import register_server_version, upgrade_version_table
 from orm_import.database_declaration import Meta
 
 from util.environment import get_qcpAPI_home
@@ -228,6 +229,15 @@ def app_setup(db_file, storage_info, *, startup_input=None):
     async def lifespan(app: FastAPI):
         create_db_and_tables()
         update_meta_table(engine)
+
+        # Pin the accepted server version for all results submitted to this app.
+        import qcpAPI
+        import qcp_orm
+        with Session(engine) as session:
+            upgrade_version_table(session)
+            app.state.version_key = register_server_version(session, qcpAPI.__version__, qcp_orm.__version__)
+            session.commit()
+
         delete_all_workers()
         yield
 

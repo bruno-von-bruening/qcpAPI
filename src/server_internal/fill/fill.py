@@ -3,6 +3,7 @@ import uuid
 from pathlib import Path
 
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
+from orm_import.result_provenance import record_result_version
 from orm_import.qcAPI_database import File_Model
 from orm_import.database_declaration import KLD_calculation, Molecular_Multipoles
 
@@ -32,7 +33,8 @@ def link_side_result_archive(session, record, producer, producer_id):
 
 
 @val_call
-def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=None|dict):
+def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: str, sub_entries=None):
+    successful_run = entry["status"] == RecordStatus.succeeded
     producer = get_object_for_tag(property)
     producer_id = entry[get_primary_key_name(producer)]
 
@@ -106,6 +108,12 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
             # Link the side result within the lead job's transaction.
             if not lead:
                 link_side_result_archive(session, record, producer, producer_id)
+
+            # Attribute the stored row only when the producing calculation succeeded.
+            if successful_run and getattr(record, "status", RecordStatus.succeeded) in (
+                RecordStatus.succeeded, RecordStatus.filled_by_another,
+            ):
+                record_result_version(session, record, version_key)
         
         if isinstance(entry, dict):
             for_single(entry)
@@ -132,7 +140,7 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=N
             the_model=get_object_for_tag(UNIQUE_NAME)
             # Failed calculations can still supply a summary of warnings and errors.
             if sub_entries or entry['status'] == RecordStatus.succeeded:
-                tracker=fill_part(session, tracker, the_model, entry, sub_entries)
+                tracker=fill_part(session, tracker, the_model, entry, sub_entries, version_key)
             tracker=fill(tracker, the_model, entry)
         elif NAME_DISPOL == UNIQUE_NAME or UNIQUE_NAME == "KLD_calculation":
             the_model=get_object_for_tag(UNIQUE_NAME)
@@ -287,7 +295,8 @@ def add_upload_functions(app, SessionDep,
                     entry = KLD_calculation.model_validate(entry).model_dump(mode="json")
                 except ValueError as ex:
                     raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(ex)) from ex
-            tracker=wrapper_gen_fill(entry, session, worker_id, property, tracker, sub_entries=sub_entries)
+            tracker=wrapper_gen_fill(entry, session, worker_id, property, tracker,
+                                     request.app.state.version_key, sub_entries=sub_entries)
 
             return tracker.dump()
         #except HTTPException as ex:

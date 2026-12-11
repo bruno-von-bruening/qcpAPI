@@ -63,6 +63,28 @@ existing job differs only in its producer or setup tag, the command reports how
 many entries it omitted. Pass `--force` to add the requested variant. Repeating
 the same request reuses the existing job, including when `--force` is set.
 
+### Looking up the qcpAPI version for a result
+
+A successful result submission records the accepting qcpAPI and qcp_orm versions for
+each result row in the fill transaction. The pair `(table_name, row_id)` identifies
+the result. A successful rerun updates its link. Databases opened by older servers
+can contain missing or stale links because those servers do not record submissions.
+
+Each row in `qcpapi_version` records a version pair's first and latest accepted server
+startups as Unix timestamps. Legacy rows have NULL for unrecorded values.
+Position zero in the query below is the most recently started pair.
+
+```sql
+WITH versions AS (
+    SELECT version_key, reported_version, qcp_orm_version, first_used, last_started,
+           row_number() OVER (ORDER BY last_started DESC, version_key) - 1 AS versions_back
+    FROM qcpapi_version
+)
+SELECT table_name, row_id, reported_version, qcp_orm_version, first_used, last_started, versions_back
+FROM qcpapi_result_provenance JOIN versions USING (version_key)
+ORDER BY table_name, row_id;
+```
+
 ## Usage example
 All server operation will be instigated through the ```qcp_server.py``` executable which gets available when activating the conda environment (as path variable deactivate and activate the environment if it does not appear immediately after install).
 The different operations are provided as positional arguments following the script ```qcp_server.py```. Consult the ````--help``` option to learn more about passing arguments.

@@ -1,4 +1,5 @@
 from .. import *
+from orm_import.result_provenance import record_result_version
 
 @validate_call
 def get_previous_record_wrap(session, object, id: str|int):
@@ -93,7 +94,7 @@ def fill_esprho(session, entry):
     return old_record, new_record
 
 @val_call
-def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMetaclass, entry:dict, sub_entries:dict):
+def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMetaclass, entry:dict, sub_entries:dict, version_key:str):
     """  """
 
     # create enriched dictionary
@@ -151,7 +152,11 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
             child = model.model_validate(result["entry"])
             if child.id != entry["id"]:
                 raise ValueError(f"{model.__name__} belongs to a different partitioning")
-            session.merge(child)
+            record = session.merge(child)
+
+            # Partitioning writes its side results through this dedicated path.
+            if entry["status"] == RecordStatus.succeeded:
+                record_result_version(session, record, version_key)
     except Exception as ex: my_exception(f"Problem in populating records", ex)
     
     return tracker
