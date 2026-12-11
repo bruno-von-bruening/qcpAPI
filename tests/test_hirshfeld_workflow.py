@@ -16,9 +16,11 @@ import yaml
 from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
 from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.qcAPI_database import RecordStatus
+from server_external.client.util import get_python_exc_and_script
+from util.code_version import executable_version
 from util.config import load_worker_config
 from workflow_utils import (
-    ROOT, MOLPOL_INPUT, check_completed_run, get_record, open_run_archive,
+    ROOT, H2_MBIS_KLD, MOLPOL_INPUT, check_completed_run, get_record, open_run_archive,
     populate_h2_geometry, populate_water_geometry, populate_wave_function, run_cli, version_only_worker, worker_environment, workflow_server,
 )
 
@@ -93,7 +95,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         # Compare the numerical result and timings with the worker's archived output.
         assert len(kld["kld_locals"]) == len(kld["kld_anisotropic"]) == 2
         assert math.isclose(kld["kld_global"], sum(kld["kld_locals"]), rel_tol=1e-9)
-        assert math.isclose(kld["kld_global"], 0.016701534, rel_tol=1e-5)
+        assert math.isclose(kld["kld_global"], H2_MBIS_KLD, rel_tol=1e-5)
         assert stored["KLD"] == summary["record"]["KLD"] == kld["kld_global"]
         assert stored["KLD_local"] == kld["kld_locals"]
         assert stored["KLD_local_aniso"] == kld["kld_anisotropic"]
@@ -106,7 +108,9 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         with sqlite3.connect(config.parent / "hirshfeld.db") as database:
             rows = database.execute("SELECT code, tag, reported_version FROM code").fetchall()
             codes = {name: (tag, version) for name, tag, version in rows}
-            assert {"run_psi4", "qcp_run_horton", "qcp_dens_exe"} <= codes.keys()
+            horton, reported_version = executable_version(get_python_exc_and_script(str(config), "horton"))
+            assert codes[horton] == (result["code_tag"], reported_version)
+            assert {"run_psi4", "qcp_dens_exe"} <= codes.keys()
             tag, version = codes["qcp_dens_exe"]
             assert stored["code_tag"] == tag
             payload = {"code": "qcp_dens_exe", "tag": tag, "reported_version": version}
@@ -375,7 +379,6 @@ def test_standalone_wave_function_summary(tmp_path, worker_environment):
 
 def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
     from qcp_orm.linked_tables import linked_tables as models
-    from server_external.client.util import get_python_exc_and_script
     from util.code_version import populate_code_tag
     import numpy as np
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from shlex import join
 
 import numpy as np
+import yaml
 
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_objects.objects.properties import DistributedMultipoleMoments
@@ -13,6 +14,7 @@ from orm_import.database_declaration import (
     ElectrostaticPartitioning,
     ISA_Weights,
     MOM_File,
+    grid_setup,
 )
 from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.data_passing import job_results, my_run_data
@@ -38,7 +40,8 @@ def read_distributed_moments(moment_file, partitioning_id, site_geometry=None):
 
 def recover_horton_results(partitioning_id: int):
     # Load the distributed moments and the fitted stockholder weights for this run.
-    files = json.loads(Path("results.json").read_text())["files"]
+    manifest = Path("store_results.yaml")
+    files = yaml.safe_load(manifest.read_text())["files"]
     moment_file = Path(files["moments"]).resolve()
     moments = read_distributed_moments(moment_file, partitioning_id)
 
@@ -66,10 +69,33 @@ def recover_horton_results(partitioning_id: int):
     )
 
 
+def horton_grid_input(grid: grid_setup) -> dict:
+    # Horton fixes the quadrature for each transform and uses unrotated Becke weights.
+    quadrature = {"becke": "gauss_chebyshev", "exponential": "uniform_integer"}
+    if (grid.radial_quadrature != quadrature.get(grid.radial_transform)
+            or grid.weight_scheme != "becke" or grid.becke_order != 3 or grid.rotate != 0):
+        raise ValueError(f"Horton cannot reproduce grid {grid.grid_hash}: "
+                         f"{grid.radial_quadrature}/{grid.radial_transform}, "
+                         f"{grid.weight_scheme} order {grid.becke_order}, rotate={grid.rotate}")
+
+    # Include only the parameters belonging to the selected radial and angular rules.
+    radial = dict(scheme=grid.radial_transform, points=grid.radial_points, rmin=grid.rmin)
+    if grid.radial_transform == "becke":
+        radial["scale"] = grid.radial_scale
+    else:
+        radial["rmax"] = grid.rmax
+    angular = dict(scheme=grid.angular_scheme)
+    if grid.angular_scheme == "pruned":
+        angular["preset"] = grid.angular_preset
+    else:
+        angular["points"] = grid.angular_points
+    return dict(radial=radial, angular=angular, becke_radii=json.loads(grid.becke_radii) or None)
+
+
 @val_call
 def exc_partitioning(
     python: str, horton_script: str, tracker: Tracker, record: ElectrostaticPartitioning,
-    *, checkpoint: Path,
+    *, checkpoint: Path, grid: grid_setup | None = None,
 ) -> tuple[Tracker, job_results]:
     run_data = my_run_data(run_directory=tracker.working_dir)
     sub_entries = {}
@@ -79,14 +105,20 @@ def exc_partitioning(
         if method not in {"MBIS", "LISA"}:
             raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method}")
 
-        args = [
-            python, horton_script,
-            "--method", method, "--wfn", str(checkpoint), "--ang_grid_dens", "insane", "--exc",
-        ]
-        basis = json.loads(record.settings).get("basis")
-        if basis is not None:
-            args.extend(["--basis", basis])
-        run_shell_command(join(args), stdout_file="horton.out", stderr_file="horton.err")
+        # Let Horton apply its configured defaults for records without a grid.
+        settings = json.loads(record.settings)
+        config = {key: settings[key] for key in ("basis", "solver", "lmax") if key in settings}
+        config.update(method=method, wfn_file=str(checkpoint.resolve(strict=True)))
+        if record.grid_id is not None or grid is not None:
+            if grid is None or grid.grid_hash != record.grid_id or not grid.check_hash():
+                raise ValueError(f"Partitioning requires grid {record.grid_id}")
+            config["grid"] = horton_grid_input(grid)
+
+        # Keep the exact worker input with the calculation output.
+        input_file = Path("horton.yaml")
+        input_file.write_text(yaml.safe_dump(config))
+        run_shell_command(join([python, horton_script, str(input_file), "--exc"]),
+                          stdout_file="horton.out", stderr_file="horton.err")
 
         moments, weights, moment_file, kld = recover_horton_results(record.id)
         sub_entries = {

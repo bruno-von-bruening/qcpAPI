@@ -195,8 +195,22 @@ class MBISRun(PartitioningRun):
     family = "stockholder"
     worker = "horton"
 
+    def inputs(self):
+        # Register the integration grid used for the stockholder fit.
+        grid = models.grid_setup.from_horton_grid({
+            "radial": {"scheme": "exponential", "points": 200, "rmin": 0.0005, "rmax": 20.0},
+            "angular": {"scheme": "pruned", "preset": "ultrafine"},
+        })
+        populate_record(self.address, "grid_setup", grid.model_dump(mode="json"))
+        return {**super().inputs(), "grid_id": grid.grid_hash}
+
     def check_result(self):
         super().check_result()
+        # Confirm the worker actually used the grid referenced by the database.
+        with open_run_archive(self.address, self.table, self.id) as (archive, directory):
+            manifest = yaml.safe_load(archive.extractfile(f"{directory}/store_results.yaml"))
+        used_grid = models.grid_setup.from_horton_grid(manifest["settings"]["grid"])
+        assert used_grid.grid_hash == self.record["grid_id"]
         self.weights = get_record(self.address, "ISA_Weights", self.id)
         assert self.weights["types_of_sites"].split() == self.workflow.conformation["elements"].split()
 

@@ -100,7 +100,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
                         allowed.add("surface_id")
                     if extras := values.keys() - allowed:
                         raise ValueError(f"Unexpected job inputs: {sorted(extras)}")
-                    if any(getattr(row, name) is None for name in key):
+                    if any(getattr(row, name) is None and not model.__table__.c[name].nullable for name in key):
                         raise ValueError(f"Missing job input for {model.__name__}: {key}")
 
                 # With --force, reuse only an exact job key match, including code_tag.

@@ -20,7 +20,7 @@ from workflow_runs import (
 )
 from workflow_warnings import warning_report
 from workflow_utils import (
-    H2_INPUT, H2_INCHIKEY, Workflow, get_record, populate_geometry, populate_water_geometry, populate_wave_function, run_stage,
+    H2_INPUT, H2_INCHIKEY, H2_MBIS_KLD, Workflow, get_record, populate_geometry, populate_water_geometry, populate_wave_function, run_stage,
     version_only_worker, worker_environment, workflow_server,
 )
 
@@ -234,7 +234,7 @@ def test_mbis_kld(workflow):
     run_stage(MolecularPolarizabilityRun(workflow))
     run_stage(MBISRun(workflow))
     kld = run_stage(KLDRun(workflow))
-    assert kld.record["KLD"] == pytest.approx(0.016701534, rel=1e-5)
+    assert kld.record["KLD"] == pytest.approx(H2_MBIS_KLD, rel=1e-5)
 
 
 @pytest.mark.parametrize("partition,trial,difference", [

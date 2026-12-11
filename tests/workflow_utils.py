@@ -38,6 +38,9 @@ from workflow_warnings import record_client_files, record_output, reported_job_w
 ROOT = Path(__file__).resolve().parents[1]
 H2_INPUT = ROOT / "tests" / "supplementary_files" / "geometries" / "dummy" / "h2.xyz"
 H2_INCHIKEY = "UFHFLCQGNIYNRP-UHFFFAOYSA-N"
+# Integrated in prolate spheroidal coordinates from the H2 HF/STO-3G checkpoint
+# and the MBIS Slater densities fitted on the exponential (200) / ultrafine grid.
+H2_MBIS_KLD = 0.01676620972645
 MOLPOL_INPUT = ROOT / "tests" / "supplementary_files" / "molpol" / "molpol_ff.yaml"
 
 

@@ -73,7 +73,8 @@ def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
         wfn = registry.resolve(Wave_Function, record.wave_function_id)
         return partial(run_gdma, *command, checkpoint=checkpoint, basis=wfn.basis)
     python, horton_script = get_python_exc_and_script(tracker.config_file, "horton")
-    return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint)
+    grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
+    return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid)
 
 
 
