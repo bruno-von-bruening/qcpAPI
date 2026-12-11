@@ -47,14 +47,3 @@ def check_dependencies(config_file, reference=None, *, model=None):
         warn(message, stacklevel=2)
         issues.append(message)
     return issues
-
-
-def main(reference=None):
-    # The standalone audit can also check a locally configured subset of producers.
-    from argparse import ArgumentParser
-
-    reference = reference or reference_config()
-    parser = ArgumentParser(description=__doc__)
-    parser.add_argument("-c", "--config", default=reference, help="Local worker or server YAML")
-    args = parser.parse_args()
-    return int(bool(check_dependencies(args.config, reference)))

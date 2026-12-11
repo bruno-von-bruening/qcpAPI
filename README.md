@@ -14,15 +14,10 @@ Install dependencies via the provided conda environment:
 ```
 This will generate a conda environment name 'qcpAPI' (You might change that by providing an custom name via '-n')
 
-If calculations ought to be run you might setup further environments. You might want to install the 
-run_psi4 project. Since this is shipped separately a separate install is necessary. The specific version to run with
-this version of qcpAPI is defined in the bash script `install/clone_run_psi4.sh`.
-```
-cd install
-bash install/clone_run_psi4.sh
-cd run_psi4_* # hash included in the environment
-conda env create -f install/run_psi4_env.yaml
-python -m build && pip install
+To install the pinned Psi4 worker, run this command from the repository root.
+
+```bash
+conda env create -f install/run_envos/run_psi4_env.yaml
 ```
 
 The `environment` section in `install/env_setup.yaml` locates the executables used
@@ -34,7 +29,18 @@ Each producer must support `--version`. A `name version` response supplies both
 fields for the Code table. A bare version uses the executable filename without
 its extension as the producer name.
 
-Run `python install/dependency_envo.py` from the qcpAPI environment to compare
+Run `python install/env_setup.py generate` from the qcpAPI environment to
+write each executable's reported version into `install/env_setup.yaml`. Use
+`-c <registry.yaml>` to update a different registry. If a producer fails, its
+entry keeps its previous value, successful probes are saved, and the command exits 1.
+
+The same command generates worker Conda files in `run_envos/` beside the registry.
+For each worker, the generator looks for the source checkout recorded by pip in
+the worker environment. If that checkout contains the pinned commit, it reads
+the committed recipe locally. Otherwise it fetches the recipe from the remote.
+The generated pip URL and the pre-push check still require the commit online.
+
+Run `python install/env_setup.py check` from the qcpAPI environment to compare
 installed executables with the recorded versions. Use `-c <config.yaml>` to
 check the producers configured on a particular machine. The checker exits
 with status 1 on a mismatch or an unavailable executable. Before submission,

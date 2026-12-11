@@ -28,7 +28,7 @@ jobs:
             shell: bash
             run: |
               sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/qcpAPI_env.yaml > install/qcpAPI_env_ci.yaml
-              sed 's#git@github.com:#https://github.com/#g' install/clone_run_psi4.sh > install/clone_run_psi4_ci.sh
+              sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/run_envos/run_psi4_env.yaml > install/run_psi4_env_ci.yaml
 
           - name: Authenticate git for private dependencies
             shell: bash
@@ -49,11 +49,7 @@ jobs:
           - name: Set up the Psi4 test worker
             shell: bash -el {0}
             run: |
-              cd install
-              bash clone_run_psi4_ci.sh
-              cd run_psi4*/
-              sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/run_psi4_env.yml > install/run_psi4_env_ci.yml
-              conda env update -f install/run_psi4_env_ci.yml
+              conda env update -f install/run_psi4_env_ci.yaml
               cat > "$RUNNER_TEMP/qcpapi-workers.yaml" <<'YAML'
               environment:
                 run_psi4:

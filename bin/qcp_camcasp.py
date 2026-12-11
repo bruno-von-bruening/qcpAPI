@@ -1,25 +1,21 @@
 #!/usr/bin/env python3
 """Run the configured CamCASP installation with the worker environment's Python."""
 
+from importlib.metadata import version
 import os
 from pathlib import Path
 import sys
 
 
 def main(args):
-    root = Path(os.environ["CAMCASP"]).resolve()
+    # Identify the installed worker used to pin the Conda recipe.
     if args == ["--version"]:
-        # CamCASP builds its release identifier from VERSION and PATCHLEVEL.
-        release = {}
-        for line in (root / "VERSION").read_text().splitlines():
-            key, separator, value = line.partition("=")
-            if separator:
-                release[key.strip()] = value.strip()
-        print(f"camcasp {release['VERSION']}.{release['PATCHLEVEL']}")
+        print(f"camcasp {version('run_camcasp')}")
         return
 
     # Keep native GDMA files and scratch under the current job directory.
     if args and args[0] in {"runcamcasp", "readfchk"}:
+        root = Path(os.environ["CAMCASP"]).resolve()
         script = root / "bin" / (args[0] + ".py")
         args = args[1:]
         os.environ["CAMCASP_SCRATCH"] = str(Path.cwd())
