@@ -1,5 +1,5 @@
 from . import *
-from orm_import.utils import get_object_for_tag
+from orm_import.utils import get_object_for_tag, record_from_server
 from util.sql_util import get_primary_key_name, is_record_type
 
 class return_data(myBaseModel):
@@ -23,7 +23,7 @@ class return_data(myBaseModel):
         if isinstance(kwargs.get('record_type'), str):
             model = get_object_for_tag(kwargs['record_type'])
             if isinstance(kwargs['record'], dict):
-                record = model(**kwargs['record'])
+                record = record_from_server(model, kwargs['record'])
                 # Partitioning IDs are constructed from the wire value before restoring the typed method.
                 if model is ElectrostaticPartitioning:
                     record.method = model.model_fields["method"].annotation(record.method)
@@ -33,7 +33,7 @@ class return_data(myBaseModel):
             casted_sub_entries = {}
             for k, v in kwargs['sub_entries'].items():
                 sub_model = get_object_for_tag(k)
-                casted_sub_entries[k] = sub_model(**v) if isinstance(v, dict) and not isinstance(v, sub_model) else v
+                casted_sub_entries[k] = record_from_server(sub_model, v) if isinstance(v, dict) else v
             kwargs['sub_entries'] = casted_sub_entries
         super().__init__(*args, **kwargs)
 

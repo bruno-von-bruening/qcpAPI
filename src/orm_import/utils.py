@@ -4,6 +4,14 @@ from .database_declaration import *
 from .qcAPI_database import File_Model
 from util.sql_util import SQLModelMetaclass
 
+
+def record_from_server(model, row):
+    # New conformations normalize and hash coordinates. Stored rows already contain both results.
+    if model is Conformation:
+        return model.from_persisted_row(row)
+
+    return model(**row)
+
 # The unique names:
 NAME_WFN = Wave_Function.__tablename__
 NAME_WFN_FILE = FCHK_File.__name__

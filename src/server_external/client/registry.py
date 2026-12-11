@@ -5,6 +5,7 @@ from pathlib import Path
 from shutil import copy2, copyfileobj
 
 from orm_import.database_declaration import FCHK_File
+from orm_import.utils import record_from_server
 from receiver.get_request import get_file, get_row
 from util.sql_util import get_primary_key
 
@@ -36,7 +37,7 @@ class ChainRegistry:
             rows = json.loads(response["json"])["record"]
             if len(rows) != 1:
                 raise LookupError(f"Expected one {model.__name__} row for {record_id}")
-            record = model(**rows[0])
+            record = record_from_server(model, rows[0])
             if get_primary_key(record) != record_id:
                 raise ValueError(f"Unexpected {model.__name__} ID for {record_id}")
             self.register(record)

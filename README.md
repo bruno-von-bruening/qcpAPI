@@ -75,8 +75,20 @@ respectively. For a planar, nonlinear molecule, x is perpendicular to the molecu
 The eigensolver determines the signs of the axes, and the current implementation
 can produce either handedness. Equal spreads leave the corresponding axes
 undetermined. Nearly equal spreads make those axes sensitive to small changes in
-the geometry. This matters for reproducibility because the conformation ID hashes
-the ordered elements and the oriented coordinates rounded to eight decimal places.
+the geometry.
+
+With the updated qcp_orm precision rules, a new conformation stores the normalized
+coordinates to **10 decimal places in bohr** by default. Set `coordinate_decimals`
+on an inline conformation record to choose another storage precision. qcp_orm
+generates the ID from the ordered elements and a copy of the **stored** coordinates
+rounded to **5 decimal places in bohr**. For example, `-0.42291194` and
+`-0.42291195` both contribute `-0.42291` to the hash. A value crossing a rounding
+boundary can still change the ID.
+
+Workers read existing conformations using their stored coordinates and IDs, so
+wave functions continue to refer to their original rows. Reimporting the same
+geometry as new input can produce a different ID from an older qcp_orm version
+that hashed coordinates to eight decimal places.
 
 The pinned `run_psi4` optimization worker uses `nocom` and `noreorient` and writes
 the optimized XYZ in the calculation frame. Importing that XYZ applies the database
