@@ -1,6 +1,7 @@
 """Install a project's Conda recipe and optionally its registered worker recipes."""
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,40 @@ from tempfile import TemporaryDirectory
 
 from packaging.requirements import Requirement
 from ruamel.yaml import YAML
+
+
+from push_progress import live_check, progress
+
+
+class PushCheckpoint:
+    """One completion marker per successful step, shared by retries of one commit."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory) if directory else None
+        if self.directory is not None:
+            self.directory.mkdir(parents=True, exist_ok=True)
+
+    def check(self, key, label, action, *args):
+        # Show each step and skip only markers created after it completed successfully.
+        marker = self.directory / key if self.directory is not None else None
+        if marker is not None and marker.is_file():
+            progress(f"Checking {label} ... Already checked\n")
+            return []
+
+        with live_check(label):
+            try:
+                failures = action(*args) or []
+            except (OSError, subprocess.CalledProcessError) as error:
+                failures = [f"{label}: {error}"]
+        if failures:
+            progress("Failed\n")
+            return failures
+
+        # Empty marker creation is atomic across concurrent pushes of the same commit.
+        if marker is not None:
+            marker.touch()
+        progress("Done\n")
+        return []
 
 
 def pip_requirements(recipe):
@@ -41,67 +76,56 @@ def worker_recipe(recipes, worker, entry):
     return path, f"ssh://git@github.com/{repo}.git", revision[1], commit, filename
 
 
-def check_git(targets, temporary):
+def check_git(remote, revisions, temporary):
     # Clone advertised history once per remote so abbreviated pins resolve as they do for pip.
     failures = []
-    for remote, revisions in targets.items():
-        print(f"[NET] Check {remote}", flush=True)
-        with TemporaryDirectory(dir=temporary) as checkout:
-            clone = subprocess.run(["git", "clone", "--quiet", "--bare", "--filter=blob:none", remote, checkout])
-            if clone.returncode:
-                failures.append(f"Could not clone {remote}")
+    print(f"[NET] Check {remote}", flush=True)
+    with TemporaryDirectory(dir=temporary) as checkout:
+        clone = subprocess.run(["git", "clone", "--quiet", "--bare", "--filter=blob:none", remote, checkout])
+        if clone.returncode:
+            failures.append(f"Could not clone {remote}")
+            return failures
+        for revision, filenames in revisions.items():
+            git = ["git", "-C", checkout]
+            result = subprocess.run([*git, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
+                                    capture_output=True, text=True)
+            if result.returncode:
+                failures.append(f"{remote}: commit {revision} is unavailable")
                 continue
-            for revision, filenames in revisions.items():
-                git = ["git", "-C", checkout]
-                result = subprocess.run([*git, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
-                                        capture_output=True, text=True)
-                if result.returncode:
-                    failures.append(f"{remote}: commit {revision} is unavailable")
+            for expected, filename in filenames:
+                if result.stdout.strip() != expected:
+                    failures.append(f"{remote}: {revision} does not resolve to {expected}")
                     continue
-                for expected, filename in filenames:
-                    if result.stdout.strip() != expected:
-                        failures.append(f"{remote}: {revision} does not resolve to {expected}")
-                        continue
-                    read = subprocess.run([*git, "show", f"{expected}:{filename}"], stdout=subprocess.DEVNULL)
-                    if read.returncode:
-                        failures.append(f"{remote}: missing recipe {filename} at {revision}")
+                read = subprocess.run([*git, "show", f"{expected}:{filename}"], stdout=subprocess.DEVNULL)
+                if read.returncode:
+                    failures.append(f"{remote}: missing recipe {filename} at {revision}")
     return failures
 
 
-def check_packages(recipes, temporary):
-    # Resolve Conda dependencies and query the configured pip index before creating any prefix.
+def check_pip(path, recipe, indexes):
     failures = []
-    indexes = {}
-    for path, recipe in recipes.items():
-        print(f"[NET] Resolve Conda packages for {path.name} (dry run)", flush=True)
-        env = dict(os.environ, CONDA_PKGS_DIRS=str(temporary / "packages"))
-        cmd = [os.environ.get("CONDA_EXE") or "conda", "env", "create", "--dry-run", "--prefix",
-               temporary / "plan", "--file", path]
-        if subprocess.run(cmd, cwd=path.parent, env=env).returncode:
-            failures.append(f"{path.name}: Conda could not resolve the recipe")
-
-        # Use the worker's declared Python version when checking package candidates.
-        deps = recipe["dependencies"]
-        version = next((dep.split("=", 1)[1] for dep in deps if isinstance(dep, str)
-                        and re.fullmatch(r"python=\d+(?:\.\d+)*", dep)), None)
-        print(f"[NET] Check pip package availability for {path.name}", flush=True)
-        for item in pip_requirements(recipe):
-            if item.startswith("git+"):
-                continue
-            if item.startswith((".", "/")):
-                if not (path.parent / item).exists():
-                    failures.append(f"{path.name}: missing local requirement {item}")
-                continue
-            requirement = Requirement(item)
-            cmd = [sys.executable, "-m", "pip", "--no-cache-dir", "index", "versions", "--json", requirement.name]
-            if version:
-                cmd.extend(["--python-version", version])
-            key = tuple(cmd)
-            if key not in indexes:
-                result = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
-                indexes[key] = json.loads(result.stdout)["versions"] if result.returncode == 0 else []
-            if not any(requirement.specifier.filter(indexes[key])):
-                failures.append(f"{path.name}: pip index has no matching release for {item}")
+    # Use the worker's declared Python version when checking package candidates.
+    deps = recipe["dependencies"]
+    version = next((dep.split("=", 1)[1] for dep in deps if isinstance(dep, str)
+                    and re.fullmatch(r"python=\d+(?:\.\d+)*", dep)), None)
+    print(f"[NET] Check pip package availability for {path.name}", flush=True)
+    for item in pip_requirements(recipe):
+        if item.startswith("git+"):
+            continue
+        if item.startswith((".", "/")):
+            if not (path.parent / item).exists():
+                failures.append(f"{path.name}: missing local requirement {item}")
+            continue
+        requirement = Requirement(item)
+        cmd = [sys.executable, "-m", "pip", "--no-cache-dir", "index", "versions", "--json", requirement.name]
+        if version:
+            cmd.extend(["--python-version", version])
+        key = tuple(cmd)
+        if key not in indexes:
+            result = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+            indexes[key] = json.loads(result.stdout)["versions"] if result.returncode == 0 else []
+        if not any(requirement.specifier.filter(indexes[key])):
+            failures.append(f"{path.name}: pip index has no matching release for {item}")
     return failures
 
 
@@ -117,7 +141,7 @@ def install(recipe, temporary):
         subprocess.run([prefix / "bin/python", "-m", "pip", "check"], check=True)
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recipe", type=Path)
     parser.add_argument("--registry", type=Path)
@@ -127,6 +151,7 @@ if __name__ == "__main__":
     with TemporaryDirectory() as work:
         temporary = Path(work)
         failures = []
+        checkpoint = PushCheckpoint(os.environ.get("QCPAPI_PRE_PUSH_CHECKPOINT"))
         yaml = YAML(typ="safe")
         project = args.recipe.resolve()
         recipes = {project: yaml.load(project)}
@@ -151,9 +176,19 @@ if __name__ == "__main__":
                 if item.startswith("git+"):
                     remote, revision = item[4:].split("#", 1)[0].rsplit("@", 1)
                     targets.setdefault(remote, {}).setdefault(revision, set())
-        failures.extend(check_git(targets, temporary))
+        for remote, revisions in targets.items():
+            repository = remote.rsplit("/", 1)[-1].removesuffix(".git")
+            key = "git-" + sha256(remote.encode()).hexdigest()
+            label = f"{repository} Git pins ({', '.join(sorted(revisions))})"
+            failures.extend(checkpoint.check(key, label, check_git, remote, revisions, temporary))
+
+        # Cache network probes individually and share pip index responses across recipes.
         if not failures:
-            failures.extend(check_packages(recipes, temporary))
+            indexes = {}
+            for path, recipe in recipes.items():
+                key = "project" if path == project else f"worker-{path.name}"
+                name = recipe["name"]
+                failures.extend(checkpoint.check(f"{key}-pip", f"{name} pip packages", check_pip, path, recipe, indexes))
         if failures:
             print("ERROR: Dependency reachability check failed", file=sys.stderr)
             for failure in failures:
@@ -161,13 +196,16 @@ if __name__ == "__main__":
             raise SystemExit("No environments were installed.")
 
         # Install only after preflight succeeds for the whole set of environments.
-        for path in recipes:
-            try:
-                install(path, temporary)
-            except (OSError, subprocess.CalledProcessError) as error:
-                failures.append(f"{path.name}: {error}")
+        for path, recipe in recipes.items():
+            key = "project" if path == project else f"worker-{path.name}"
+            failures.extend(checkpoint.check(f"{key}-install", f"{recipe['name']} Conda environment",
+                                             install, path, temporary))
         if failures:
             print("ERROR: Environment installation check failed", file=sys.stderr)
             for failure in failures:
                 print(f"  - {failure}", file=sys.stderr)
         raise SystemExit(bool(failures))
+
+
+if __name__ == "__main__":
+    main()

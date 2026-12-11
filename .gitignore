@@ -37,3 +37,5 @@ tests/package_docu
 /QCP_ORM_HANDOFF.md
 /TASK.md
 
+# Completed pre-push checks for each committed snapshot
+/.qcpapi-pre-push/

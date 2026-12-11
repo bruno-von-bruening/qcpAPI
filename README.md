@@ -176,7 +176,18 @@ the current commit. The reusable refresh command accepts `--recipe` and
 `--exporter` for projects with different layouts.
 
 The pre-push hook checks each commit at the tip of a ref being pushed in a
-temporary checkout. Conda and read access to the private
+temporary checkout. It reports each repository’s Git pin check, each pip availability check,
+and each environment install. In a terminal, each check has a heading such as
+`Checking run_psi4 Conda environment ...`. A spinner on the line below shows the
+latest log output, then disappears as the result is appended to the heading. Redirected output uses one line per
+check. The hook prints the path to the full log at startup. On failure, the hook also prints the last few lines and blocks the push.
+On a retry, the hook rechecks the installed local dependencies, then skips the
+individual Git, pip, and installation checks that succeeded for the same
+commit. An interrupted or failed install starts again. Completion markers live
+in `.qcpapi-pre-push/<commit>/` in the working tree. A new commit starts fresh.
+The manual hook invocation always runs every check.
+
+Conda and read access to the private
 dependency repositories are required. To simulate the check on your working tree:
 
 ```bash
@@ -197,9 +208,8 @@ local source installs it also verifies the checkout's HEAD and reports staged,
 unstaged, or untracked files.
 
 The online checker verifies Git pins and upstream worker recipes. If those are
-reachable, it runs Conda dry-run solves and checks pip package candidates for
-all environments. Only after these checks pass does it create fresh environments,
-install the dependencies, and run `pip check`. Other projects can supply just a Conda
+reachable, it checks pip package candidates for all environments. Conda solves
+each recipe once during the actual installation, and `pip check` verifies the result. Other projects can supply just a Conda
 YAML and omit `--registry`.
 
 GitHub Actions runs **Install dependency environments** on pushes, pull requests,

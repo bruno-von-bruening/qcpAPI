@@ -1,0 +1,78 @@
+from pathlib import Path
+import sys
+
+import pytest
+
+
+def test_resume_aborted_environment_install(tmp_path, monkeypatch):
+    # Use two recipes and exercise the same check sequence as a push.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import check_dependencies as checker
+
+    project = tmp_path / "project.yaml"
+    project.write_text("name: qcpAPI_restore-run\ndependencies: []\n")
+    registry = tmp_path / "registry.yaml"
+    registry.write_text("environment: {run_psi4: {}}\n")
+    worker = tmp_path / "run_envos" / "psi4.yaml"
+    worker.parent.mkdir()
+    worker.write_text("name: run_psi4\ndependencies: []\n")
+    monkeypatch.setattr(sys, "argv", ["checker", str(project), "--registry", str(registry)])
+    monkeypatch.setattr(checker, "worker_recipe", lambda *args: (worker, "remote", "rev", "commit", "recipe"))
+
+    # Interrupt the second install after preflight and the project install have succeeded.
+    calls = []
+
+    def check_git(*args):
+        calls.append("git")
+        return []
+
+    def check_packages(path, *args):
+        calls.append(f"pip-{path.name}")
+        return []
+
+    def install(path, temporary):
+        calls.append(path.name)
+        if path == worker:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(checker, "check_git", check_git)
+    monkeypatch.setattr(checker, "check_pip", check_packages)
+    monkeypatch.setattr(checker, "install", install)
+    monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / ".qcpapi-pre-push" / "commit-a"))
+    with pytest.raises(KeyboardInterrupt):
+        checker.main()
+    all_steps = ["git", "pip-project.yaml", "pip-psi4.yaml", project.name, worker.name]
+    assert calls == all_steps
+
+    # Retry, repeat, change commits, then perform a manual check with no checkpoint.
+    monkeypatch.setattr(checker, "install", lambda path, tmp: calls.append(path.name))
+    for key, expected in [("commit-a", [worker.name]), ("commit-a", []), ("commit-b", all_steps), ("", all_steps)]:
+        monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / ".qcpapi-pre-push" / key) if key else "")
+        calls.clear()
+        with pytest.raises(SystemExit) as done:
+            checker.main()
+        assert done.value.code == 0
+        assert calls == expected
+
+
+def test_failed_preflight_step_is_retried(tmp_path, monkeypatch):
+    # Record the completed Git check while a dependency resolution fails.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import check_dependencies as checker
+
+    directory = tmp_path / "commit"
+    checkpoint = checker.PushCheckpoint(directory)
+    calls = []
+
+    def probe(step, failures):
+        calls.append(step)
+        return failures
+
+    assert checkpoint.check("git", "Git pins", probe, "git", []) == []
+    assert checkpoint.check("pip", "pip availability", probe, "pip", ["missing package"]) == ["missing package"]
+
+    # A new process can reuse successes and must retry the failed pip check.
+    resumed = checker.PushCheckpoint(directory)
+    assert resumed.check("git", "Git pins", probe, "git", []) == []
+    assert resumed.check("pip", "pip availability", probe, "pip", []) == []
+    assert calls == ["git", "pip", "pip"]

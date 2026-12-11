@@ -5,7 +5,25 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 unset $(git rev-parse --local-env-vars)
 
+check_failed() {
+    # Keep the full diagnostics and show a bounded excerpt on the terminal.
+    printf 'Full log: %s\n' "$log" >&2
+    tail -c 2400 "$log" | tr '\r' '\n' | tail -n 12 >&2
+    return "$1"
+}
+
+run_check() {
+    # Share the same live display and log as the environment checks.
+    "$base_python" "$root/tools/push_progress.py" "$@" 3>&2 >>"$log" 2>&1 || check_failed "$?"
+}
+
 check_tree() {
+    # Keep logs outside the disposable checkout and separate concurrent pushes.
+    local log
+    log=$(mktemp "${TMPDIR:-/tmp}/qcpapi-pre-push.XXXXXXXX")
+    export QCPAPI_PROGRESS_LOG="$log" QCPAPI_PROGRESS_FD=3
+    printf 'Dependency check log: %s\n' "$log" >&2
+
     # Select the tested environment declared by this ref, even from an unactivated shell.
     local base_python name
     base_python="$(conda info --base)/bin/python"
@@ -13,9 +31,13 @@ check_tree() {
     local runner=(conda run --no-capture-output -n "$name" python)
 
     # Reject worker mismatches and dirty builds before any remote clones or installs.
-    PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" "${runner[@]}" -W error::UserWarning:util.code_version install/env_setup.py check
-    PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" "${runner[@]}" "$root/bin/qcp_export_envo.py" --check -f install/qcpAPI_env.yaml
-    "$base_python" tools/check_dependencies.py install/qcpAPI_env.yaml --registry install/env_setup.yaml
+    PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" run_check "worker versions" "${runner[@]}" -W error::UserWarning:util.code_version install/env_setup.py check
+    PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" run_check "installed qcpAPI dependencies" "${runner[@]}" "$root/bin/qcp_export_envo.py" --check -f install/qcpAPI_env.yaml
+
+    # A separate descriptor carries only the checker's per-environment progress.
+    # Manual runs check working files afresh. Only immutable push snapshots get checkpoints.
+    QCPAPI_PRE_PUSH_CHECKPOINT="${1:-}" "$base_python" tools/check_dependencies.py install/qcpAPI_env.yaml \
+        --registry install/env_setup.yaml 3>&2 >>"$log" 2>&1 || check_failed "$?"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -42,6 +64,6 @@ while read -r local_ref oid remote_ref remote_oid; do
     fi
     (
         cd "$snapshot"
-        check_tree </dev/null
+        check_tree "$root/.qcpapi-pre-push/$commit" </dev/null
     )
 done
