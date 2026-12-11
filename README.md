@@ -91,10 +91,8 @@ A mismatch raises an error. Omit the ID when creating a new conformation from
 edited coordinates. The population client sends the generated ID alongside
 the normalized geometry so the server can verify and store it directly.
 
-Workers read existing conformations using their stored coordinates and IDs, so
-wave functions continue to refer to their original rows. Reimporting the same
-geometry as new input can produce a different ID from an older qcp_orm version
-that hashed coordinates to eight decimal places.
+Workers load serialized rows with `Conformation(**row)`, which checks each
+conformation ID against the stored coordinates in their existing frame.
 
 The pinned `run_psi4` optimization worker uses `nocom` and `noreorient` and writes
 the optimized XYZ in the calculation frame. Importing that XYZ applies the database

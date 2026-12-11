@@ -8,7 +8,7 @@ from server_internal.get.get_ext import return_data
 
 
 def test_stored_conformation_survives_worker_lookup(tmp_path, monkeypatch):
-    # Coarse storage precision discards coordinates used to generate the original ID.
+    # IDs can be checked using the stored coordinates even with a coarse storage precision.
     conf = Conformation(compound_id="test", elements=["O", "H", "H"], coordinate_decimals=3,
                         coordinates=[[0.234, 1.23, 1.513], [2.321, 1.42, -1.19], [-1.23, 2.2, 3.3]])
     row = conf.model_dump()
@@ -28,3 +28,11 @@ def test_stored_conformation_survives_worker_lookup(tmp_path, monkeypatch):
     assert registry.resolve(Conformation, conf.id) is loaded
     with pytest.raises(ValueError, match="Unexpected Conformation ID"):
         registry.resolve(Conformation, "wrong-id")
+
+    # An uncached response must also match its own coordinates on both client paths.
+    row["coordinates"] = "0 0 0 0 0 0 0 0 0"
+    with pytest.raises(ValueError, match="ID does not match"):
+        ChainRegistry("unused", tmp_path).resolve(Conformation, conf.id)
+    with pytest.raises(ValueError, match="ID does not match"):
+        return_data(worker_id="worker", record_type="Wave_Function", record=wfn,
+                    sub_entries={"Conformation": row})
