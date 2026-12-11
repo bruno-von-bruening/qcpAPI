@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Read the recipe's environment name with Conda's own Python.
+printf '\n== [LOC] Check the active Conda environment ==\n'
+base=$(conda info --base)
+exec "$base/bin/python" tools/refresh_dependencies.py

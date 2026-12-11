@@ -139,3 +139,16 @@ GISA Gaussian pro-atom basis, or `--basis set2-11-ravqz` for the CamCASP-derived
 basis. The `ElectrostaticPartitioning` record stores the selected name in `settings.basis`.
 
 The H and O exponents in `gbasis0` come from [Table 1 of the GISA paper](https://backoffice.biblio.ugent.be/download/2996580/2997710#page=13).
+
+## Dependency checks before pushing
+
+Enable the local hooks in a fresh clone with `git config core.hooksPath .githooks`.
+Activate the environment named in `install/qcpAPI_env.yaml` before committing
+(`conda activate qcpAPI_restore-run`). The pre-commit hook checks this before writing files.
+Before a commit, the refresh hook runs the project's `qcp_export_envo.py`
+in the environment named by its Conda recipe. It applies the exported Git pins
+to the recipe. For qcpAPI it then runs `install/env_setup.py generate` to
+refresh the registry and worker recipes. After a successful refresh the hook
+stages the project recipe, registry, and generated worker YAMLs together for
+the current commit. The reusable refresh command accepts `--recipe` and
+`--exporter` for projects with different layouts.
