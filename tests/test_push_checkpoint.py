@@ -9,6 +9,9 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
     import check_dependencies as checker
 
+    flags = ["QCPAPI_SKIP_PIP_CHECKS", "QCPAPI_SKIP_ENV_BUILDS", "QCPAPI_SKIP_WORKER_BUILDS"]
+    for flag in flags:
+        monkeypatch.delenv(flag, raising=False)
     project = tmp_path / "project.yaml"
     project.write_text("name: qcpAPI_restore-run\ndependencies: []\n")
     registry = tmp_path / "registry.yaml"
@@ -46,13 +49,35 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
 
     # Retry, repeat, change commits, then perform a manual check with no checkpoint.
     monkeypatch.setattr(checker, "install", lambda path, tmp: calls.append(path.name))
-    for key, expected in [("commit-a", [worker.name]), ("commit-a", []), ("commit-b", all_steps), ("", all_steps)]:
+    for key, expected in [("commit-a", [worker.name]), ("commit-a", []), ("commit-b", ["git"]), ("", all_steps)]:
         monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / ".qcpapi-pre-push" / key) if key else "")
         calls.clear()
         with pytest.raises(SystemExit) as done:
             checker.main()
         assert done.value.code == 0
         assert calls == expected
+
+    # Changing only the worker recipe leaves the qcpAPI result reusable.
+    worker.write_text("name: run_psi4\ndependencies: [numpy]\n")
+    monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / ".qcpapi-pre-push" / "commit-c"))
+    calls.clear()
+    with pytest.raises(SystemExit) as done:
+        checker.main()
+    assert done.value.code == 0
+    assert calls == ["git", "pip-psi4.yaml", worker.name]
+
+    # Use a fresh registry to verify what each skip flag leaves pending.
+    monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / "quick" / "commit"))
+    for flag, expected in zip([*flags, None], [["git"], all_steps[1:3], [project.name], [worker.name]], strict=True):
+        if flag:
+            monkeypatch.setenv(flag, "1")
+        calls.clear()
+        with pytest.raises(SystemExit) as done:
+            checker.main()
+        assert done.value.code == 0
+        assert calls == expected
+        if flag:
+            monkeypatch.delenv(flag)
 
 
 def test_failed_preflight_step_is_retried(tmp_path, monkeypatch):

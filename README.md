@@ -200,11 +200,27 @@ and each environment install. In a terminal, each check has a heading such as
 `Checking run_psi4 Conda environment ...`. A spinner on the line below shows the
 latest log output, then disappears as the result is appended to the heading. Redirected output uses one line per
 check. The hook prints the path to the full log at startup. On failure, the hook also prints the last few lines and blocks the push.
-On a retry, the hook rechecks the installed local dependencies, then skips the
-individual Git, pip, and installation checks that succeeded for the same
-commit. An interrupted or failed install starts again. Completion markers live
-in `.qcpapi-pre-push/<commit>/` in the working tree. A new commit starts fresh.
-The manual hook invocation always runs every check.
+The hook rechecks installed local versions on each push. Git pin checks are
+recorded under `.qcpapi-pre-push/<commit>/`. Successful pip availability checks
+and environment builds are recorded separately under
+`.qcpapi-pre-push/environments/<recipe SHA-256>/`. A qcpAPI source commit can
+reuse the qcpAPI and worker results when their YAML files are identical. Changing
+a recipe checks that environment again. The registry records which recipes passed
+on this machine. Earlier per-commit results are imported when their recipe matches.
+Git ignores the registry. Run `git hook run pre-push` to check the working tree afresh.
+
+Choose one flag for a lighter local push. Each mode checks installed versions,
+Git pins, and pinned worker recipes.
+
+| Command | Check pip package availability | Build qcpAPI | Build workers |
+| --- | --- | --- | --- |
+| `git push` | Yes | Yes | Yes |
+| `QCPAPI_SKIP_WORKER_BUILDS=1 git push` | Yes | Yes | No |
+| `QCPAPI_SKIP_ENV_BUILDS=1 git push` | Yes | No | No |
+| `QCPAPI_SKIP_PIP_CHECKS=1 git push` | No | No | No |
+
+Skipped checks remain pending for a later full check. GitHub Actions runs the
+full dependency check.
 
 Conda and read access to the private
 dependency repositories are required. To simulate the check on your working tree:

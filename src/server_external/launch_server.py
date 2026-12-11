@@ -58,7 +58,15 @@ def make_auto_config_file(host:str|None, port:int|None, **kwargs):
             setup = os.path.join(path, 'install', 'env_setup.yaml')
             if os.path.isfile(setup):
                 return setup
-        return str(reference_config())
+
+        # Make the fallback visible when writing the generated config.
+        fallback = str(reference_config())
+        warn(
+            f"Generating config with fallback imports path {fallback!r}. "
+            "Set QCPAPI_HOME to the qcpAPI checkout containing install/env_setup.yaml "
+            "and regenerate, or edit the imports field in the generated config."
+        )
+        return fallback
 
     if not 'storage_info' in kwargs:
         kwargs['storage_info']=qcAPI_storage_info(
@@ -227,6 +235,11 @@ def app_setup(db_file, storage_info, *, startup_input=None):
             session.commit()
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # Check the upload root before changing the database or accepting jobs.
+        storage_root = storage_info.storage_root_directory
+        if not os.path.isdir(storage_root):
+            raise ValueError(f"storage_info.storage_root_directory must be an existing directory: {storage_root!r}")
+
         create_db_and_tables()
         update_meta_table(engine)
 

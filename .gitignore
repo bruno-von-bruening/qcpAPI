@@ -37,5 +37,5 @@ tests/package_docu
 /QCP_ORM_HANDOFF.md
 /TASK.md
 
-# Completed pre-push checks for each committed snapshot
+# Local pre-push registry for environment recipes and per-commit Git checks
 /.qcpapi-pre-push/

@@ -18,7 +18,7 @@ from push_progress import live_check, progress
 
 
 class PushCheckpoint:
-    """One completion marker per successful step, shared by retries of one commit."""
+    """Record each completed check in its own marker file."""
 
     def __init__(self, directory):
         self.directory = Path(directory) if directory else None
@@ -46,6 +46,36 @@ class PushCheckpoint:
             marker.touch()
         progress("Done\n")
         return []
+
+
+def environment_checkpoint(checkpoint, path, legacy_key):
+    """Share pip and install results for identical recipes across local pushes."""
+    if checkpoint.directory is None:
+        return checkpoint
+
+    # The recipe includes the environment name, upstream pins, channels and dependencies.
+    content = path.read_bytes()
+    digest = sha256(content).hexdigest()
+    root = checkpoint.directory.parent
+    registry = PushCheckpoint(root / "environments" / digest)
+
+    # Recover prior successes only when the old commit contained the exact recipe bytes.
+    if not path.is_relative_to(Path.cwd()):
+        return registry
+    relative = path.relative_to(Path.cwd())
+    for step in ("pip", "install"):
+        marker = registry.directory / step
+        if marker.exists():
+            continue
+        for old in root.glob(f"*/{legacy_key}-{step}"):
+            commit = old.parent.name
+            if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+                continue
+            result = subprocess.run(["git", "show", f"{commit}:{relative}"], capture_output=True)
+            if result.returncode == 0 and result.stdout == content:
+                marker.touch()
+                break
+    return registry
 
 
 def pip_requirements(recipe):
@@ -182,13 +212,21 @@ def main():
             label = f"{repository} Git pins ({', '.join(sorted(revisions))})"
             failures.extend(checkpoint.check(key, label, check_git, remote, revisions, temporary))
 
+        # Keep Git checks scoped to the pushed commit and environment checks scoped to recipe content.
+        environments = {
+            path: environment_checkpoint(checkpoint, path, "project" if path == project else f"worker-{path.name}")
+            for path in recipes
+        }
+
         # Cache network probes individually and share pip index responses across recipes.
-        if not failures:
+        skip_pip = os.environ.get("QCPAPI_SKIP_PIP_CHECKS") == "1"
+        if skip_pip:
+            progress("Skipping pip package availability checks (QCPAPI_SKIP_PIP_CHECKS=1)\n")
+        elif not failures:
             indexes = {}
             for path, recipe in recipes.items():
-                key = "project" if path == project else f"worker-{path.name}"
                 name = recipe["name"]
-                failures.extend(checkpoint.check(f"{key}-pip", f"{name} pip packages", check_pip, path, recipe, indexes))
+                failures.extend(environments[path].check("pip", f"{name} pip packages", check_pip, path, recipe, indexes))
         if failures:
             print("ERROR: Dependency reachability check failed", file=sys.stderr)
             for failure in failures:
@@ -196,10 +234,15 @@ def main():
             raise SystemExit("No environments were installed.")
 
         # Install only after preflight succeeds for the whole set of environments.
+        if skip_pip or os.environ.get("QCPAPI_SKIP_ENV_BUILDS") == "1":
+            progress("Skipping all Conda environment builds\n")
+            raise SystemExit(0)
+        if os.environ.get("QCPAPI_SKIP_WORKER_BUILDS") == "1" and args.registry:
+            progress("Skipping worker environment builds (QCPAPI_SKIP_WORKER_BUILDS=1)\n")
+            recipes = {project: recipes[project]}
         for path, recipe in recipes.items():
-            key = "project" if path == project else f"worker-{path.name}"
-            failures.extend(checkpoint.check(f"{key}-install", f"{recipe['name']} Conda environment",
-                                             install, path, temporary))
+            failures.extend(environments[path].check("install", f"{recipe['name']} Conda environment",
+                                                    install, path, temporary))
         if failures:
             print("ERROR: Environment installation check failed", file=sys.stderr)
             for failure in failures:

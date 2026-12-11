@@ -14,6 +14,26 @@ from server_external.launch_server import app_setup
 from util.config import qcAPI_server_config, qcAPI_storage_info
 
 
+@pytest.mark.parametrize("existing_file", [False, True], ids=["missing", "file"])
+def test_invalid_storage_root_fails_at_startup(tmp_path, existing_file):
+    # Construct the app before the server needs storage.
+    root = tmp_path / "storage"
+    if existing_file:
+        root.touch()
+    db_file = tmp_path / "server.db"
+    app = app_setup(db_file, qcAPI_storage_info(storage_root_directory=str(root)))
+
+    # Startup must identify the invalid root before creating the database.
+    async def start_app():
+        async with app.router.lifespan_context(app):
+            pass
+
+    with pytest.raises(ValueError, match="storage_info.storage_root_directory") as error:
+        asyncio.run(start_app())
+    assert str(root) in str(error.value)
+    assert not db_file.exists()
+
+
 @pytest.mark.parametrize("choice", ["w", "i", "a", ""], ids=["write", "ignore", "abort", "default"])
 def test_accept_migrated_db_without_qcp_meta(tmp_path, monkeypatch, choice):
     api_version = "0.2.0.dev42+ga7f22b0"
