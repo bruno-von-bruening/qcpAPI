@@ -9,6 +9,21 @@ from server_external.populate.main import main
 from server_external.populate.populate_extension import load_pubchem_data
 
 
+def test_inline_conformation_posts_original_coordinates(tmp_path, monkeypatch):
+    # These coordinates would change on centering, rotation and eight-decimal rounding.
+    record = {"compound_id": "water", "elements": ["O", "H", "H"],
+              "coordinates": [1.1234567891, 2, 3, 2, 3, 4, 0, 2, 4]}
+    inputs = tmp_path / "inline.yaml"
+    inputs.write_text(yaml.safe_dump([record]))
+    post = Mock()
+    monkeypatch.setattr("server_external.populate.main.post_populate", post)
+
+    # Inline records already supply the parent and use the server's original-input path.
+    main([str(inputs)], "http://localhost", str(inputs), "Conformation")
+    post.assert_called_once()
+    assert post.call_args.kwargs["json"] == {"records": [record]}
+
+
 def test_direct_lookup_preserves_key_order_and_selects_lowest_cid(tmp_path, monkeypatch):
     # PubChem can return candidates in a different order from the request.
     monkeypatch.chdir(tmp_path)

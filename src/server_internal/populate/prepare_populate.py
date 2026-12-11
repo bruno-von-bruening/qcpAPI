@@ -260,12 +260,11 @@ def prep_conformation_pop(
             elif id_key not in selected_ids:
                 tracker.id_tracker.add_prerequisites_not_met(id_key) 
             else:
-                records+=[
-                    Conformation(**conf)
-                ]
+                # The insertion path constructs the ORM row from these original coordinates.
+                records.append(conf)
 
         if len(tracker.id_tracker.prerequisites_not_met) >0:
             raise Exception(f"For {len(tracker.id_tracker.prerequisites_not_met)} of the provided conformations, the parent compound_id was not found in database: {tracker.id_tracker.prerequisites_not_met}")
     except Exception as ex: my_exception(f"Problem in interpreting input as {Conformation} entries",ex)
 
-    return tracker, [ x.model_dump() for x in records ]
+    return tracker, records

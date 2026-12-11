@@ -189,15 +189,8 @@ def conformations_url(
     records: List[dict],
     do_test: bool=False,
 ):
-    confs=[]
-    for rec in records:
-        try:
-            confs+=[ Conformation(**rec).model_dump() ]
-        except Exception as ex: raise Exception(f"Could not generate record for {rec}: {ex}")
-
-    the_json={'records':confs} 
-    opts={}
-    return opts, the_json
+    # Forward the input frame at full precision to the database.
+    return {}, {"records": records}
 
 @val_call
 def dispol_url(

@@ -179,13 +179,15 @@ def main(
         default_multiplicity = []
         invalid_records = []
         mismatches = {"major": [], "minor": []}
-        rec_ref=[]
+        validated_inputs = []
         for record_number, rec in enumerate(records, start=1):
             source = f"{content_file} record {record_number}"
             # Inline ORM records already carry the parent ID. Geometry-file records need RDKit.
             if not isinstance(rec, dict) or "coordinates" in rec or "geometry" not in rec:
                 try:
-                    rec_ref.append(Conformation(**rec))
+                    # Validate locally, then send the original coordinates for server-side normalization.
+                    Conformation(**rec)
+                    validated_inputs.append(rec)
                 except Exception as ex:
                     invalid_records.append(f"{source}: {ex}")
                 continue
@@ -231,8 +233,10 @@ def main(
                     # RDKit reads angstroms. Store the coordinates in the database's bohr units.
                     geom.units.LENGTH = "BOHR"
                     key = generated_key if conf.inchikey.lower() == "auto" else conf.inchikey
-                    rec_ref.append(Conformation(compound_id=key, coordinates=geom.coordinates.reshape(-1),
-                                                elements=geom.atom_types))
+                    raw = dict(compound_id=key, coordinates=geom.coordinates.reshape(-1).tolist(),
+                               elements=geom.atom_types)
+                    Conformation(**raw)
+                    validated_inputs.append(raw)
                 except Exception as ex:
                     invalid_records.append(f"{source} ({rec.get('geometry')}): {ex}")
                     continue
@@ -262,9 +266,11 @@ def main(
 
         # Create missing parent compounds before posting any child conformations.
         from receiver.get_request import get_row
-        entries=get_row(address, 'compound', ids=list(set(inchikey_to_inchi.keys())) )
-        existing_inchis=[ r[get_primary_key_name(Compound)] for r in json.loads(entries['json'])['record'] ]
-        missing_inchis=[ x for x in inchikey_to_inchi.keys() if x not in existing_inchis ]
+        missing_inchis = []
+        if inchikey_to_inchi:
+            entries = get_row(address, 'compound', ids=list(inchikey_to_inchi))
+            existing = {r[get_primary_key_name(Compound)] for r in json.loads(entries['json'])['record']}
+            missing_inchis = [key for key in inchikey_to_inchi if key not in existing]
 
         from .populate_extension import load_pubchem_data
         if len(missing_inchis)>0:
@@ -279,8 +285,7 @@ def main(
 
             post_populate(request_code, json=json_content)
 
-        #json_content=dict(records=[x.model_dump() for x in rec_ref])        
-        kwargs=dict(records=[x.model_dump() for x in rec_ref])
+        kwargs = dict(records=validated_inputs)
         
     elif prop==Wave_Function:
         #assert all([ os.path.isfile(x) for x in filenames ])
