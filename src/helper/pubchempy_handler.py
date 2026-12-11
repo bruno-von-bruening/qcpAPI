@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 import pubchempy as pcp
 from . import *
 from qcp_orm.tables.tables import Compound_Base
@@ -6,43 +8,37 @@ import rdkit.Chem as rdchem
 import logging
 logging.getLogger("pubchempy").setLevel(logging.ERROR)
 
-# TODO: catch 502 bade gateway if pubchem is not reachable (wait and try again then)
-# Set up wrapper for this
+def iter_pubchem_matches(inchikeys):
+    """Yield each requested key with its candidates in ascending CID order."""
+    # Fetch the batch once and index the response, which can omit keys or reorder them.
+    matches = defaultdict(list)
+    for compound in pcp.get_compounds(inchikeys, 'inchikey', record_type='2d'):
+        matches[compound.inchikey].append(compound)
+
+    # Preserve the caller's input order and repeated keys.
+    for key in inchikeys:
+        yield key, sorted(matches[key], key=lambda compound: compound.cid)
+
 
 @val_call
 def load_compounds_from_pubchem(cids:List[int]=[], inchikeys:List[str]=[], inchi_mapper:dict|None=None, critical:bool=True):
-    """ Loads pubchem information and returns information object """
-    """ 3d or 2d info doesnt make much time difference ( test for a list of 96 was 2 secs, single took 0.3 s!) """
-    num_cids=len(cids)
-    #inchikeys=[ rdchem.inchi.InchiToInchiKey(inchi) for inchi in inchis ]
-    #mapper={ inchi_key:inchi for inchi, inchi_key in zip(inchis, inchikeys) }
-    num_inchis=len(inchikeys)
-    assert sum([ num_cids, num_inchis])>0, f"Did not provide any keys!"
+    """Look up CIDs and keys, returning the lowest-CID candidate for each matched key."""
+    assert cids or inchikeys, "Did not provide any keys!"
+    compounds = list(pcp.get_compounds(cids, 'cid', record_type='2d')) if cids else []
 
-    c=[]
-    if num_cids>0:
-        comp_py_cid = pcp.get_compounds(cids, 'cid', record_type='2d')
-        c+=comp_py_cid
-        
-    if num_inchis>0:
-        comp_by_inchi = pcp.get_compounds(inchikeys, 'inchikey', record_type='2d')
-        for inchi in inchikeys:
-            matches=[ x for x in comp_by_inchi if x.inchikey==inchi ]
-            if len(matches)==0:
-                if not critical: c+=[ None ]
-                else: raise Exception(f"Could not find compound" + (f"inchi={inchi_mapper[inchi]})" if ( not inchi_mapper is None and inchi in inchi_mapper.keys()) else "") + f" with inchikey={inchi} in pubchem")
-            elif len(matches)==1:
-                c+=matches
-            else:
-                match_objects=sorted([ (x,pubchem_handler(input=x).cid) for x in matches ],
-                                     key=lambda x: x[1] )
-                warn(f"Multiple matches found "+
-                     f"inchikey={inchi} in pubchem, taking the one with lowest cid={match_objects[0][1]}"
-                     f" (available cids={[ x[1] for x in match_objects ]})"
-                )
-                c+= [ match_objects[0][0] ]
+    # Preserve the standalone helper's strict and permissive missing-key modes.
+    if inchikeys:
+        for key, matches in iter_pubchem_matches(inchikeys):
+            if not matches and critical:
+                inchi = (inchi_mapper or {}).get(key, "")
+                raise ValueError(f"Could not find compound with InChIKey {key} {inchi} in PubChem")
+            if len(matches) > 1:
+                warn(f"Multiple PubChem matches for {key}: selected CID {matches[0].cid} "
+                     f"from {[compound.cid for compound in matches]}")
+            compounds.append(matches[0] if matches else None)
+    return compounds
 
-    return c
+
 class pubchem_handler(BaseModel):
     # isomeric_smiles:str|None=None
     #canonical_smiles:str|None=None

@@ -1,3 +1,6 @@
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
 from .. import *
 from util.util import part_method_choice
 from util.sql_util import *
@@ -21,16 +24,67 @@ def conformations_url(conformations):
     the_json={'conformations':conformation,'ids':None}
     return request_code, the_json
 
+class PopulationWarningReport:
+    def __init__(self):
+        self.path = None
+
+    def write(self, category, details):
+        # Create a unique report only when the run has something to record.
+        if not details:
+            return
+        if self.path is None:
+            with NamedTemporaryFile(dir=".", prefix="population_warnings_", suffix=".txt", delete=False) as report:
+                self.path = Path(report.name).resolve()
+
+        # Keep individual occurrences on disk and send one summary to the console.
+        summary = f"{category}: {len(details)}"
+        with self.path.open("a", encoding="utf-8") as report:
+            report.write(f"{summary}\n" + "\n".join(details) + "\n\n")
+        warn(f"{summary}. Details in {self.path}")
+
+
+def _lookup_detail(key, sources, detail=None):
+    """Format the key, optional lookup detail and affected geometry locations."""
+    description = f"{key}: {detail}" if detail else key
+    return " | ".join([description, *(sources or {}).get(key, [])])
+
+
 @val_call
-def load_pubchem_data(inchi_keys:List[str], inchi_mapper:dict|None=None):
-    from helper.pubchempy_handler import pubchem_handler, load_compounds_from_pubchem
-    print(f"Loading {len(inchi_keys)} compounds from pubchem"); start=time.time()
-    comps=load_compounds_from_pubchem(inchikeys=inchi_keys, inchi_mapper=inchi_mapper, critical=False)
-    print(f"Loading from pubchem took {time.time()-start:.2f} second")
-    print(f"Repacking Compounds"); tmp=time.time()
-    comps=[ pubchem_handler(input=c).to_database_entry() if not c is None else None for c in comps]
-    print(f"Repacking took {time.time()-tmp:.2f} seconds")
-    return comps
+def load_pubchem_data(inchi_keys:List[str], inchi_mapper:dict|None=None, sources:dict[str, list[str]]|None=None,
+                      report:PopulationWarningReport|None=None):
+    """Classify the PubChem batch and convert it only when every key has a match."""
+    from helper.pubchempy_handler import iter_pubchem_matches, pubchem_handler
+
+    # Direct compound imports need their own report. Conformation imports pass one in.
+    if report is None:
+        report = PopulationWarningReport()
+    if not inchi_keys:
+        raise ValueError("Provide at least one InChIKey for the PubChem lookup.")
+
+    # Record every missing key. For any match, select the lowest CID.
+    missing = []
+    ambiguous = []
+    selected = []
+    print(f"Loading {len(inchi_keys)} compounds from PubChem")
+    for key, matches in iter_pubchem_matches(inchi_keys):
+        if not matches:
+            missing.append(_lookup_detail(key, sources, (inchi_mapper or {}).get(key)))
+            continue
+
+        chosen = matches[0]
+        selected.append(chosen)
+        if len(matches) > 1:
+            cids = [compound.cid for compound in matches]
+            ambiguous.append(_lookup_detail(key, sources, f"selected CID {chosen.cid} from {cids}"))
+
+    # Save both categories before deciding whether the entire batch can proceed.
+    report.write("Multiple PubChem matches", ambiguous)
+    report.write("Missing PubChem matches", missing)
+    if missing:
+        raise ValueError(f"Population aborted. PubChem returned no match for {len(missing)} requested InChIKeys. "
+                         f"Details in {report.path}")
+
+    return [pubchem_handler(input=compound).to_database_entry() for compound in selected]
 
 
 @val_call

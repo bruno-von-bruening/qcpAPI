@@ -63,6 +63,25 @@ existing job differs only in its producer or setup tag, the command reports how
 many entries it omitted. Pass `--force` to add the requested variant. Repeating
 the same request reuses the existing job, including when `--force` is set.
 
+#### Conformation coordinates
+
+When a geometry is imported as a `Conformation`, the database preserves atom order
+and stores Cartesian coordinates in bohr. It places the origin at the **center of
+nuclear charge**, weighting each atom by its atomic number. It then diagonalizes
+the charge-weighted second moment of the centered coordinates. The **x, y, and z**
+axes follow the directions of smallest, intermediate, and largest spread,
+respectively. For a planar, nonlinear molecule, x is perpendicular to the molecular plane.
+
+The eigensolver determines the signs of the axes, and the current implementation
+can produce either handedness. Equal spreads leave the corresponding axes
+undetermined. Nearly equal spreads make those axes sensitive to small changes in
+the geometry. This matters for reproducibility because the conformation ID hashes
+the ordered elements and the oriented coordinates rounded to eight decimal places.
+
+The pinned `run_psi4` optimization worker uses `nocom` and `noreorient` and writes
+the optimized XYZ in the calculation frame. Importing that XYZ applies the database
+convention to the optimized geometry.
+
 ### Looking up the qcpAPI version for a result
 
 A successful result submission records the accepting qcpAPI and qcp_orm versions for

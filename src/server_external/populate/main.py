@@ -10,7 +10,7 @@ from .body import (
 )
 
 from .populate_extension import (
-    load_pubchem_data,
+    PopulationWarningReport,
 )
 from util.requests import make_url
 from qcp_objects.objects.properties import geometry
@@ -121,7 +121,13 @@ def main(
     basis:str|None=None, 
     do_test=False, force=False
 ):
-    """ Switch dependant on which property to compute"""
+    """Translate population files into requests for the selected table.
+
+    Calculation jobs can be queued from defaults or explicit records. Compound
+    input lists PubChem keys. Conformation input supplies inline coordinates or
+    geometry files and may require a separate request to create parent compounds.
+    The remaining table-specific branches prepare arguments for the shared POST.
+    """
     if isinstance(prop, str):
         prop=get_object_for_tag(prop)
 
@@ -135,6 +141,7 @@ def main(
         content, _ = process_arguments(filenames)
         records = content.get("records", [content]) if isinstance(content, dict) else content
         return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
+    # Keep the input filename so geometry paths and diagnostics refer to the user's YAML.
     content, content_file= ( process_arguments(filenames)
                             if len(filenames)>0 else (None, None) )
     func=get_url_func(prop)
@@ -152,6 +159,7 @@ def main(
         compounds=load_pubchem_data(inchi_keys)
         kwargs=dict(records=compounds)
     elif prop==Conformation:
+        # Accept either a YAML list or the same list under a records key.
         records=[]
         if content is None:
             exit(f"No content provided, nothing todo.")
@@ -163,14 +171,28 @@ def main(
             records+=content['records']
 
 
+        # Several geometry records can share one parent compound and one PubChem lookup.
         inchikey_to_inchi={}
+        geometry_sources = {}
+        report = PopulationWarningReport()
+        default_charge = []
+        default_multiplicity = []
+        invalid_records = []
+        mismatches = {"major": [], "minor": []}
         rec_ref=[]
-        for rec in records:
-            try:
-                rec_ref+=[ Conformation(**rec) ]
-            except Exception as ex: 
+        for record_number, rec in enumerate(records, start=1):
+            source = f"{content_file} record {record_number}"
+            # Inline ORM records already carry the parent ID. Geometry-file records need RDKit.
+            if not isinstance(rec, dict) or "coordinates" in rec or "geometry" not in rec:
+                try:
+                    rec_ref.append(Conformation(**rec))
+                except Exception as ex:
+                    invalid_records.append(f"{source}: {ex}")
+                continue
+            else:
                 from qcp_objects.objects.properties import geometry as geom_geom
                 class conf_data(myBaseModel):
+                    """Resolve a geometry file relative to its population YAML and load it on demand."""
                     inchikey: str='auto'
                     geometry: str # Supposed to be a file
                     charge: int|None=None
@@ -187,44 +209,58 @@ def main(
                             data['geometry']=os.path.expandvars(data['geometry'])
                         super().__init__(**data)
                     @property
-                    def processed_inchikey(self):
-                        inchi, inchikey=auto_inchi(geom=self.processed_geometry)
-                        if self.inchikey.lower()=='auto':
-                            return inchikey
-                        else:
-                            if inchikey!=self.inchikey:
-                                warn(f"Provided inchikey \'{self.inchikey}\' does not match generated inchikey \'{inchikey}\' (inchi={inchi}) from geometry through rdkit (very usual) !")
-                            return self.inchikey
-                    @property
                     def processed_geometry(self):
                         if self._geometry is None:
                             if self.charge is None:
                                 self.charge=0
-                                warn(f"Setting default charge 0 for {self.geometry}")
+                                default_charge.append(f"{source} ({self.geometry})")
                             if self.multiplicity is None:
                                 self.multiplicity=1
-                                warn(f"Setting default multiplicity 1 for {self.geometry}")
+                                default_multiplicity.append(f"{source} ({self.geometry})")
 
                             self._geometry=geom_geom(self.geometry, charge=self.charge, multiplicity=self.multiplicity)
                         self._geometry.units.LENGTH='BOHR'
                         return self._geometry
 
-                    def to_conf_model(self):
-                        return Conformation(
-                            compound_id=self.processed_inchikey,
-                            coordinates=self.processed_geometry.coordinates.reshape(-1),
-                            elements=self.processed_geometry.atom_types,
-                        )
                 try:
-                    conf=conf_data(**rec, source_file=content_file)
-                    rec_ref+=[ conf.to_conf_model() ]
-                except Exception as ex:
-                    raise Exception(f"Could not generate record for {rec}: {ex}")
-                inchikey_to_inchi.update( dict([ tuple([
-                    conf.processed_inchikey, auto_inchi(geom=conf.processed_geometry)[0]
-                    ]) ])  ) # needs to be reveresed
+                    # Derive both identifiers once from the geometry used for population.
+                    conf = conf_data(**rec, source_file=content_file)
+                    geom = conf.processed_geometry
+                    inchi, generated_key = auto_inchi(geom=geom)
 
-        # inchis=[ r.compound_id for r in rec_ref ]
+                    # RDKit reads angstroms. Store the coordinates in the database's bohr units.
+                    geom.units.LENGTH = "BOHR"
+                    key = generated_key if conf.inchikey.lower() == "auto" else conf.inchikey
+                    rec_ref.append(Conformation(compound_id=key, coordinates=geom.coordinates.reshape(-1),
+                                                elements=geom.atom_types))
+                except Exception as ex:
+                    invalid_records.append(f"{source} ({rec.get('geometry')}): {ex}")
+                    continue
+
+                # The first InChIKey block encodes the molecular skeleton.
+                source = f"{content_file} record {record_number} ({conf.geometry})"
+                if key != generated_key:
+                    same_connectivity = key.partition("-")[0] == generated_key.partition("-")[0]
+                    severity = "minor" if same_connectivity else "major"
+                    mismatches[severity].append(f"{source}: supplied {key}, RDKit {generated_key} ({inchi})")
+
+                # Keep the geometry locations for any subsequent PubChem lookup errors.
+                inchikey_to_inchi[key] = inchi
+                geometry_sources.setdefault(key, []).append(source)
+
+        # Report default values and each mismatch severity once before the lookups.
+        report.write("Assumed charge 0", default_charge)
+        report.write("Assumed multiplicity 1", default_multiplicity)
+        for severity, comparison in (("major", "differs"), ("minor", "matches")):
+            report.write(f"{severity.upper()} RDKit InChIKey mismatches (connectivity block {comparison})",
+                         mismatches[severity])
+
+        if invalid_records:
+            report.write("Invalid conformation records", invalid_records)
+            raise ValueError(f"Population aborted for {len(invalid_records)} invalid conformation records. "
+                             f"Details in {report.path}")
+
+        # Create missing parent compounds before posting any child conformations.
         from receiver.get_request import get_row
         entries=get_row(address, 'compound', ids=list(set(inchikey_to_inchi.keys())) )
         existing_inchis=[ r[get_primary_key_name(Compound)] for r in json.loads(entries['json'])['record'] ]
@@ -232,7 +268,8 @@ def main(
 
         from .populate_extension import load_pubchem_data
         if len(missing_inchis)>0:
-            compounds=load_pubchem_data(missing_inchis, inchi_mapper=inchikey_to_inchi)
+            compounds=load_pubchem_data(missing_inchis, inchi_mapper=inchikey_to_inchi, sources=geometry_sources,
+                                       report=report)
 
 
             opts, json_content= get_url_func(Compound)(records=compounds)
@@ -290,6 +327,7 @@ def main(
         raise Exception(f"No case implemented for handling property {property}")
 
     
+    # Each table's URL helper separates the query parameters from the JSON body.
     opts, json_content= func(**kwargs)
     if force and prop in (Wave_Function, Molecular_Polarizability):
         opts["force"] = True
