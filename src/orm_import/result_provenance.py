@@ -38,10 +38,15 @@ def upgrade_version_table(session: Session):
         connection.exec_driver_sql("ALTER TABLE qcpapi_version ADD COLUMN first_used FLOAT")
 
 
-def register_server_version(session: Session, version: str, orm_version: str) -> str:
+def server_version_key(version: str, package_name: str) -> str:
     # Tagged releases can omit the Git hash in their version string.
-    api_key = get_version_hash(version, "running qcpAPI") if "+" in version else version
-    orm_key = get_version_hash(orm_version, "running qcp_orm") if "+" in orm_version else orm_version
+    return get_version_hash(version, package_name) if "+" in version else version
+
+
+def register_server_version(session: Session, version: str, orm_version: str) -> str:
+    # Use the same version identifiers for startup checks and result provenance.
+    api_key = server_version_key(version, "running qcpAPI")
+    orm_key = server_version_key(orm_version, "running qcp_orm")
     key = f"{api_key}:{orm_key}"
 
     # A returning version pair keeps its first accepted startup timestamp.

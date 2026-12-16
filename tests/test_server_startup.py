@@ -87,6 +87,32 @@ def test_accept_migrated_db_without_qcp_meta(tmp_path, monkeypatch, choice):
         engine.dispose()
 
 
+def test_startup_compares_an_old_release_with_a_development_build(tmp_path, monkeypatch):
+    # Start once with release versions so the database records the old build.
+    monkeypatch.setattr(qcpAPI, "__version__", "0.1.0")
+    monkeypatch.setattr(qcp_orm, "__version__", "0.3.0")
+    startup_input = Mock(return_value="y")
+    app = app_setup(tmp_path / "old.db", qcAPI_storage_info(storage_root_directory=str(tmp_path)),
+                    startup_input=startup_input)
+
+    async def start_app():
+        async with app.router.lifespan_context(app):
+            pass
+
+    asyncio.run(start_app())
+    startup_input.assert_not_called()
+
+    # Reopen with a different API build and the same ORM release.
+    monkeypatch.setattr(qcpAPI, "__version__", "0.1.1.dev1+g1234567")
+    asyncio.run(start_app())
+
+    startup_input.assert_called_once()
+    prompt = startup_input.call_args.args[0]
+    assert "qcpAPI_version: database has 0.1.0, current code has 1234567" in prompt
+    assert "qcp_orm_version" not in prompt
+    assert app.state.version_key == "1234567:0.3.0"
+
+
 def test_startup_timeout_pauses_for_metadata_prompts(tmp_path, monkeypatch):
     db_file = tmp_path / "migrated.db"
     engine = create_engine(f"sqlite:///{db_file}")

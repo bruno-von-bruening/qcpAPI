@@ -42,7 +42,7 @@ from server_internal.get.info import info_functions
 
 from util.config import load_server_config, qcAPI_server_config, qcAPI_storage_info
 import os
-from orm_import.result_provenance import register_server_version, upgrade_version_table
+from orm_import.result_provenance import register_server_version, server_version_key, upgrade_version_table
 from orm_import.database_declaration import Meta
 
 from util.environment import get_qcpAPI_home
@@ -154,8 +154,6 @@ def app_setup(db_file, storage_info, *, startup_input=None):
                 raise Exception(f"Error: more than one meta table entry found ({len(old_meta)}). There should be only one.")
             # The current meta should agree with the stored one! (otherwise we need complex migrations etc)
             else:
-                from qcp_versioning.helper import get_version_hash
-
                 stored_meta = old_meta[0]
                 excluded_fields = {"created_on", "last_updated", "id", "other_info"}
                 write_api_version = False
@@ -178,18 +176,19 @@ def app_setup(db_file, storage_info, *, startup_input=None):
                     excluded_fields.add("qcpAPI_version")
                     write_api_version = choice == "w"
 
-                def compare(meta1,meta2):
-                    di1, di2 = [meta.model_dump(exclude=excluded_fields) for meta in (meta1, meta2)]
-                    disagreements=dict()
-                    for key in di1.keys():
-                        try:
-                            one,two=[ get_version_hash(x[key],key) for x in [di1,di2] ]
-                        except Exception as ex:
-                            raise Exception(f"Could not get version hash for meta field {key}: {ex}") from ex
-                        if one!=two:
-                            disagreements[key]=(one, two)
-                    return disagreements
-                disagreements=compare(stored_meta, current_meta)
+                # Compare Git revisions where available and release versions otherwise.
+                stored_fields = stored_meta.model_dump(exclude=excluded_fields)
+                current_fields = current_meta.model_dump(exclude=excluded_fields)
+                disagreements = {}
+                for field, stored_version in stored_fields.items():
+                    try:
+                        stored_key = server_version_key(stored_version, field)
+                        current_key = server_version_key(current_fields[field], field)
+                    except Exception as ex:
+                        raise ValueError(f"Could not compare versions for meta field {field}: {ex}") from ex
+                    if stored_key != current_key:
+                        disagreements[field] = (stored_key, current_key)
+
                 if len(disagreements)>0:
                     msg="Meta table entry differs from current code version."
                     for key in disagreements.keys():
@@ -203,7 +202,7 @@ def app_setup(db_file, storage_info, *, startup_input=None):
                         print("User confirmed: continuing with this database.")
 
                 if write_api_version:
-                    get_version_hash(current_meta.qcpAPI_version, "running qcpAPI")
+                    server_version_key(current_meta.qcpAPI_version, "running qcpAPI")
                     result = session.exec(
                         update(Meta)
                         .where(
