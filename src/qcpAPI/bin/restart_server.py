@@ -1,35 +1,46 @@
+"""Send a restart request to a running qcpAPI server."""
 
-# sent restart signal to server (restart should be handled by major run server process as its received)
+from argparse import ArgumentParser
+from http import HTTPStatus
 
-from . import *
+import requests
 
-from .wrapper import process_argv, process_client_args, add_client_args
+from util.config import load_server_config
 
-def main_restart(server_address:str):
-    import requests
-    from http import HTTPStatus
 
-    url=f"{server_address}/restart_server"
+def main_restart(server_address: str):
+    # Send the POST directly so a successful response acknowledges the request.
+    if "://" not in server_address:
+        server_address = f"http://{server_address}"
+    url = f"{server_address.rstrip('/')}/restart_server"
     try:
-        resp=requests.post(url)
-    except Exception as ex:
-        raise Exception(f"Error connecting to server at {server_address} to send restart command: {ex}")
+        response = requests.post(url, timeout=6)
+    except requests.RequestException as error:
+        raise RuntimeError(f"Could not request restart at {server_address}. {error}") from error
 
-    if resp.status_code != HTTPStatus.OK:
-        raise Exception(f"Error response from server at {server_address} when sending restart command: {resp.status_code} {resp.text}")
-    else:
-        print(f"Restart command sent to server at {server_address} successfully.")
+    if response.status_code != HTTPStatus.OK:
+        raise RuntimeError(f"Restart request to {server_address} failed ({response.status_code}). {response.text}")
+    print(f"Restart requested at {server_address}.")
 
-@validate_call
-@process_argv
-def main(argv:Namespace|List[str]):
-    description="Send restart command to server"
-    epilog=None
-    prog=None
-    par=ArgumentParser(description=description, epilog=epilog, prog=prog, formatter_class=argparse.RawDescriptionHelpFormatter,)
-    add_client_args(par)
 
-    args=par.parse_args(argv)
-    server_address, config_file=process_client_args(args)
-    
-    main_restart(server_address)
+def main(argv=None):
+    # Require either a remote address or a server configuration file.
+    parser = ArgumentParser(prog="qcp_api restart", description="Request a graceful qcpAPI server restart")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--address", "-a", help="Address of the running server")
+    target.add_argument("--config", "-c", help="Server YAML configuration file")
+    args = parser.parse_args(argv)
+
+    # A wildcard bind address in a local config must be reached through loopback.
+    address = args.address
+    if args.config:
+        config = load_server_config(args.config)
+        if config.host is None or config.port is None:
+            parser.error("The server config must specify host and port")
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(config.host, config.host)
+        address = f"http://[{host}]:{config.port}" if ":" in host else f"http://{host}:{config.port}"
+
+    try:
+        main_restart(address)
+    except RuntimeError as error:
+        parser.exit(1, f"{error}\n")

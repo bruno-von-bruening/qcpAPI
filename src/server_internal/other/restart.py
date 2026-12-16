@@ -1,43 +1,21 @@
-from . import *
+"""Schedule a graceful restart after the HTTP response is sent."""
 
-from fastapi import BackgroundTasks
-from fastapi.responses import JSONResponse
-
-import threading
-restart_flag = threading.Event()
+from fastapi import BackgroundTasks, FastAPI, HTTPException
+from http import HTTPStatus
 
 
-class RestartRequest(Exception):
-    """Silent restart trigger for supervisor loop."""
-    def __init__(self, message=None):
-        self.message = message or "Server restart requested"
+def add_restart_function(app: FastAPI):
+    def trigger_restart(server, restart_requested):
+        # Record the reason before shutdown can finish and wake the launcher.
+        restart_requested.set()
+        server.should_exit = True
 
-    def __str__(self):
-        return self.message
-
-
-def trigger_restart(server):
-    server.should_exit = True
-    #restart_flag.set()
-    print(">>> [RESTART] Restart requested by client")
-    #raise Exception()
-    # raise Exception('test')
-    # print("Triggering server restart...")
-    # raise RestartRequest("Restart requested by client")
-
-def add_restart_function(app, SessionDep):
-    # @app.exception_handler(RestartRequest)
-    # async def restart_exception_handler(request: Request, exc: RestartRequest):
-    #     # Print a neat message to server log
-    #     print(f">>> [RESTART] {exc}")
-    #     # Return a clean JSON response to the client
-    #     raise Exception()
     @app.post("/restart_server")
-    async def restart(
-        background_tasks: BackgroundTasks,
-    ):
-        """Raise server restart signal to main server process"""
-        server=app.state.server
-        background_tasks.add_task(trigger_restart, server)
-        return {"message":"Restart signal sent to server"}
-        # background_tasks.add_task(trigger_restart)
+    async def restart(background_tasks: BackgroundTasks):
+        # Embedded app instances have no launcher to bring them back.
+        restart_requested = getattr(app.state, "restart_requested", None)
+        if restart_requested is None:
+            raise HTTPException(HTTPStatus.SERVICE_UNAVAILABLE, "Start the server with qcp_api run to enable restart")
+
+        background_tasks.add_task(trigger_restart, app.state.server, restart_requested)
+        return {"message": "Restart signal sent to server"}

@@ -1,9 +1,16 @@
 import asyncio
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
 import time
 from unittest.mock import Mock
 
 import pytest
+import requests
 from sqlmodel import Session, SQLModel, create_engine
+import yaml
 
 import qcpAPI
 import qcp_orm
@@ -155,3 +162,50 @@ def test_startup_timeout_pauses_for_metadata_prompts(tmp_path, monkeypatch):
     assert len(prompts) == 2
     assert "[w/i/a]" in prompts[0]
     assert "qcp_orm_version" in prompts[1]
+
+
+def test_restart_cli_reloads_config_and_rebinds_port(tmp_path):
+    # Start the public launcher with a wildcard bind and an isolated database.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    address = f"http://127.0.0.1:{port}"
+    config = tmp_path / "server.yaml"
+    settings = {
+        "host": "0.0.0.0", "port": port, "database_file": str(tmp_path / "first.db"),
+        "storage_info": {"storage_root_directory": str(tmp_path)},
+    }
+    config.write_text(yaml.safe_dump(settings))
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (str(src), os.getenv("PYTHONPATH"))))}
+    cli = [sys.executable, "-B", "-m", "qcpAPI"]
+    log_path = tmp_path / "server.log"
+    with log_path.open("w") as log:
+        server = subprocess.Popen([*cli, "run", "-c", str(config)], stdout=log, stderr=log, env=env)
+
+        def wait_ready(database):
+            # The new database proves that the response came from the replacement app.
+            deadline = time.monotonic() + 15
+            while server.poll() is None and time.monotonic() < deadline:
+                if database.exists():
+                    try:
+                        if requests.get(address, timeout=0.5).ok:
+                            return
+                    except requests.RequestException:
+                        pass
+                time.sleep(0.05)
+            pytest.fail(log_path.read_text())
+
+        try:
+            wait_ready(Path(settings["database_file"]))
+            for filename, target in (("second.db", ["-c", str(config)]), ("third.db", ["-a", address])):
+                database = tmp_path / filename
+                settings["database_file"] = str(database)
+                config.write_text(yaml.safe_dump(settings))
+                result = subprocess.run([*cli, "restart", *target], env=env, capture_output=True, text=True, timeout=10)
+                assert result.returncode == 0, result.stderr
+                wait_ready(database)
+            assert (tmp_path / "first.db").exists()
+        finally:
+            server.terminate()
+            server.wait(timeout=10)

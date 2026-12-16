@@ -145,6 +145,10 @@ With the configs setup the server can be started as:
   qcp_api run -c config.yaml
 ```
 
+Request a restart of a running server with `qcp_api restart -c config.yaml`.
+The launcher finishes shutdown, reloads the configuration, and starts a fresh
+server instance in the same process.
+
 ### Populating the server
 The population script is called through
 ```bash

@@ -1,5 +1,6 @@
 import datetime, copy
-from time import monotonic
+from threading import Event
+from time import monotonic, sleep
 import yaml, sys
 import uuid
 from typing import Annotated
@@ -97,7 +98,7 @@ def make_app_functions(app, SessionDep, storage_info):
     info_functions(app, SessionDep)
 
     from server_internal.other.restart import add_restart_function
-    add_restart_function(app, SessionDep)
+    add_restart_function(app)
 
 
     return app
@@ -251,7 +252,11 @@ def app_setup(db_file, storage_info, *, startup_input=None):
             session.commit()
 
         delete_all_workers()
-        yield
+        # Release the old connection pool before the launcher starts another instance.
+        try:
+            yield
+        finally:
+            engine.dispose()
 
     # SQL session
     engine=start_engine(db_file)
@@ -271,7 +276,7 @@ def app_setup(db_file, storage_info, *, startup_input=None):
 
 import uvicorn
 @contextlib.contextmanager
-def start_server(config:pdtc_file|qcAPI_server_config): # -> uvicorn.Server:
+def start_server(config: pdtc_file | qcAPI_server_config, *, restart_requested: Event | None = None):
     if isinstance(config, str):
         try:
             config=load_server_config(config)
@@ -282,13 +287,7 @@ def start_server(config:pdtc_file|qcAPI_server_config): # -> uvicorn.Server:
     try:
         import uvicorn
         from uvicorn import Config
-        import contextlib
         import threading
-        import time
-        import uvicorn
-
-        from fastapi import FastAPI
-        from typing import Generator
 
         startup_deadline = 0.0
 
@@ -325,13 +324,15 @@ def start_server(config:pdtc_file|qcAPI_server_config): # -> uvicorn.Server:
                     deadline = startup_deadline
                     if deadline is not None and now > deadline:
                         raise RuntimeError("Timed out waiting for server to start.")
-                    time.sleep(0.05)
+                    sleep(0.05)
 
                 return thread
 
         server = Server(config=conf)
 
+        # The route can restart only a server owned by the launcher loop.
         app.state.server = server
+        app.state.restart_requested = restart_requested
         thread = server.run_in_thread()
         try:
             yield thread
@@ -348,32 +349,15 @@ def start_server(config:pdtc_file|qcAPI_server_config): # -> uvicorn.Server:
     except Exception as ex:
         raise Exception(f"Error starting server: {ex}")
 
-# @val_call
-def main(config:pdtc_file|qcAPI_server_config): # -> uvicorn.Server:
-    """ Starts the server """
-    import time
-    with start_server(config):
-        while True:
-            time.sleep(1)
-
-    # def start_server():
-
-    #     import threading
-    #     thread = threading.Thread(target=uvicorn.run, args=(app,), kwargs={"port": config.port, "host": config.host})
-    #     thread.start()
-    #     try:
-    #         while not self.started:
-    #             time.sleep(0.001)
-    #         yield
-    #     finally:
-    #         uvicorn.should_exit = True
-    #         thread.join()
-
-    # def restart_server():
-    #     # POSSIBLE: track how many restarts have been done and avoid infinite loops
-    #     print("Restarting server... (will be replace current process if succesful)")
-    #     try:
-    #         os.execv(sys.executable, [sys.executable] + sys.argv)
-    #     except Exception as ex:
-    #         raise Exception(f"Error restarting server: {ex}")
+def main(config: pdtc_file | qcAPI_server_config):
+    """Serve until the launcher is stopped, restarting on request."""
+    restart_requested = Event()
+    while True:
+        # Re-read file-based configuration and finish teardown before rebinding.
+        restart_requested.clear()
+        with start_server(config, restart_requested=restart_requested) as thread:
+            while thread.is_alive():
+                sleep(0.1)
+        if not restart_requested.is_set():
+            return
 
