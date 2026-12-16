@@ -4,10 +4,31 @@ from shutil import copyfile
 
 import requests
 import yaml
+from sqlmodel import Session, SQLModel, create_engine
 
-from orm_import.database_declaration import ElectrostaticPartitioning
+from orm_import.database_declaration import Compound, Conformation, ElectrostaticPartitioning
 from qcpAPI.bin.populate import main
+from server_internal.populate.populate import populate_main
 from test_hirshfeld_workflow import get_record, populate_wave_function, run_cli, version_only_worker, workflow_server
+
+
+def test_conformation_population_counts_existing_rows_once():
+    # Vary the bond length so each input has a distinct geometry ID.
+    records = [{"compound_id": "hydrogen", "elements": ["H", "H"],
+                "coordinates": [[0, 0, 0], [0, 0, 0.7 + i / 1000]]} for i in range(85)]
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        # Populate the first 72 geometries before submitting the whole batch.
+        compound = {"inchikey": "hydrogen", "elements": ["H", "H"], "bonds": [{"aid1": 1, "aid2": 2, "order": 1}]}
+        populate_main(Compound, session, json={"records": [compound]})
+        first = populate_main(Conformation, session, json={"records": records[:72]})
+        result = populate_main(Conformation, session, json={"records": records})
+
+        # The counters and omitted IDs describe the same existing rows.
+        assert result["counts"]["already_there"] == 72
+        assert result["counts"]["populated"] == 13
+        assert sorted(result["ids"]["omitted"]) == sorted(first["ids"]["succeeded"])
 
 
 def populate_water_from_example(tmp_path, monkeypatch, capsys, address, config):

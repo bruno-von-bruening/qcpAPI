@@ -89,10 +89,8 @@ def _populate_prepared_rows(
 
     prim_name = get_primary_key_name(object)
     records_in_format=parse_records(records)
+    # Discover existing IDs here and count each input when it is skipped below.
     tracker.id_tracker=identify_existing_records(records_in_format, tracker.id_tracker)
-
-    for id in tracker.id_tracker.omitted:
-        tracker.counter.already_there+=1
 
     try:
         from sqlalchemy import UniqueConstraint
@@ -159,7 +157,7 @@ def _populate_prepared_rows(
             max_len=max( len(k) for k in to_print.keys() )
 
             return [
-                f"Populated {object.__name__} for {len(records_in_format)} provided entries (took {timing:.2f} [s]) (only mentioning where > 0):",
+                f"Populated {object.__name__} for {len(records)} provided entries (took {timing:.2f} [s]) (only mentioning where > 0):",
                 #f"New entries: {tracker.counter.populated}",
                 #f"Already existing entries: {tracker.counter.already_there}",
                 #f"Prerequisites not met: {tracker.counter.prerequisites_not_met}",
