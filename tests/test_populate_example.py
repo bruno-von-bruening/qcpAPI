@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile
 
@@ -74,6 +75,16 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
         stored = get_record(address, ElectrostaticPartitioning.__name__, wave_function_id=wave_function_id)
         assert stored["code_tag"] == "fixture_producer@1.0"
         assert stored["method"] == record["method"] and json.loads(stored["settings"]) == record["settings"]
+
+        # New schemas expose a plain hexadecimal lookup for canonical settings.
+        if "settings_hash" in ElectrostaticPartitioning.model_fields:
+            expected = sha256(stored["settings"].encode()).hexdigest()[:32]
+            assert stored["settings_hash"] == expected
+            url = f"{address}/get/{ElectrostaticPartitioning.__name__}"
+            for digest, rows in ((expected, [stored]), ("0" * 32, [])):
+                response = requests.get(url, params={"ids": "all", "settings_hash": digest}, timeout=10)
+                response.raise_for_status()
+                assert json.loads(response.json()["json"])["record"] == rows
 
         # Both CamCASP methods share a producer even when requested in the same file.
         methods = tmp_path / "camcasp.yaml"

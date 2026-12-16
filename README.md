@@ -63,6 +63,14 @@ existing job differs only in its producer or setup tag, the command reports how
 many entries it omitted. Pass `--force` to add the requested variant. Repeating
 the same request reuses the existing job, including when `--force` is set.
 
+With a qcp_orm schema that includes `settings_hash`, the partitioning response
+includes a 32-character hexadecimal identifier derived from canonical settings.
+Use it to find jobs with the same settings across wavefunctions and grids.
+
+```bash
+curl 'http://localhost:8000/get/ElectrostaticPartitioning?ids=all&settings_hash=44136fa355b3678a1146ad16f7e8649e'
+```
+
 #### Conformation coordinates
 
 When a geometry is imported as a `Conformation`, the database preserves atom order

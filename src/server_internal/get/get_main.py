@@ -73,9 +73,9 @@ def get_object(
     try:
         messanger.start_timing()
 
-        query_seed=filter_db_query(object_table, filters)
-        
-        query=query_seed.where(get_primary_key(object_table).in_(ids))
+        query = filter_db_query(object_table, filters)
+        if "all" not in ids:
+            query = query.where(get_primary_key(object_table).in_(ids))
         results=session.exec(query).all()
         for i,r in enumerate(results):
             if issubclass(type(r), BaseModel):

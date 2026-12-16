@@ -14,6 +14,7 @@ def get_functions(app, SessionDep):
         links       : List[str]=Query([]),
         filters     : List[str]=Query([]),
         ids         : List[str|int]=Query(None),
+        settings_hash: str | None = Query(None, pattern=r"^[0-9a-f]{32}$"),
     ):
 
         messanger=message_tracker()
@@ -34,6 +35,14 @@ def get_functions(app, SessionDep):
                 object_table=get_object_for_tag(object)
                 the_link_tabs    = [ get_object_for_tag(y) for y in links ]
 
+                # Allow a plain hash query without the JSON quoting of generic filters.
+                if settings_hash is not None:
+                    if object_table is not ElectrostaticPartitioning or "settings_hash" not in object_table.model_fields:
+                        raise ValueError("Settings hash lookup requires the updated ElectrostaticPartitioning table")
+                    if "settings_hash" in filters and filters["settings_hash"] != settings_hash:
+                        raise ValueError("Conflicting settings_hash filters")
+                    filters["settings_hash"] = settings_hash
+
                 # Check ids
                 if ids is [] or ids is None:
                     raise Exception(f"Provided empty ids!")
@@ -50,10 +59,6 @@ def get_functions(app, SessionDep):
                     }
                     return {**messanger.dump(), 'json': json.dumps(data)}
 
-                if 'all' in ids:
-                    ids=session.exec(
-                        select( get_primary_key(object_table))
-                    ).all()
             except Exception as ex: raise HTTPException(HTTPStatus.BAD_REQUEST, f"Probelm in preprocessing provided argument: {analyse_exception(ex)}")        
             messanger.stop_timing('Preparation')
 
