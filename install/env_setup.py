@@ -44,9 +44,12 @@ def command_output(*args):
 def worker_pin(name, settings):
     repository, _ = RECIPES[name]
     version = settings.get("expected_version")
+    revision = env_entry(**settings).expected_revision
+    if revision:
+        return f"git+ssh://git@github.com/bruno-von-bruening/{repository}.git@{revision}"
 
     if not version or "+g" not in version:
-        raise ValueError(f"{repository} needs a package version containing its Git commit, got {version!r}")
+        raise ValueError(f"{repository} needs expected_revision or a version containing its Git commit")
 
     # Use the environment exporter's URL builder, including its dirty-build warning.
     return generate_remote("git+ssh://git@github.com/bruno-von-bruening", repository, version=version)
@@ -192,6 +195,12 @@ def update_env_setup(path):
 
         print(f"[LOC] {name} reports {version}")
         if settings.get("expected_version") != version:
+            # A plain release version cannot identify a new recipe's commit.
+            if settings.get("expected_revision"):
+                print(f"ERROR: [LOC] {name}: update expected_version and expected_revision together "
+                      f"before generating a recipe for {version}", file=sys.stderr)
+                failed = True
+                continue
             settings["expected_version"] = version
             changed = True
 

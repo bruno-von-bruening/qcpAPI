@@ -1,4 +1,4 @@
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 from . import *
 
@@ -87,6 +87,7 @@ class env_entry(BaseModel):
     python_env: str
     script: List[str]
     expected_version: str | None = None
+    expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
 
     def __init__(self,*args, **kwargs):
         if 'script' in kwargs.keys():

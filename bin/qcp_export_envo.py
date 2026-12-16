@@ -78,10 +78,16 @@ def check_environment(path, names):
     if find_spec("qcp_global_utils.git_hooks") is not None:
         from qcp_global_utils.git_hooks import check_recipe, installed_conda_packages
 
-        issues = check_recipe(path, str(path), prefix, installed_conda_packages(prefix), MAIN_PKG, {})
+        installed = installed_conda_packages(prefix)
+        issues = check_recipe(path, str(path), prefix, installed, MAIN_PKG, {})
+        # Older shared checks reject bare Conda package names containing dots.
+        dotted_name_issue = re.escape(str(path)) + r": unsupported Conda dependency spec: ([\w-]+(?:\.[\w-]+)+)"
         for issue in issues:
+            match = re.fullmatch(dotted_name_issue, issue)
+            if match and match[1] in installed:
+                continue
             print(f"ERROR: [LOC] {issue}", file=sys.stderr)
-        failed = bool(issues)
+            failed = True
 
     # Locate each custom Git pin in the recipe's pip requirements.
     requirements = [item for dep in recipe["dependencies"] if isinstance(dep, dict) for item in dep.get("pip", [])]

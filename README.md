@@ -42,7 +42,9 @@ The generated pip URL and the pre-push check still require the commit online.
 
 Run `python install/env_setup.py check` from the qcpAPI environment to compare
 installed executables with the recorded versions. Use `-c <config.yaml>` to
-check the producers configured on a particular machine. The checker exits
+check the producers configured on a particular machine. For a new tagged
+worker release, update `expected_version` and the full `expected_revision` in
+`install/env_setup.yaml` together, then regenerate the worker recipes. The checker exits
 with status 1 on a mismatch or an unavailable executable. Before submission,
 `populate` checks only the configured producers for the requested property. For
 example, wave functions use `run_psi4`, electrostatic partitioning can use Horton

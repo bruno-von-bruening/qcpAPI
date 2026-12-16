@@ -1,3 +1,4 @@
+from pathlib import Path
 import sys
 import warnings
 
@@ -76,3 +77,19 @@ def test_worker_config_rejects_old_version_key():
 
     with pytest.raises(ValidationError, match="version"):
         env_entry(python_env="worker", script="worker.py", version="1")
+
+
+def test_generated_worker_recipes_use_registered_git_pins(monkeypatch):
+    from runpy import run_path
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / "tools"))
+    from check_dependencies import worker_recipe
+
+    generator = run_path(str(root / "install" / "env_setup.py"))
+    registry = yaml.safe_load((root / "install" / "env_setup.yaml").read_text())["environment"]
+    recipes = [(path, yaml.safe_load(path.read_text())) for path in (root / "install" / "run_envos").glob("*.yaml")]
+    for name, entry in registry.items():
+        _, remote, revision, commit, _ = worker_recipe(recipes, name, entry)
+        assert commit.startswith(revision)
+        assert generator["worker_pin"](name, entry) == f"git+{remote}@{revision}"

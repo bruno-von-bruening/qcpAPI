@@ -50,6 +50,7 @@ def test_read_only_recipe_check(exporter, tmp_path, monkeypatch, capsys):
     # Model a Git installation without a retained source checkout.
     prefix = tmp_path / "qcpAPI_restore-run"
     (prefix / "conda-meta").mkdir(parents=True)
+    (prefix / "conda-meta/ruamel.json").write_text(json.dumps({"name": "ruamel.yaml", "version": "0.18.16"}))
     monkeypatch.setattr(sys, "prefix", str(prefix))
     recipe = tmp_path / "recipe.yaml"
     package = SimpleNamespace(version="1.0+g1234567", read_text=lambda key: None)
@@ -58,7 +59,7 @@ def test_read_only_recipe_check(exporter, tmp_path, monkeypatch, capsys):
         from qcp_global_utils import git_hooks
 
         monkeypatch.setattr(git_hooks.metadata, "distribution", lambda name: package)
-    data = {"name": prefix.name, "dependencies": [{"pip": ["git+https://example.org/qcp_orm.git@1234567"]}]}
+    data = {"name": prefix.name, "dependencies": ["ruamel.yaml", {"pip": ["git+https://example.org/qcp_orm.git@1234567"]}]}
     contents = yaml.safe_dump(data)
     recipe.write_text(contents)
     assert exporter.check_environment(recipe, ["qcp_orm"]) == 0

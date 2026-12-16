@@ -95,15 +95,16 @@ def worker_recipe(recipes, worker, entry):
     if source is None:
         raise ValueError(f"{path}: missing pinned upstream recipe URL")
     repo, commit, filename = source.groups()
-    revision = re.search(r"\+g([0-9a-f]+)(?:\.|$)", entry["expected_version"])
-    if not revision or not commit.startswith(revision[1]):
+    recorded = re.search(r"\+g([0-9a-f]+)(?:\.|$)", entry["expected_version"])
+    revision = entry.get("expected_revision") or (recorded[1] if recorded else None)
+    if not revision or not commit.startswith(revision):
         raise ValueError(f"{worker}: upstream commit {commit} differs from {entry['expected_version']}")
-    pin = f"git+ssh://git@github.com/{repo}.git@{revision[1]}"
+    pin = f"git+ssh://git@github.com/{repo}.git@{revision}"
     pins = (pin, pin.replace("git+ssh://git@", "git+https://"))
     if not any(package.split("#")[0] in pins for package in pip_requirements(recipe)):
         raise ValueError(f"{path}: missing {pin}")
 
-    return path, f"ssh://git@github.com/{repo}.git", revision[1], commit, filename
+    return path, f"ssh://git@github.com/{repo}.git", revision, commit, filename
 
 
 def check_git(remote, revisions, temporary):
