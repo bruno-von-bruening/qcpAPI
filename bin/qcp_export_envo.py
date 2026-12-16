@@ -3,6 +3,7 @@
 import argparse
 from contextlib import redirect_stdout
 from importlib.metadata import distribution
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import re
@@ -72,9 +73,18 @@ def check_environment(path, names):
         print(f"ERROR: {path} requires Conda environment {recipe['name']}; running Python from {prefix}", file=sys.stderr)
         return 1
 
+    # Use the shared local recipe check before qcpAPI's stricter checkout verification.
+    failed = False
+    if find_spec("qcp_global_utils.git_hooks") is not None:
+        from qcp_global_utils.git_hooks import check_recipe, installed_conda_packages
+
+        issues = check_recipe(path, str(path), prefix, installed_conda_packages(prefix), MAIN_PKG, {})
+        for issue in issues:
+            print(f"ERROR: [LOC] {issue}", file=sys.stderr)
+        failed = bool(issues)
+
     # Locate each custom Git pin in the recipe's pip requirements.
     requirements = [item for dep in recipe["dependencies"] if isinstance(dep, dict) for item in dep.get("pip", [])]
-    failed = False
     for name in names:
         try:
             pattern = rf"git\+[^#]+/{re.escape(name)}\.git@([0-9a-fA-F]{{4,64}})(?:#.*)?"

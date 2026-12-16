@@ -132,6 +132,44 @@ def check_git(remote, revisions, temporary):
     return failures
 
 
+def check_git_pins(checkpoint, remote, revisions, temporary):
+    """Probe outstanding pins in one clone and share successful hash checks across pushes."""
+    repository = remote.rsplit("/", 1)[-1].removesuffix(".git")
+    label = f"{repository} Git pins ({', '.join(sorted(revisions))})"
+    if checkpoint.directory is None:
+        return checkpoint.check("", label, check_git, remote, revisions, temporary)
+
+    # A legacy marker covers every pin and recipe checked for this remote in this snapshot.
+    remote_key = sha256(remote.encode()).hexdigest()
+    legacy = (checkpoint.directory / f"git-{remote_key}").is_file()
+    registry = checkpoint.directory.parent / "git-pins" / remote_key
+    registry.mkdir(parents=True, exist_ok=True)
+    pending = {}
+    markers = []
+    for revision, files in revisions.items():
+        # Only commit hashes are immutable. Branch names and tags get a fresh probe.
+        if re.fullmatch(r"[0-9a-fA-F]{7,64}", revision):
+            digest = sha256(json.dumps(sorted(files)).encode()).hexdigest()
+            marker = registry / f"{revision}-{digest}"
+            if legacy:
+                marker.touch()
+            if marker.is_file():
+                continue
+            markers.append(marker)
+        pending[revision] = files
+
+    if not pending:
+        progress(f"Checking {label} ... Already checked\n")
+        return []
+
+    # Publish markers only after verifying the revisions and their required upstream files.
+    failures = PushCheckpoint(None).check("", label, check_git, remote, pending, temporary)
+    if not failures:
+        for marker in markers:
+            marker.touch()
+    return failures
+
+
 def check_pip(path, recipe, indexes):
     failures = []
     # Use the worker's declared Python version when checking package candidates.
@@ -207,12 +245,9 @@ def main():
                     remote, revision = item[4:].split("#", 1)[0].rsplit("@", 1)
                     targets.setdefault(remote, {}).setdefault(revision, set())
         for remote, revisions in targets.items():
-            repository = remote.rsplit("/", 1)[-1].removesuffix(".git")
-            key = "git-" + sha256(remote.encode()).hexdigest()
-            label = f"{repository} Git pins ({', '.join(sorted(revisions))})"
-            failures.extend(checkpoint.check(key, label, check_git, remote, revisions, temporary))
+            failures.extend(check_git_pins(checkpoint, remote, revisions, temporary))
 
-        # Keep Git checks scoped to the pushed commit and environment checks scoped to recipe content.
+        # Reuse environment checks across pushes with identical recipe content.
         environments = {
             path: environment_checkpoint(checkpoint, path, "project" if path == project else f"worker-{path.name}")
             for path in recipes

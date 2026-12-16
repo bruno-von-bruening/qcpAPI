@@ -223,6 +223,9 @@ The H and O exponents in `gbasis0` come from [Table 1 of the GISA paper](https:/
 Enable the local hooks in a fresh clone with `git config core.hooksPath .githooks`.
 Activate the environment named in `install/qcpAPI_env.yaml` before committing
 (`conda activate qcpAPI_restore-run`). The pre-commit hook checks this before writing files.
+When the installed `qcp_global_utils` provides the shared Git hooks, pre-commit
+checks checkout imports and pre-push validates the local Conda recipe through
+those helpers.
 Before a commit, the refresh hook runs the project's `qcp_export_envo.py`
 in the environment named by its Conda recipe. It applies the exported Git pins
 to the recipe. For qcpAPI it then runs `install/env_setup.py generate` to
@@ -237,8 +240,10 @@ and each environment install. In a terminal, each check has a heading such as
 `Checking run_psi4 Conda environment ...`. A spinner on the line below shows the
 latest log output, then disappears as the result is appended to the heading. Redirected output uses one line per
 check. The hook prints the path to the full log at startup. On failure, the hook also prints the last few lines and blocks the push.
-The hook rechecks installed local versions on each push. Git pin checks are
-recorded under `.qcpapi-pre-push/<commit>/`. Successful pip availability checks
+The hook rechecks installed local versions on each push. Successful Git hash checks
+are recorded under `.qcpapi-pre-push/git-pins/` by remote URL, revision, and
+required upstream recipe. Later commits reuse those results. Branch and tag
+references are checked on each push. Successful pip availability checks
 and environment builds are recorded separately under
 `.qcpapi-pre-push/environments/<recipe SHA-256>/`. A qcpAPI source commit can
 reuse the qcpAPI and worker results when their YAML files are identical. Changing

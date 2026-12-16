@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import redirect_stdout
+from importlib.util import find_spec
 import os
 from pathlib import Path
 import shlex
@@ -104,6 +105,14 @@ def main():
     if Path(sys.prefix).resolve() != Path(prefix).resolve():
         python = Path(prefix) / "bin" / "python"
         os.execv(python, [str(python), *sys.argv])
+
+    # Share the import and activation checks when the installed utilities provide them.
+    if find_spec("qcp_global_utils.git_hooks") is not None:
+        from qcp_global_utils.pre_commit import check_conda_imports
+
+        run_command(["git", "diff", "--cached", "--check"])
+        if not check_conda_imports(recipe=recipe):
+            return 1
 
     print(f"\n== [LOC] Refresh dependency pins in {recipe} ({name}) ==", flush=True)
     if args.exporter.is_file():

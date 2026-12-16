@@ -1,4 +1,8 @@
 from . import *
+from functools import partial
+
+from qcp_global_utils.pydantic.pydantic import pdtc_file
+from sqlmodel import SQLModel
  
 @val_call
 def run_generic(

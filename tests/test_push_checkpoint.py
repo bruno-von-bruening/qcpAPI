@@ -20,7 +20,7 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
     worker.parent.mkdir()
     worker.write_text("name: run_psi4\ndependencies: []\n")
     monkeypatch.setattr(sys, "argv", ["checker", str(project), "--registry", str(registry)])
-    monkeypatch.setattr(checker, "worker_recipe", lambda *args: (worker, "remote", "rev", "commit", "recipe"))
+    monkeypatch.setattr(checker, "worker_recipe", lambda *args: (worker, "remote", "8554ee071", "commit", "recipe"))
 
     # Interrupt the second install after preflight and the project install have succeeded.
     calls = []
@@ -49,7 +49,7 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
 
     # Retry, repeat, change commits, then perform a manual check with no checkpoint.
     monkeypatch.setattr(checker, "install", lambda path, tmp: calls.append(path.name))
-    for key, expected in [("commit-a", [worker.name]), ("commit-a", []), ("commit-b", ["git"]), ("", all_steps)]:
+    for key, expected in [("commit-a", [worker.name]), ("commit-a", []), ("commit-b", []), ("", all_steps)]:
         monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / ".qcpapi-pre-push" / key) if key else "")
         calls.clear()
         with pytest.raises(SystemExit) as done:
@@ -64,7 +64,7 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as done:
         checker.main()
     assert done.value.code == 0
-    assert calls == ["git", "pip-psi4.yaml", worker.name]
+    assert calls == ["pip-psi4.yaml", worker.name]
 
     # Use a fresh registry to verify what each skip flag leaves pending.
     monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / "quick" / "commit"))
@@ -101,3 +101,28 @@ def test_failed_preflight_step_is_retried(tmp_path, monkeypatch):
     assert resumed.check("git", "Git pins", probe, "git", []) == []
     assert resumed.check("pip", "pip availability", probe, "pip", []) == []
     assert calls == ["git", "pip", "pip"]
+
+
+def test_git_pin_registry_tracks_remote_revision_and_recipe(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import check_dependencies as checker
+
+    # A completed legacy remote check seeds the registry from the same push snapshot.
+    first = checker.PushCheckpoint(tmp_path / "first")
+    remote = "ssh://git@example.test/run_horton.git"
+    (first.directory / ("git-" + checker.sha256(remote.encode()).hexdigest())).touch()
+    pin = {"8554ee071": {("8554ee071" + "0" * 31, "install/env.yaml")}}
+    calls = []
+    monkeypatch.setattr(checker, "check_git", lambda url, refs, tmp: calls.append((url, refs)))
+    checker.check_git_pins(first, remote, pin, tmp_path)
+    later = checker.PushCheckpoint(tmp_path / "later")
+    checker.check_git_pins(later, remote, pin, tmp_path)
+    assert calls == []
+
+    # Only new pins need probing. A new repository or recipe must be verified independently.
+    extra = {"c0ffee123": set()}
+    checker.check_git_pins(later, remote, {**pin, **extra}, tmp_path)
+    changed = {"8554ee071": {("8554ee071" + "0" * 31, "other.yaml")}}
+    checker.check_git_pins(later, remote, changed, tmp_path)
+    checker.check_git_pins(later, "other", pin, tmp_path)
+    assert calls == [(remote, extra), (remote, changed), ("other", pin)]

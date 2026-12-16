@@ -7,7 +7,10 @@ import os, shutil
 from orm_import.database_declaration import ElectrostaticPartitioning, Wave_Function
 from orm_import.qcAPI_database import RecordStatus
 
-import database_massages_util as util
+if __package__:
+    from . import database_massages_util as util
+else:
+    import database_massages_util as util
 
 
 failed_value=RecordStatus.failed.value

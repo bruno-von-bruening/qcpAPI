@@ -38,5 +38,5 @@ tests/package_docu
 /QCP_ORM_HANDOFF.md
 /TASK.md
 
-# Local pre-push registry for environment recipes and per-commit Git checks
+# Local pre-push registry for environment recipes and verified Git pins
 /.qcpapi-pre-push/

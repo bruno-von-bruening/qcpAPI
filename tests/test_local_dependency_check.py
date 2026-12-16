@@ -1,4 +1,5 @@
 import json
+from importlib.util import find_spec
 from pathlib import Path
 import subprocess
 import sys
@@ -53,6 +54,10 @@ def test_read_only_recipe_check(exporter, tmp_path, monkeypatch, capsys):
     recipe = tmp_path / "recipe.yaml"
     package = SimpleNamespace(version="1.0+g1234567", read_text=lambda key: None)
     monkeypatch.setattr(exporter, "distribution", lambda name: package)
+    if find_spec("qcp_global_utils.git_hooks") is not None:
+        from qcp_global_utils import git_hooks
+
+        monkeypatch.setattr(git_hooks.metadata, "distribution", lambda name: package)
     data = {"name": prefix.name, "dependencies": [{"pip": ["git+https://example.org/qcp_orm.git@1234567"]}]}
     contents = yaml.safe_dump(data)
     recipe.write_text(contents)
