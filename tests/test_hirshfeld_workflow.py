@@ -13,9 +13,12 @@ from tempfile import mkdtemp
 import pytest
 import requests
 import yaml
+import numpy as np
 from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
+from qcp_objects.objects.isa import Stockholder_Partitioning
 from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.qcAPI_database import RecordStatus
+from run_routines.part.run_partitioning import HORTON_MANIFESTS
 from server_external.client.util import get_python_exc_and_script
 from util.code_version import executable_version
 from util.config import load_worker_config
@@ -57,26 +60,35 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
 
     scratch = str(config.parent / "scratch")
     property_tag = "part" if checkpoint is not None else "part_nokld"
-    run_cli(config, "client", property_tag, "--method", "MBIS", "--target_dir", scratch, "--test")
+    retained = ("--keep-workdir",) if checkpoint is not None else ()
+    run_cli(config, "client", property_tag, "--method", "MBIS", "--target_dir", scratch, "--test", *retained)
     result = get_record(address, table, partitioning["id"])
     assert result["status"] == RecordStatus.succeeded, result
     if "KLD" in ElectrostaticPartitioning.model_fields:
         assert result["KLD"] is not None and math.isfinite(result["KLD"]), result
 
     # Check that the partitioning archive contains the fitted weights and run output.
-    check_completed_run(config, table)
+    check_completed_run(config, table, keep_workdir=bool(retained))
     with open_run_archive(address, table, result["id"]) as (bundle, storage_dir):
-        for filename in ("results_for_database.json", "solution.json", "horton.out", "horton.err"):
+        manifest = next(f"{storage_dir}/{name}" for name in HORTON_MANIFESTS
+                        if f"{storage_dir}/{name}" in bundle.getnames())
+        files = yaml.safe_load(bundle.extractfile(manifest))["files"]
+        solution = files["solution"]
+        for filename in ("results_for_database.json", solution, "horton.out", "horton.err"):
             assert bundle.getmember(f"{storage_dir}/{filename}").isfile()
+        assert all("tmp.files" not in Path(member.name).parts for member in bundle)
+        if checkpoint is not None:
+            density_name = Path(files["density"]).name
 
     if checkpoint is not None:
         # Read the finished KLD result and its summary through the API.
         kld_table = "KLD_calculation"
-        check_completed_run(config, kld_table)
+        check_completed_run(config, kld_table, keep_workdir=True)
         stored = get_record(address, kld_table, partitioning_id=result["id"])
         assert stored["status"] == RecordStatus.succeeded
         run_summary = get_record(address, f"{kld_table}_Run_Summary", stored["id"])
         assert run_summary["id"] == stored["id"]
+        assert "KLD reused the density checkpoint prepared by Horton." in run_summary["warnings"]
 
         # Keep generated files and omit the downloaded checkpoint.
         with open_run_archive(address, kld_table, stored["id"]) as (bundle, storage_dir):
@@ -87,6 +99,8 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
             assert all(bundle.getmember(f"{storage_dir}/{name}").isfile() for name in expected_files)
             run_config = yaml.safe_load(bundle.extractfile(f"{storage_dir}/KLD.yaml"))
             checkpoint_name = run_config["wave_function"]
+            assert Path(run_config["density_file"]).name == density_name
+            fit = Stockholder_Partitioning(**json.load(bundle.extractfile(f"{storage_dir}/solution.json")))
             checkpoint_files = {checkpoint_name, f"{checkpoint_name}.gz", f"{checkpoint_name}.xz"}
             assert not {f"{storage_dir}/{name}" for name in checkpoint_files}.intersection(bundle.getnames())
             kld = yaml.safe_load(bundle.extractfile(f"{storage_dir}/RESULTS_KLD.yaml"))
@@ -95,7 +109,16 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         # Compare the numerical result and timings with the worker's archived output.
         assert len(kld["kld_locals"]) == len(kld["kld_anisotropic"]) == 2
         assert math.isclose(kld["kld_global"], sum(kld["kld_locals"]), rel_tol=1e-9)
-        assert math.isclose(kld["kld_global"], H2_MBIS_KLD, rel_tol=1e-5)
+        assert "load_density_checkpoint" in kld["timings"] and "evaluate_density" not in kld["timings"]
+        part_dir, = Path(scratch).glob(f"{table}_*_wid-*")
+        kld_dir, = Path(scratch).glob("KLD_calculation_*_wid-*")
+        assert not list((part_dir / "tmp.files").glob(f"{Path(density_name).stem}.*"))
+        with np.load(kld_dir / run_config["density_file"], allow_pickle=False) as samples:
+            active = samples["density"] > 0
+            density = samples["density"][active]
+            trial = fit.promolecule(samples["points"][active])
+            expected = np.dot(samples["weights"][active], density * (np.log(density) - np.log(trial)))
+        assert kld["kld_global"] == pytest.approx(expected, abs=1e-12)
         assert stored["KLD"] == summary["record"]["KLD"] == kld["kld_global"]
         assert stored["KLD_local"] == kld["kld_locals"]
         assert stored["KLD_local_aniso"] == kld["kld_anisotropic"]
@@ -134,6 +157,8 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         second = get_record(address, kld_table, second["id"])
         assert second["status"] == RecordStatus.succeeded
         assert second["KLD"] == pytest.approx(sum(second["KLD_local"]))
+        # This independent dense grid resolves the continuous prolate-spheroidal reference.
+        assert math.isclose(second["KLD"], H2_MBIS_KLD, rel_tol=1e-5)
         assert second["code_tag"] == stored["code_tag"]
         assert get_record(address, f"{kld_table}_Run_Summary", second["id"])["timing_list"]
         with open_run_archive(address, kld_table, second["id"]) as (bundle, directory):
@@ -536,8 +561,10 @@ def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_envir
         assert part_input.read_bytes() == (kld_dir / kld_input).read_bytes() == checkpoint
 
         # Compare the retained results with their independently downloadable archives.
+        manifest = next(part_dir / name for name in HORTON_MANIFESTS if (part_dir / name).is_file())
+        solution = yaml.safe_load(manifest.read_text())["files"]["solution"]
         for model, directory, result_file, excluded in (
-            (table, part_dir, "solution.json", part_input.name),
+            (table, part_dir, solution, part_input.name),
             ("KLD_calculation", kld_dir, "RESULTS_KLD.yaml", kld_input),
         ):
             row = get_record(address, model)

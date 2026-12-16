@@ -74,7 +74,8 @@ def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
         return partial(run_gdma, *command, checkpoint=checkpoint, basis=wfn.basis)
     python, horton_script = get_python_exc_and_script(tracker.config_file, "horton")
     grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
-    return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid)
+    return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid,
+                   keep_density=registry.join_kld)
 
 
 
@@ -89,11 +90,13 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     checkpoint = registry.checkpoint(partitioning.wave_function_id, inputs)
     weights = registry.resolve(ISA_Weights, record.partitioning_id)
     grid = registry.resolve(grid_setup, record.grid_id)
+    sampled = registry.density_for_kld(partitioning, record.grid_id, inputs)
 
     # Run with the same registered producer as the queued job.
     command = get_python_exc_and_script(tracker.config_file, "qcp_dens")
-    register_code_version(command, tracker, record)
-    return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command)
+    producer = register_code_version(command, tracker, record)
+    return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
+                   worker_version=producer.reported_version)
 
 
 # def must_be_wave_function(v):
@@ -158,7 +161,9 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
 
     
     if not isinstance(results.record, (Wave_Function, Molecular_Polarizability)):
-        register_code_version(script.args[:2], tracker, results.record)
+        producer = register_code_version(script.args[:2], tracker, results.record)
+        if script.func is exc_partitioning:
+            script = partial(script, worker_version=producer.reported_version)
     script=partial(script, tracker, results.record)
     return script
 

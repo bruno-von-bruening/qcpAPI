@@ -27,7 +27,7 @@ def main(argv=None):
         "--num_threads", "-n", type=int, default=1, help="Number of threads to use"
     )
     adar(
-        f"--memory", "-mem", type=float, default=4, help="Memory (in GB) to allocate for each thread"
+        "--memory", "-mem", type=float, help="Memory per worker in GiB. Horton and KLD enforce an explicit limit."
     )
     adar(
         '--target_dir', type=str, help='where to save file', default=os.getcwd()

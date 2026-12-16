@@ -10,12 +10,14 @@ from util.sql_util import get_primary_key
 
 
 class ChainRegistry:
-    def __init__(self, address, staging: Path):
+    def __init__(self, address, staging: Path, *, join_kld=False):
         self.address = address
         self.staging = staging
         self.records = {}
         self.completed_ids = {}
         self.files = {}
+        self.join_kld = join_kld
+        self.sampled_densities = {}
 
     def register(self, record):
         self.records[type(record), get_primary_key(record)] = record
@@ -68,6 +70,20 @@ class ChainRegistry:
         if keep_source:
             return copy2(path, destination)
         return path.rename(destination)
+
+    def stage_density(self, wave_function_id, grid_hash, path):
+        # Transfer the temporary density to the chain and discard its cache-only report.
+        staged = self.transfer_file(path, self.staging)
+        self.sampled_densities[wave_function_id, grid_hash] = staged
+        path.with_suffix(".resources.yml").unlink(missing_ok=True)
+
+    def density_for_kld(self, partition, grid_hash, inputs):
+        path = self.sampled_densities.get((partition.wave_function_id, grid_hash))
+        if path is None:
+            return None
+        checkpoint = inputs / path.name
+        checkpoint.hardlink_to(path)
+        return checkpoint
 
     def stage_files(self, *, keep_sources=False):
         # Keep inspectable inputs in their job directory while passing them to the next worker.

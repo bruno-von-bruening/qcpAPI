@@ -105,11 +105,11 @@ def get_record(address, table, record_id="all", **filters):
     return records[0]
 
 
-def check_completed_run(config, table):
-    # Probe the completed job and confirm its worker directory was removed.
+def check_completed_run(config, table, *, keep_workdir=False):
+    # Probe the completed job and verify the requested worker directory policy.
     output = run_cli(config, "probe_server", table, "--refresh", "0")
     assert "[100.00%]" in output and "(r,f,w = 0,0," in output
-    assert not list((config.parent / "scratch").glob(f"{table}_*_wid-*"))
+    assert any((config.parent / "scratch").glob(f"{table}_*_wid-*")) == keep_workdir
 
 
 @contextmanager
@@ -313,6 +313,8 @@ def run_stage(job):
     missing = [tag for tag in job.requires if tag not in completed]
     assert not missing, f"{job.tag} requires completed stages: {', '.join(missing)}"
     require_workers(job.workflow.workers, job.worker)
+    if job.client_property == "part":
+        require_workers(job.workflow.workers, "qcp_dens")
 
     # Publish the tag only after the populated job succeeds and its outputs pass.
     print(f"{job.tag}: {job.description}", flush=True)

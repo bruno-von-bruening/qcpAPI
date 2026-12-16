@@ -10,6 +10,7 @@ from .body import get_next_record, run_job
 from .push_results import process_job_results
 from .util import cd, get_python_exc_and_script
 from .registry import ChainRegistry
+from run_routines.part.run_partitioning import read_horton_manifest
 from util.code_version import populate_code_tag
 from util.job_warnings import capture_job_warnings
 
@@ -46,6 +47,10 @@ def main_single(
     do_test: bool, registry: ChainRegistry,
 ) -> tuple[Tracker, job_results | None]:
 
+    # Horton and KLD enter a systemd memory scope only for an explicit limit.
+    horton = isinstance(data.record, ElectrostaticPartitioning) and data.record.method in ("LISA", "MBIS")
+    if meta_info.get("memory_GB") is None and not horton and not isinstance(data.record, KLD_calculation):
+        meta_info = {**meta_info, "memory_GB": 4}
     tracker = Tracker(
         record_type=type(data.record),
         worker_id=data.worker_id,
@@ -66,7 +71,7 @@ def main_single(
 def main(
     config_file: pdtc_file,
     num_threads: int,
-    mem_GB: float,
+    mem_GB: float | None,
     max_iter: int,
     delay: float,
     target_dir: pdtc_directory | None = None,
@@ -101,7 +106,7 @@ def main(
             if data is None:
                 return False
             with TemporaryDirectory(dir=meta_info["target_dir"]) as staging:
-                registry = ChainRegistry(address, Path(staging))
+                registry = ChainRegistry(address, Path(staging), join_kld=len(property_chain) > 1)
                 for entry in data.sub_entries.values():
                     registry.register(entry)
 
@@ -122,6 +127,12 @@ def main(
                                 registry.register(entry)
                         retained_inputs = registry.stage_files(keep_sources=keep_workdir)
                         tracker.archive_exclusions.extend(retained_inputs)
+                        # Join KLD to the quadrature on which Horton actually sampled this density.
+                        grid = grid_setup()
+                        if density := result.run_data.files.get("density"):
+                            manifest = read_horton_manifest(Path(tracker.working_dir))
+                            grid = grid_setup.from_horton_grid(manifest["settings"]["grid"])
+                            registry.stage_density(part.wave_function_id, grid.grid_hash, Path(density))
                     process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test,
                                         delete_local=not keep_workdir, client_warnings=client_warnings)
                     if not followup:
@@ -129,7 +140,6 @@ def main(
 
                     # Give the follow-up its own worker and warning collection.
                     client_warnings.clear()
-                    grid = grid_setup()
                     registry.register(grid)
                     data = claim_followup_kld(registry, config_file, part, grid)
             return True

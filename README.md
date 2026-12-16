@@ -182,11 +182,19 @@ unit and frame errors, and compares stored multipoles with the worker’s labell
 Cartesian components to verify their order. It also runs a shared H₂ workflow using STO-3G wave functions, a
 finite-field polarizability calculation, Horton MBIS and LISA partitioning,
 CamCASP GDMA, and density, KLD and ESP workers. Surface and map jobs share a
-coarse mesh with spacing 0.6. Essential Horton and KLD calculations use 60 radial points
-and the coarse angular preset. Density-derived ESP uses the worker’s required default quadrature. Tests check that results and archives can be retrieved through the API.
+coarse mesh with spacing 0.6. Essential H₂ partitioning uses 60 Treutler–Ahlrichs
+radial shells, the `insane` pruned Lebedev preset, four threads and a 4 GiB
+memory limit for each of the Horton and KLD workers. LISA uses `global-cvxopt_custom`. The joined `part` client
+keeps Horton's sampled density and passes it to qcp_dens for KLD on the same grid.
+The registry holds the density checkpoint for the joined run. The partitioning
+archive includes `store_results.yml`.
+The partitioning and KLD run summaries record stage timings, sampled idle,
+serial and parallel fractions, CPU load and memory usage. Density-derived ESP
+uses the worker’s required default quadrature.
 
-The full suite uses the PBE0/aug-cc-pVTZ water reference and finer integration
-grids. It adds distributed water multipoles, alternative basis sets and independent
+The full suite uses the PBE0/aug-cc-pVTZ water reference and checks its rank-four
+moments on 200 Treutler–Ahlrichs shells with 1,454 Lebedev points per shell.
+It adds distributed water multipoles, alternative basis sets and independent
 end-to-end runs, including failed jobs and retained worker directories. Workflow
 tests use `install/env_setup.yaml` by default. To use a different worker registry,
 set `QCPAPI_WORKER_CONFIG`. The macOS workflow runs the essential suite with its

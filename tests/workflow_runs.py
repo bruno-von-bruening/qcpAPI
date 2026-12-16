@@ -1,12 +1,14 @@
 """Populate, execute and verify individual jobs in the grand workflow."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
 import yaml
 from qcp_orm.linked_tables import linked_tables as models
 from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
+from run_routines.part.run_partitioning import HORTON_MANIFESTS
 
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.database_declaration import ElectrostaticPartitioning
@@ -22,6 +24,8 @@ class IndividualRun:
     table: str
     worker: str
     requires: tuple[str, ...] = ()
+    client_options: tuple[str, ...] = ()
+    client_property: str | None = None
 
     def __init__(self, workflow):
         self.workflow = workflow
@@ -47,8 +51,8 @@ class IndividualRun:
                    else get_record(self.address, self.table, **self.fields))
         assert pending["status"] == RecordStatus.pending, pending
         self.id = pending["id"]
-        run_cli(self.config, "client", self.table, "--target_dir", str(self.config.parent / "scratch"),
-                "--record-id", str(self.id), "--delay", "0.5", "--test", "--keep-workdir")
+        run_cli(self.config, "client", self.client_property or self.table, "--target_dir", str(self.config.parent / "scratch"),
+                "--record-id", str(self.id), "--delay", "0.5", "--test", "--keep-workdir", *self.client_options)
 
     def check(self):
         # Every executed job must succeed and retain its inputs, timings and archive.
@@ -66,7 +70,14 @@ class IndividualRun:
         summary = get_record(self.address, f"{self.table}_Run_Summary", self.id)
         assert summary["total_time"] > 0
         archived = payload["run_info"]["warnings"]
-        assert self.reported_warnings <= set(archived)
+        # A joined client emits diagnostics from both independently archived jobs.
+        observed = set(archived)
+        if self.client_property == "part":
+            kld = get_record(self.address, "KLD_calculation", partitioning_id=self.id, grid_id=self.record["grid_id"])
+            with open_run_archive(self.address, "KLD_calculation", kld["id"]) as (archive, directory):
+                kld_payload = json.load(archive.extractfile(f"{directory}/results_for_database.json"))
+                observed.update(kld_payload["run_info"]["warnings"])
+        assert self.reported_warnings <= observed
         assert len(archived) == len(set(archived))
         assert summary["warnings"] == "\n".join(archived)
         self.check_result()
@@ -197,19 +208,35 @@ class PartitioningRun(IndividualRun):
         assert download(self.address, "MOM_File", self.id)
 
 
+def check_worker_usage(summary, usage):
+    # Check the persisted measurements, including genuine zero parallel or idle time.
+    ratios = usage["time_ratios"]
+    assert sum(ratios.values()) == pytest.approx(1, abs=0.01)
+    for mode in ("idle", "serial", "parallel"):
+        assert 0 <= ratios[mode] <= 1
+        assert summary[f"frac_{mode}"] == pytest.approx(ratios[mode])
+    assert summary["production_time"] == pytest.approx(usage["real_time"])
+    assert summary["mem_use_max"] == pytest.approx(usage["peak_memory"])
+    assert summary["load_total_max"] == pytest.approx(usage["max_loads"]["cpu_total"])
+
+
 class MBISRun(PartitioningRun):
     tag = "mbis"
     description = "Partition the density with MBIS and check the fitted ISA weights."
     method = "MBIS"
     family = "stockholder"
     worker = "horton"
+    client_options = ("--num_threads", "4", "--memory", "4")
+    client_property = "part"
+    # The independent full-suite MBIS reference used this quadrature for the fit.
+    full_grid = {"radial": {"scheme": "exponential", "points": 200},
+                 "angular": {"scheme": "pruned", "preset": "ultrafine"}}
 
     def inputs(self):
         # Register the integration grid used for the stockholder fit.
-        grid = models.grid_setup.from_horton_grid({
-            "radial": {"scheme": "exponential", "points": 200 if self.workflow.full else 60, "rmin": 0.0005, "rmax": 20.0},
-            "angular": {"scheme": "pruned", "preset": "ultrafine" if self.workflow.full else "coarse"},
-        })
+        smoke_grid = {"radial": {"scheme": "treutler-ahlrichs", "points": 60},
+                      "angular": {"scheme": "pruned", "preset": "insane"}}
+        grid = models.grid_setup.from_horton_grid(self.full_grid if self.workflow.full else smoke_grid)
         populate_record(self.address, "grid_setup", grid.model_dump(mode="json"))
         return {**super().inputs(), "grid_id": grid.grid_hash}
 
@@ -218,24 +245,59 @@ class MBISRun(PartitioningRun):
         # Check the archived worker input against the registered grid.
         with open_run_archive(self.address, self.table, self.id) as (archive, directory):
             worker_input = yaml.safe_load(archive.extractfile(f"{directory}/horton.yaml"))
+            manifest_name = next(name for name in HORTON_MANIFESTS if f"{directory}/{name}" in archive.getnames())
+            manifest = yaml.safe_load(archive.extractfile(f"{directory}/{manifest_name}"))
+            if self.method == "LISA" and self.client_property == "part":
+                derivatives = manifest["files"]["kld_derivatives"]
+                fitted_kld = yaml.safe_load(archive.extractfile(f"{directory}/{derivatives}"))["kld"]
+        summary = get_record(self.address, f"{self.table}_Run_Summary", self.id)
+        timing = json.loads(summary["timing_list"])
+        assert timing == manifest["timings"]
+        check_worker_usage(summary, manifest["resource_usage"]["whole_run"])
         requested_grid = models.grid_setup.from_horton_grid(worker_input["grid"])
         assert requested_grid.grid_hash == self.record["grid_id"]
+        assert worker_input["hardware_setup"] == {"num_threads": 4, "memory_limit": str(4 * 1024**3)}
         self.weights = get_record(self.address, "ISA_Weights", self.id)
         assert self.weights["types_of_sites"].split() == self.workflow.conformation["elements"].split()
+
+        # Check the same-grid KLD consumed Horton's density and completed both atomic decompositions.
+        if self.client_property == "part":
+            joined = get_record(self.address, "KLD_calculation", partitioning_id=self.id, grid_id=self.record["grid_id"])
+            assert joined["status"] == RecordStatus.succeeded
+            assert joined["KLD"] == pytest.approx(sum(joined["KLD_local"]))
+            assert len(joined["KLD_local_aniso"]) == self.workflow.conformation["num_nuclei"]
+            with open_run_archive(self.address, "KLD_calculation", joined["id"]) as (archive, directory):
+                config = yaml.safe_load(archive.extractfile(f"{directory}/KLD.yaml"))
+                result = yaml.safe_load(archive.extractfile(f"{directory}/RESULTS_KLD.yaml"))
+            assert Path(config["density_file"]).name == Path(manifest["files"]["density"]).name
+            assert config["hardware_setup"] == worker_input["hardware_setup"]
+            assert result["timings"]["load_density_checkpoint"] >= 0
+            assert "evaluate_density" not in result["timings"]
+            kld_summary = get_record(self.address, "KLD_calculation_Run_Summary", joined["id"])
+            check_worker_usage(kld_summary, result["resource_usage"])
+            if self.method == "LISA":
+                assert joined["KLD"] == pytest.approx(fitted_kld, abs=1e-8)
 
 
 class WaterMBISRun(MBISRun):
     requires = (WaterDipoleRun.tag,)
+    client_property = None
+
+    # Resolve the diffuse rank-four water moments with a full Lebedev rule on each shell.
+    full_grid = {"radial": {"scheme": "treutler-ahlrichs", "points": 200},
+                 "angular": {"scheme": "fixed", "points": 1454}}
 
 
 class LISARun(MBISRun):
     tag = "lisa-set2-11-ravqz"
     method = "LISA"
     basis = "set2-11-ravqz"
+    full_grid = {"radial": {"scheme": "treutler-ahlrichs", "points": 200},
+                 "angular": {"scheme": "pruned", "preset": "insane"}}
     description = "Fit stockholder weights with the CamCASP-derived radial basis."
 
     def inputs(self):
-        return {**super().inputs(), "settings": {"basis": self.basis}}
+        return {**super().inputs(), "settings": {"basis": self.basis, "solver": "global-cvxopt_custom"}}
 
 
 class LISAGBasis0Run(LISARun):
@@ -246,6 +308,9 @@ class LISAGBasis0Run(LISARun):
 
 class WaterLISAGBasis0Run(LISAGBasis0Run):
     requires = (WaterDipoleRun.tag,)
+    client_property = None
+
+    full_grid = WaterMBISRun.full_grid
 
 
 class GDMARun(PartitioningRun):
@@ -282,6 +347,12 @@ class KLDRun(IndividualRun):
         local = self.record["KLD_local"]
         assert len(local) == len(self.record["KLD_local_aniso"]) == self.workflow.conformation["num_nuclei"]
         assert self.record["KLD"] == pytest.approx(sum(local))
+
+        # Verify worker-side monitoring on a standalone density evaluation as well.
+        with open_run_archive(self.address, self.table, self.id) as (archive, directory):
+            result = yaml.safe_load(archive.extractfile(f"{directory}/RESULTS_KLD.yaml"))
+        summary = get_record(self.address, f"{self.table}_Run_Summary", self.id)
+        check_worker_usage(summary, result["resource_usage"])
 
 
 class IsodensitySurfaceRun(IndividualRun):
