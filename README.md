@@ -133,7 +133,7 @@ ORDER BY table_name, row_id;
 ## Usage example
 Use `qcp_api` from the installed Conda environment or run `python -m qcpAPI`.
 Use `qcp_api --help` to list commands and `qcp_api --version` to identify the
-installed build. Existing `qcp_server.py` invocations use the same CLI.
+installed build.
 
 ### Starting the server
 First server will have to be launched with options controlled through a ```config.yaml``` file that is provided by the user.
