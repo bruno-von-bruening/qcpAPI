@@ -1,6 +1,6 @@
 from . import *
 
-from util.config import qcAPI_server_config
+from util.config import load_server_config, qcAPI_server_config
 from util.http_util import pdtc_address
 
 def process_argv(func):
@@ -31,6 +31,15 @@ def add_client_args(par: ArgumentParser, require_config: bool = False, *, allow_
     par.set_defaults(address=None)
     options.add_argument("--config", "-c", required=require_config, help="Client YAML configuration file")
     return par
+
+
+def server_config_address(config_file):
+    # Local servers bound to every interface are contacted through loopback.
+    config = load_server_config(config_file)
+    if config.host is None or config.port is None:
+        raise ValueError("The server config must specify host and port")
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(config.host, config.host)
+    return f"http://[{host}]:{config.port}" if ":" in host else f"http://{host}:{config.port}"
 
 def add_property_arg(par:ArgumentParser):
     par.add_argument( f"--property", "-p", type=str, help="Which property is of interest", required=True )

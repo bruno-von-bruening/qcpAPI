@@ -5,7 +5,7 @@ from http import HTTPStatus
 
 import requests
 
-from util.config import load_server_config
+from .wrapper import server_config_address
 
 
 def main_restart(server_address: str):
@@ -32,15 +32,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     # A wildcard bind address in a local config must be reached through loopback.
-    address = args.address
-    if args.config:
-        config = load_server_config(args.config)
-        if config.host is None or config.port is None:
-            parser.error("The server config must specify host and port")
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(config.host, config.host)
-        address = f"http://[{host}]:{config.port}" if ":" in host else f"http://{host}:{config.port}"
-
     try:
-        main_restart(address)
-    except RuntimeError as error:
+        main_restart(server_config_address(args.config) if args.config else args.address)
+    except (RuntimeError, ValueError) as error:
         parser.exit(1, f"{error}\n")

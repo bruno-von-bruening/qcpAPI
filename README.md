@@ -149,6 +149,32 @@ Request a restart of a running server with `qcp_api restart -c config.yaml`.
 The launcher finishes shutdown, reloads the configuration, and starts a fresh
 server instance in the same process.
 
+### Updating an older SQLite database
+
+Back up the database before applying schema changes. For direct file access,
+stop the server and use `--file`. Run the preview before applying.
+
+```bash
+qcp_api schema_update --file path/to/database.db
+qcp_api schema_update --file path/to/database.db --apply
+```
+
+The command creates missing tables, recreates empty tables with outdated
+definitions, and removes the empty legacy `partitioning` tables. It blocks
+the update when a table it would replace or remove contains rows. After
+verifying the schema, it records the installed qcpAPI and qcp_orm versions in
+`Meta`.
+
+With a running server, use its configuration instead. The server previews its
+own database, shuts down before applying changes, and starts again afterward.
+Check the server log for the update result. If the schema and `Meta` are
+already current, the server keeps running.
+
+```bash
+qcp_api schema_update -c config.yaml
+qcp_api schema_update -c config.yaml --apply
+```
+
 ### Populating the server
 The population script is called through
 ```bash

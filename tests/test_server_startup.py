@@ -1,7 +1,9 @@
 import asyncio
+from contextlib import closing
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -164,7 +166,8 @@ def test_startup_timeout_pauses_for_metadata_prompts(tmp_path, monkeypatch):
     assert "qcp_orm_version" in prompts[1]
 
 
-def test_restart_cli_reloads_config_and_rebinds_port(tmp_path):
+@pytest.fixture
+def live_server(tmp_path):
     # Start the public launcher with a wildcard bind and an isolated database.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -183,11 +186,11 @@ def test_restart_cli_reloads_config_and_rebinds_port(tmp_path):
     with log_path.open("w") as log:
         server = subprocess.Popen([*cli, "run", "-c", str(config)], stdout=log, stderr=log, env=env)
 
-        def wait_ready(database):
-            # The new database proves that the response came from the replacement app.
+        def wait_ready(condition):
+            # Wait for the intended app or schema to be ready before requesting the server.
             deadline = time.monotonic() + 15
             while server.poll() is None and time.monotonic() < deadline:
-                if database.exists():
+                if condition():
                     try:
                         if requests.get(address, timeout=0.5).ok:
                             return
@@ -196,16 +199,49 @@ def test_restart_cli_reloads_config_and_rebinds_port(tmp_path):
                 time.sleep(0.05)
             pytest.fail(log_path.read_text())
 
+        def run_cli(*args):
+            result = subprocess.run([*cli, *args], env=env, capture_output=True, text=True, timeout=15)
+            assert result.returncode == 0, result.stderr
+            return result.stdout
+
         try:
-            wait_ready(Path(settings["database_file"]))
-            for filename, target in (("second.db", ["-c", str(config)]), ("third.db", ["-a", address])):
-                database = tmp_path / filename
-                settings["database_file"] = str(database)
-                config.write_text(yaml.safe_dump(settings))
-                result = subprocess.run([*cli, "restart", *target], env=env, capture_output=True, text=True, timeout=10)
-                assert result.returncode == 0, result.stderr
-                wait_ready(database)
-            assert (tmp_path / "first.db").exists()
+            wait_ready(Path(settings["database_file"]).exists)
+            yield config, settings, address, run_cli, wait_ready
         finally:
             server.terminate()
             server.wait(timeout=10)
+
+
+def test_restart_cli_reloads_config_and_rebinds_port(tmp_path, live_server):
+    # Both target forms restart the launcher and reload an edited configuration.
+    config, settings, address, run_cli, wait_ready = live_server
+    for filename, target in (("second.db", ["-c", str(config)]), ("third.db", ["-a", address])):
+        database = tmp_path / filename
+        settings["database_file"] = str(database)
+        config.write_text(yaml.safe_dump(settings))
+        run_cli("restart", *target)
+        wait_ready(database.exists)
+    assert (tmp_path / "first.db").exists()
+
+
+def test_schema_update_cli_applies_after_shutdown(live_server):
+    # Add a legacy table while the test server is running so the endpoint can preview it.
+    config, settings, _, run_cli, wait_ready = live_server
+    database = Path(settings["database_file"])
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("CREATE TABLE partitioning (id INTEGER PRIMARY KEY)")
+        connection.execute("UPDATE meta SET qcpAPI_version = 'old-api'")
+
+    assert "Remove partitioning" in run_cli("schema_update", "-c", str(config))
+
+    def metadata_and_tables_are_current():
+        with closing(sqlite3.connect(database)) as connection:
+            version = connection.execute("SELECT qcpAPI_version FROM meta").fetchone()
+            legacy_table = connection.execute("SELECT 1 FROM sqlite_schema WHERE name = 'partitioning'").fetchone()
+            return version != ("old-api",) and legacy_table is None
+
+    # A preview leaves the old database intact. Applying restarts only when there is work.
+    assert not metadata_and_tables_are_current()
+    assert "scheduled" in run_cli("schema_update", "-c", str(config), "--apply")
+    wait_ready(metadata_and_tables_are_current)
+    assert "already current" in run_cli("schema_update", "-c", str(config), "--apply")

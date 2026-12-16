@@ -1,5 +1,7 @@
 import datetime, copy
-from threading import Event
+from collections.abc import Callable
+from pathlib import Path
+from queue import Queue
 from time import monotonic, sleep
 import yaml, sys
 import uuid
@@ -269,6 +271,7 @@ def app_setup(db_file, storage_info, *, startup_input=None):
     ### LAUNCH the server via uvicorn
     # Make the app
     app = FastAPI(lifespan=lifespan)
+    app.state.database_file = Path(db_file).resolve()
     app=make_app_functions(app, SessionDep, storage_info)
     app=make_favicon(app)
     return app
@@ -276,7 +279,10 @@ def app_setup(db_file, storage_info, *, startup_input=None):
 
 import uvicorn
 @contextlib.contextmanager
-def start_server(config: pdtc_file | qcAPI_server_config, *, restart_requested: Event | None = None):
+def start_server(
+    config: pdtc_file | qcAPI_server_config, *,
+    restart_actions: Queue[Callable[[], None] | None] | None = None,
+):
     if isinstance(config, str):
         try:
             config=load_server_config(config)
@@ -332,7 +338,7 @@ def start_server(config: pdtc_file | qcAPI_server_config, *, restart_requested: 
 
         # The route can restart only a server owned by the launcher loop.
         app.state.server = server
-        app.state.restart_requested = restart_requested
+        app.state.restart_actions = restart_actions
         thread = server.run_in_thread()
         try:
             yield thread
@@ -351,13 +357,15 @@ def start_server(config: pdtc_file | qcAPI_server_config, *, restart_requested: 
 
 def main(config: pdtc_file | qcAPI_server_config):
     """Serve until the launcher is stopped, restarting on request."""
-    restart_requested = Event()
+    restart_actions = Queue(maxsize=1)
     while True:
-        # Re-read file-based configuration and finish teardown before rebinding.
-        restart_requested.clear()
-        with start_server(config, restart_requested=restart_requested) as thread:
+        # Finish shutdown before database maintenance or rebinding the server.
+        with start_server(config, restart_actions=restart_actions) as thread:
             while thread.is_alive():
                 sleep(0.1)
-        if not restart_requested.is_set():
+        if restart_actions.empty():
             return
+        action = restart_actions.get_nowait()
+        if action is not None:
+            action()
 

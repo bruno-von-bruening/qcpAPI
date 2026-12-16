@@ -1,0 +1,40 @@
+"""Preview or apply a SQLite schema update through a file or running server."""
+
+from argparse import ArgumentParser
+from pathlib import Path
+
+import requests
+
+from .schema_cleanup import update_file
+from .wrapper import server_config_address
+
+
+def main(argv=None):
+    # Match the direct-file and server paths while keeping previews read-only.
+    parser = ArgumentParser(prog="qcp_api schema_update", description=__doc__)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--file", "-f", type=Path, nargs="+", help="SQLite database file(s) for offline update")
+    target.add_argument("--config", "-c", help="Configuration of a running qcpAPI server")
+    parser.add_argument("--apply", action="store_true", help="Apply the schema update")
+    args = parser.parse_args(argv)
+
+    if args.file:
+        for database in args.file:
+            print(database)
+            update_file(parser, database, args.apply)
+        return
+
+    # The server chooses the database and can shut down around the update.
+    try:
+        address = server_config_address(args.config)
+        method = "POST" if args.apply else "GET"
+        response = requests.request(method, f"{address}/schema_update", timeout=10)
+        if not response.ok:
+            parser.exit(1, f"Schema update request failed ({response.status_code}). {response.text}\n")
+        result = response.json()
+    except (ValueError, requests.RequestException) as error:
+        parser.exit(1, f"Could not request schema update. {error}\n")
+
+    for change in result["changes"]:
+        print(change)
+    print(result.get("message", "Preview only. Use --apply to update the database."))

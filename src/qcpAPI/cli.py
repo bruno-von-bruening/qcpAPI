@@ -12,10 +12,13 @@ COMMANDS = {
     "POPULATE": ("populate", "Populate the database with tables"),
     "SPAWN_WORKERS": ("spawn_workers", "Spawn multiple workers for outstanding jobs"),
     "OPERATIONS": ("server_operations", "Manage database records"),
+    "SCHEMA_CLEANUP": ("schema_cleanup", "Update empty SQLite tables to the current schema"),
+    "SCHEMA_UPDATE": ("schema_update", "Update a SQLite database directly or through a running server"),
     "CLIENT": ("client", "Run a single worker"),
     "PROBE_SERVER": ("probe_server", "Check the progress of running jobs"),
     "RESTART": ("restart_server", "Request a server restart"),
 }
+COMMAND_ALIASES = {"SCHEMA_UPDATE": ["SCHEME_UPDATE", "UPDATE_SCHEME"]}
 
 
 def main(argv=None):
@@ -24,8 +27,10 @@ def main(argv=None):
                                      allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"qcpAPI {__version__}")
     subparsers = parser.add_subparsers(dest="command", metavar="KEYWORD")
-    for keyword, (_, description) in COMMANDS.items():
-        subparsers.add_parser(keyword, help=description, add_help=False)
+    for keyword, (module, description) in COMMANDS.items():
+        command = subparsers.add_parser(keyword, aliases=COMMAND_ALIASES.get(keyword, []),
+                                        help=description, add_help=False)
+        command.set_defaults(command_module=module)
 
     # Commands own their argument parsing, including their help output.
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -38,5 +43,4 @@ def main(argv=None):
         parser.print_help()
         return
 
-    module, _ = COMMANDS[options.command]
-    import_module(f"qcpAPI.bin.{module}").main(remaining)
+    import_module(f"qcpAPI.bin.{options.command_module}").main(remaining)
