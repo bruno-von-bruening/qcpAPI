@@ -9,9 +9,10 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 
+[project.scripts]
+qcp_api = "qcpAPI.cli:main"
+
 [tool.setuptools.package-data]
-# [project.scripts]
-# "qcp_server_start.py" = "qcpAPI.bin.server:main"
 server_external= ["*.ico"] # add favicon icon that lives under server_internal subfolder
 
 [tool.setuptools.data-files]

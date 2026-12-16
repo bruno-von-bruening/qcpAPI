@@ -59,7 +59,7 @@ def run_cli(config, command, table, *args):
         source_paths.append(pythonpath)
     argv = [
         "env", f"PYTHONPATH={os.pathsep.join(source_paths)}",
-        sys.executable, str(ROOT / "bin" / "qcp_server.py"), command,
+        sys.executable, "-m", "qcpAPI", command,
         "--config", str(config), "-p", table, *args,
     ]
     cmd = f"cd -- {quote(str(config.parent))} && {join(argv)}"

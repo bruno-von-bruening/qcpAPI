@@ -54,8 +54,8 @@ Set `QCPAPI_HOME` to the repository root to use its registry in generated config
 Generate a population YAML file offline, replace the wave-function ID, then submit it using your client config.
 
 ```bash
-qcp_server.py populate -p ElectrostaticPartitioning --example > partitioning.yaml
-qcp_server.py populate -p ElectrostaticPartitioning --config client.yaml --files partitioning.yaml
+qcp_api populate -p ElectrostaticPartitioning --example > partitioning.yaml
+qcp_api populate -p ElectrostaticPartitioning --config client.yaml --files partitioning.yaml
 ```
 
 By default, population queues missing combinations of scientific inputs. If an
@@ -121,23 +121,24 @@ ORDER BY table_name, row_id;
 ```
 
 ## Usage example
-All server operation will be instigated through the ```qcp_server.py``` executable which gets available when activating the conda environment (as path variable deactivate and activate the environment if it does not appear immediately after install).
-The different operations are provided as positional arguments following the script ```qcp_server.py```. Consult the ````--help``` option to learn more about passing arguments.
+Use `qcp_api` from the installed Conda environment or run `python -m qcpAPI`.
+Use `qcp_api --help` to list commands and `qcp_api --version` to identify the
+installed build. Existing `qcp_server.py` invocations use the same CLI.
 
 ### Starting the server
 First server will have to be launched with options controlled through a ```config.yaml``` file that is provided by the user.
 
 With the configs setup the server can be started as:
 ```bash
-  qcp_server.py run -e # This will generate a example of the config the server need in the following and opens editor
+  qcp_api run -e # This will generate a example of the config the server need in the following and opens editor
   mv auto_config.yaml config.yaml # move this example 
-  qcp_server.py run -c config.yaml
+  qcp_api run -c config.yaml
 ```
 
 ### Populating the server
 The population script is called through
 ```bash
-  qcp_server.py populate --property <property> <args>
+  qcp_api populate --property <property> <args>
 ```
 where the properties to add to the database is defined by the ```property``` keyword. 
 The script will then create entries for the tables associated to the property and either fill based on provided files or implicitly by inheriting information from existing tables (e.g. a wave functions can inherit molecular or distributed properties).
@@ -145,7 +146,7 @@ The script will then create entries for the tables associated to the property an
 
 ### Spawning workers
 ```bash
-  qcp_server.py spawn_workers --config <config_file> --target_dir <working_directory> --property <property> --num_processes <num_processes>
+  qcp_api spawn_workers --config <config_file> --target_dir <working_directory> --property <property> --num_processes <num_processes>
 ```
 Since the worker is spawned
 

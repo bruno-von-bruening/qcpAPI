@@ -13,9 +13,9 @@ def main(argv:List[str]|Namespace):
         epilog=(
             "Run without options to generate an example config.yaml in the current directory.\n\n"
             "Examples\n"
-            "  qcp_server.py RUN                 Generate an example configuration\n"
-            "  qcp_server.py RUN --edit          Generate and open it in your editor\n"
-            "  qcp_server.py RUN -c config.yaml   Start the server with the edited configuration"
+            "  qcp_api RUN                 Generate an example configuration\n"
+            "  qcp_api RUN --edit          Generate and open it in your editor\n"
+            "  qcp_api RUN -c config.yaml   Start the server with the edited configuration"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

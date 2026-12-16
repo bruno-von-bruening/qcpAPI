@@ -7,6 +7,7 @@ from qcp_global_utils.multi_processing.multi_processing import spawn_workers, jo
 
 from qcp_global_utils.pydantic.pydantic import file, pdtc_directory
 from functools import partial
+from shlex import quote
 
 from pydantic import validate_call ;  val_call=validate_call(config=dict(arbitrary_types_allowed=True))
 
@@ -37,9 +38,8 @@ def main_core(config_file:pdtc_file, target_dir:pdtc_directory, prop:str,
         method=f"--method {method}"
     else:
         method=''
-    loc=os.path.dirname(os.path.realpath(__file__))
     cmd=(
-            f"qcp_server.py client --config {config_file}  --delay 10" \
+            f"{quote(sys.executable)} -m qcpAPI client --config {config_file}  --delay 10" \
         +f" --num_threads {num_threads_per_process}"
         +(f" --memory {memory_gb_per_process}" if not memory_gb_per_process is None else '' )
         +f" --target_dir {target_dir}  --property {prop} {method}" + ('' if not do_test else ' --test')
@@ -57,7 +57,7 @@ DEFAULT_NUM_PROC=10
 DEFAULT_THREADS_PER_PROC=1
 @process_argv
 def main(argv:list|Namespace):
-    description=f"Spawn multiple workers through calling qcp_server.py client ..."
+    description="Spawn multiple qcp_api client workers."
     prog=None
     #prog=f"{__file__} {default_address} --num_processes --property wfn"
     epilog=None
