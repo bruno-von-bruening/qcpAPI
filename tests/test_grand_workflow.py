@@ -4,14 +4,17 @@ import json
 from fcntl import LOCK_EX, flock
 from functools import partial
 from pathlib import Path
+from shlex import join
 from shutil import rmtree
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 import requests
-from orm_import.database_declaration import Distributed_Multipoles, ElectrostaticPartitioning
+from orm_import.database_declaration import Distributed_Multipoles, ElectrostaticPartitioning, grid_setup
+from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_objects.objects.properties import MolecularMultipoleMoments, convert_multipoles
+from server_external.client.util import get_python_exc_and_script
 
 from workflow_runs import (
     DFTWaveFunctionRun, DensityESPRun, GDMADifferenceRun, GDMAMapRun, GDMARun, HFWaveFunctionRun,
@@ -20,7 +23,7 @@ from workflow_runs import (
 )
 from workflow_warnings import warning_report
 from workflow_utils import (
-    H2_INPUT, H2_INCHIKEY, H2_MBIS_KLD, Workflow, get_record, populate_geometry, populate_water_geometry, populate_wave_function, run_stage,
+    H2_INPUT, H2_INCHIKEY, H2_MBIS_KLD, Workflow, get_record, get_records, populate_geometry, populate_water_geometry, populate_wave_function, require_workers, run_stage,
     version_only_worker, worker_environment, workflow_server,
 )
 
@@ -249,3 +252,38 @@ def test_mbis_kld(workflow):
 def test_esp_difference(workflow, partition, trial, difference):
     for stage in (MolecularPolarizabilityRun, partition, IsodensitySurfaceRun, DensityESPRun, trial, difference):
         run_stage(stage(workflow))
+
+
+def test_populate_density_trial_grids(workflow):
+    # Read the catalog from the same environment as the configured density worker.
+    require_workers(workflow.workers, "qcp_dens")
+    python, _ = get_python_exc_and_script(str(workflow.config), "qcp_dens")
+    command = join([python, "-I", "-m", "qcp_density_operations.trial_grids"])
+    catalog = json.loads(run_shell_command(command, stdout_file=None, stderr_file=None)["stdout"])
+    assert isinstance(catalog, dict) and catalog
+
+    # Convert both density-controller options and nested molecular grids to ORM rows.
+    recipes = {}
+    for name, config in catalog.items():
+        assert isinstance(config, dict) and config, name
+        try:
+            row = grid_setup.from_horton_grid(config) if "radial" in config else grid_setup.from_density_grid(**config)
+        except ValueError as error:
+            pytest.fail(f"Invalid qcp_dens trial grid {name!r}: {error}")
+        recipes[name] = row.model_dump(mode="json")
+
+    # Populate every named recipe, including any aliases that share a grid hash.
+    url = f"{workflow.address}/populate/grid_setup"
+    payload = {"records": list(recipes.values())}
+    for attempt in range(2):
+        response = requests.post(url, json=payload, timeout=30)
+        response.raise_for_status()
+        counts = response.json()["counts"]
+        assert counts["populated"] + counts["already_there"] == len(recipes)
+        if attempt:
+            assert counts["already_there"] == len(recipes)
+
+    # Verify the persisted settings for each trial, including the angular cap and rotation.
+    stored = {row["grid_hash"]: row for row in get_records(workflow.address, "grid_setup")}
+    for name, recipe in recipes.items():
+        assert stored[recipe["grid_hash"]] == recipe, name

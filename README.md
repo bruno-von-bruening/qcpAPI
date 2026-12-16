@@ -202,7 +202,10 @@ Psi4-only registry when the pushed tip commit contains `[run-tests]`.
 
 Running `pytest tests/test_grand_workflow.py` replaces `tests/grand_test/`.
 Open `grand.db` there for all scientific jobs, including the standalone HF and PBE
-archives in `Wave_Function_Run_Files`. When a calculation produces another job's
+archives in `Wave_Function_Run_Files`. The grid population test reads the trial
+and packaged grid dictionaries from the configured qcp_dens Python interpreter
+and registers them in `grid_setup`. Equivalent recipes share a grid hash.
+When a calculation produces another job's
 result, both `Run_Files` rows point to the producing calculation's stored archive.
 The population and producer-conflict tests
 use separate databases alongside it. All uploaded files remain in `storage/`.
