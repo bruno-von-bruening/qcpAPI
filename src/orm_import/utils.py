@@ -8,7 +8,8 @@ from util.sql_util import SQLModelMetaclass
 NAME_WFN = Wave_Function.__tablename__
 NAME_WFN_FILE = FCHK_File.__name__
 NAME_MOM_FILE = MOM_File.__name__
-NAME_PART = ElectrostaticPartitioning.__tablename__
+# Keep the public route tag stable across SQL schema migrations.
+NAME_PART = "partitioning"
 NAME_IDSURF     ='isodensity_surface'
 NAME_ESPRHO     ='density_esp'
 NAME_ESPDMP     ='multipolar_esp'
@@ -29,7 +30,7 @@ _API_TAGS = {
     Conformation: Conformation.__tablename__,
     Group: Group.__tablename__,
     Wave_Function: Wave_Function.__tablename__,
-    ElectrostaticPartitioning: ElectrostaticPartitioning.__tablename__,
+    ElectrostaticPartitioning: NAME_PART,
     Distributed_Polarisabilities: Distributed_Polarisabilities.__tablename__,
     Pairwise_Polarisabilities_File: Pairwise_Polarisabilities_File.__tablename__,
     Wave_Function_Run_Files: NAME_WFN_DAT,
@@ -45,6 +46,8 @@ _MODEL_ALIASES = {
     Wave_Function: ("wfn",),
     KLD_calculation: ("kld",),
     ElectrostaticPartitioning: ("part",),
+    ElectrostaticPartitioning_Run_Files: ("partitioning_run_files",),
+    ElectrostaticPartitioning_Run_Summary: ("partitioning_run_summary",),
     IsoDens_Surface: ("isosurf",),
     RHO_ESP_Map: ("esprho",),
     DMP_ESP_Map: ("espdmp",),

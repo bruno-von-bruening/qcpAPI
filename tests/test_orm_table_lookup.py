@@ -7,7 +7,8 @@ from orm_import.utils import get_object_for_tag, get_unique_tag, names, table_ma
 from util.sql_util import get_all_available_tables, get_links, make_tag_to_object_mapper
 
 
-@pytest.mark.parametrize("name", ["part", "PARTITIONING", "ElectrostaticPartitioning"])
+@pytest.mark.parametrize("name", ["part", "PARTITIONING", "ElectrostaticPartitioning",
+                                 tables.ElectrostaticPartitioning.__tablename__])
 def test_partitioning_names_resolve_to_one_model(name):
     assert get_unique_tag(name) == "partitioning"
     assert get_object_for_tag(name) is tables.ElectrostaticPartitioning
