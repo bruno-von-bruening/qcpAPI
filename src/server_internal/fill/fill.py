@@ -163,7 +163,7 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
             the_model=get_object_for_tag(UNIQUE_NAME)
             fill_sub_entries(tracker, sub_entries)
             tracker=fill(tracker, the_model, entry)
-        elif NAME_ESPCMP == UNIQUE_NAME:
+        elif UNIQUE_NAME in (NAME_ESPCMP, "MOL_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
             the_model=get_object_for_tag(UNIQUE_NAME)
             fill_sub_entries(tracker, sub_entries)
             tracker=fill(tracker, the_model, entry)

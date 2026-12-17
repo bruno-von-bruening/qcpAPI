@@ -8,7 +8,9 @@ from util.config import qcAPI_server_config
 
 from .body import get_next_record, run_job
 from .push_results import process_job_results
-from .util import cd, get_python_exc_and_script
+from .util import PROPERTY_WORKERS, cd, get_python_exc_and_script
+from receiver.get_request import get_row
+from run_routines.surfaces.workflow import SURFACE_WORKERS
 from .registry import ChainRegistry
 from run_routines.part.run_partitioning import read_horton_manifest
 from util.code_version import populate_code_tag
@@ -42,9 +44,65 @@ def claim_followup_kld(registry, config, part, grid):
                            for_production=False)
 
 
+def claim_surface_kld(registry, config, surface_id, reference):
+    # Use only successful ESP quadratures and stockholder fits for the same wave function.
+    if reference is None:
+        response = get_row(registry.address, DNS_ESP_SRF.__name__, ids="all",
+                           filters={"surface_id": surface_id, "status": RecordStatus.succeeded.value})
+        references = [DNS_ESP_SRF(**row) for row in json.loads(response["json"])["record"]]
+    else:
+        references = [reference]
+    if not references:
+        return
+    # The server pairs each grid with eligible stockholder fits on its wave function.
+    tag = populate_code_tag(registry.address, get_python_exc_and_script(config, "qcp_dens"))
+    by_grid = {row.grid_id: row for row in references if row.eval_type == "grid"}
+    for grid_id, row in by_grid.items():
+        sampled = registry.staging / f"density-{grid_id}.npz"
+        if sampled.is_file():
+            registry.sampled_densities[row.wave_function_id, grid_id] = sampled
+        response = requests.post(f"{registry.address}/populate/KLD",
+                                 json={"code_tag": tag, "density_map_id": row.id}, timeout=30)
+        response.raise_for_status()
+        population = response.json()
+        print_flush(population["message"])
+        ids = population["ids"]
+        for key in ids["succeeded"] + ids["omitted"]:
+            if key in ids["omitted"] and registry.resolve(KLD, key).code_tag != tag:
+                continue
+            job = get_next_record(registry.address, property="KLD", method=None, record_id=key)
+            if job is not None:
+                yield job
+
+
+def claim_surface_jobs(registry, config, stages, surface_id, reference):
+    # Populate one stage at a time so comparisons see the committed input maps.
+    for model in stages:
+        if model is KLD:
+            yield from claim_surface_kld(registry, config, surface_id, reference)
+            continue
+
+        worker, = PROPERTY_WORKERS[model]
+        tag = populate_code_tag(registry.address, get_python_exc_and_script(config, worker))
+        response = requests.post(f"{registry.address}/populate/{model.__name__}", params={"ids": surface_id},
+                                 json={"code_tag": tag}, timeout=30)
+        response.raise_for_status()
+        print_flush(response.json()["message"])
+
+        # Include explicitly queued rank and centre choices on this mesh, with an atomic claim per row.
+        rows = get_row(registry.address, model.__name__, ids="all",
+                       filters={"surface_id": surface_id, "status": RecordStatus.pending.value})
+        for row in json.loads(rows["json"])["record"]:
+            if row["code_tag"] != tag:
+                continue
+            job = get_next_record(registry.address, property=model.__name__, record_id=row["id"], method=None)
+            if job is not None:
+                yield job
+
+
 def main_single(
     data: return_data, meta_info: dict, max_iter: int, delay: float,
-    do_test: bool, registry: ChainRegistry,
+    do_test: bool, registry: ChainRegistry, pool=None,
 ) -> tuple[Tracker, job_results | None]:
 
     # Horton and KLD enter a systemd memory scope only for an explicit limit.
@@ -60,7 +118,7 @@ def main_single(
 
     Path(tracker.working_dir).mkdir(exist_ok=True)
     with cd(tracker.working_dir):
-        tracker, results, job_already_done = run_job(tracker, data, max_iter, delay, do_test, registry)
+        tracker, results, job_already_done = run_job(tracker, data, max_iter, delay, do_test, registry, pool)
 
     if job_already_done:
         print_flush("Job already completed by another worker. Requesting the next job.")
@@ -86,8 +144,17 @@ def main(
     chain = [get_object_for_tag(prop) for prop in properties]
     if not chain:
         raise ValueError("Provide at least one property.")
-    if len(chain) > 1 and chain != [ElectrostaticPartitioning, KLD]:
-        raise ValueError("The supported follow-up chain is 'part kld'.")
+    join_maps = len(chain) > 1 and chain[0] in SURFACE_WORKERS and all(
+        model in SURFACE_WORKERS or model is KLD for model in chain)
+    if join_maps and KLD in chain and DNS_ESP_SRF not in chain:
+        raise ValueError("Include density_esp before KLD to select its integration grid")
+    if join_maps:
+        stage_order = {ISD_SRF: 0, DNS_ESP_SRF: 1, MOL_ESP_SRF: 1, DMP_ESP_SRF: 1,
+                       MOL_vs_DNS_ESP_SRF: 2, DMP_vs_DNS_ESP_SRF: 2, KLD: 2}
+        if len(set(chain)) != len(chain) or chain != sorted(chain, key=stage_order.get):
+            raise ValueError("Request each surface stage once in dependency order")
+    elif len(chain) > 1 and chain != [ElectrostaticPartitioning, KLD]:
+        raise ValueError("Choose surface stages in dependency order or 'part kld'.")
 
     address = qcAPI_server_config(config_file).address
     meta_info = dict(
@@ -99,14 +166,56 @@ def main(
         config_file=os.path.realpath(config_file),
     )
 
+    def run_surface_chain(registry, first, client_warnings, pool):
+        # A completed lead can resume a chain when another stage is added or retried.
+        if first is None:
+            lead = registry.resolve(chain[0], int(record_id))
+            if lead.status != RecordStatus.succeeded:
+                return False
+        else:
+            lead = first.record
+        surface_id = lead.id if isinstance(lead, ISD_SRF) else lead.surface_id
+
+        # Upload each stage before populating its children. Keep local inputs available to later jobs.
+        def jobs():
+            if first is not None:
+                yield first
+            reference = lead if isinstance(lead, DNS_ESP_SRF) else None
+            yield from claim_surface_jobs(registry, config_file, chain[1:], surface_id, reference)
+
+        for job in jobs():
+            for entry in job.sub_entries.values():
+                registry.register(entry)
+            try:
+                tracker, result = main_single(job, meta_info, max_iter, delay, do_test, registry, pool)
+            except KeyboardInterrupt:
+                requests.post(f"{address}/kill_worker/{job.worker_id}")
+                raise
+            if result is None:
+                break
+            succeeded = result.record.status == RecordStatus.succeeded
+            if succeeded:
+                for model, path in result.files_for_entries.items():
+                    registry.retain_map_output(model, result.record.id, path)
+            process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test,
+                                delete_local=not keep_workdir, client_warnings=client_warnings)
+            client_warnings.clear()
+            if job is first and not succeeded:
+                break
+        return True
+
     def main_core(property_chain: list[type[SQLModel]], client_warnings) -> bool:
         data = None
         try:
             data = get_next_record(address, method=method, property=get_unique_tag(property_chain[0]), record_id=record_id)
-            if data is None:
+            if data is None and not (join_maps and record_id is not None):
                 return False
             with TemporaryDirectory(dir=meta_info["target_dir"]) as staging:
-                registry = ChainRegistry(address, Path(staging), join_kld=len(property_chain) > 1)
+                registry = ChainRegistry(address, Path(staging), join_kld=KLD in property_chain[1:], join_maps=join_maps)
+                if join_maps:
+                    first, data = data, None
+                    with mp.Pool(1) as pool:
+                        return run_surface_chain(registry, first, client_warnings, pool)
                 for entry in data.sub_entries.values():
                     registry.register(entry)
 

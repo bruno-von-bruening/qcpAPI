@@ -8,6 +8,7 @@ import pytest
 import yaml
 from qcp_orm.linked_tables import linked_tables as models
 from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
+from qcp_objects.objects.properties import DistributedMultipoleMoments
 from run_routines.part.run_partitioning import HORTON_MANIFESTS
 
 from orm_import.qcAPI_database import RecordStatus
@@ -254,6 +255,8 @@ class MBISRun(PartitioningRun):
         timing = json.loads(summary["timing_list"])
         assert timing == manifest["timings"]
         check_worker_usage(summary, manifest["resource_usage"]["whole_run"])
+        assert worker_input["lmax"] == manifest["settings"]["lmax"] == 5
+        self.check_mom_round_trip()
         requested_grid = models.grid_setup.from_horton_grid(worker_input["grid"])
         assert requested_grid.grid_hash == self.record["grid_id"]
         assert worker_input["hardware_setup"] == {"num_threads": 4, "memory_limit": str(4 * 1024**3)}
@@ -279,6 +282,32 @@ class MBISRun(PartitioningRun):
                 assert joined["KLD"] == pytest.approx(fitted_kld, abs=1e-8)
 
 
+    def check_mom_round_trip(self):
+        # Read the original Horton MOM and reconstruct an independent object from the API row.
+        original_path = self.config.parent / f"horton-{self.id}.mom"
+        original_path.write_bytes(download(self.address, "MOM_File", self.id))
+        original = DistributedMultipoleMoments(original_path)
+        stored = models.Distributed_Multipoles(**get_record(self.address, "Distributed_Multipoles", self.id))
+        restored = stored.to_object()
+
+        # Export and reread through the public ORIENT writer and MOM reader.
+        database = Path(yaml.safe_load(self.config.read_text())["database_file"])
+        exports = database.parent / "moment_round_trip"
+        exports.mkdir(exist_ok=True)
+        output = exports / f"{self.method}-{self.id}.mom"
+        restored.write_orient_moment_file(str(output), decimal_places=17)
+        reread = DistributedMultipoleMoments(output)
+        for candidate in (restored, reread):
+            assert candidate.atom_types == original.atom_types
+            assert candidate.length_units == original.length_units
+            np.testing.assert_allclose(candidate.atom_coordinates, original.atom_coordinates, rtol=0, atol=1e-14)
+            for expected, actual in zip(original.spherical_moments, candidate.spherical_moments, strict=True):
+                for rank in range(6):
+                    tag = original.tag_to_rank[rank]
+                    assert len(actual[tag]) == 2 * rank + 1
+                    np.testing.assert_allclose(actual[tag], expected[tag], rtol=0, atol=1e-14)
+
+
 class WaterMBISRun(MBISRun):
     requires = (WaterDipoleRun.tag,)
     client_property = None
@@ -297,7 +326,7 @@ class LISARun(MBISRun):
     description = "Fit stockholder weights with the CamCASP-derived radial basis."
 
     def inputs(self):
-        return {**super().inputs(), "settings": {"basis": self.basis, "solver": "global-cvxopt_custom"}}
+        return {**super().inputs(), "settings": {"basis": self.basis, "solver": "global-cvxopt_custom", "lmax": 5}}
 
 
 class LISAGBasis0Run(LISARun):
@@ -364,16 +393,33 @@ class IsodensitySurfaceRun(IndividualRun):
     requires = (MolecularPolarizabilityRun.tag,)
 
     def inputs(self):
-        setup = models.Surface_Method(spacing=self.spacing)
-        populate_record(self.address, "Surface_Method", setup.model_dump(mode="json"))
-        return {"wave_function_id": self.completed[MolecularPolarizabilityRun.tag].wfn_id, "setup_id": setup.setup_id}
+        return {"wave_function_id": self.completed[MolecularPolarizabilityRun.tag].wfn_id,
+                "spacing": self.spacing}
 
     def check_result(self):
         mesh = json.loads(download(self.address, "ISD_SRF_File", self.id))
-        self.vertices = mesh["vertices"]
-        assert len(self.vertices) == self.record["num_vertices"] > 0
+        self.mesh = mesh
+        assert len(mesh["vertices"]) == self.record["num_vertices"] > 0
         assert len(mesh["faces"]) == self.record["num_faces"] > 0
-        assert self.record["achieved_spacing"] == pytest.approx(self.spacing)
+        assert self.record["spacing"] == pytest.approx(self.spacing)
+        assert self.record["relative_refinement_prc"] == 0.01 and self.record["setup_id"]
+
+        # The saved surface carries the measured density at each final vertex.
+        density = np.asarray(mesh["values"])
+        target = self.record["iso_density"]
+        assert mesh["density_units"] == "e/bohr^3" and density.shape == (len(mesh["vertices"]),)
+        assert np.max(np.abs(density - target)) <= target * self.record["relative_refinement_prc"] / 100
+
+        # Compare each stored weight with its independently accumulated share of the mesh area.
+        triangles = np.asarray(mesh["vertices"])[mesh["faces"]]
+        cross = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        areas = np.linalg.norm(cross, axis=1) / 2
+        shares = np.zeros(len(mesh["vertices"]))
+        for face, area in zip(mesh["faces"], areas):
+            shares[face] += area / 3
+        weights = np.asarray(mesh["_weights"]["triangle_surfaces"])
+        np.testing.assert_allclose(weights, shares / areas.sum(), rtol=1e-12, atol=0)
+        assert weights.sum() == pytest.approx(1.0, rel=1e-12)
 
 
 class DensityESPRun(IndividualRun):
@@ -390,12 +436,12 @@ class DensityESPRun(IndividualRun):
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
-        self.values = map_values(self.address, "DNS_ESP_SRF_File", self.id, surface.vertices)
+        self.values = map_values(self.address, "DNS_ESP_SRF_File", self.id, surface.mesh)
 
 
 class MBISMapRun(IndividualRun):
     tag = "mbis-esp"
-    description = "Evaluate the MBIS multipolar potential through quadrupoles on the shared surface."
+    description = "Evaluate the MBIS multipolar potential through rank five on the shared surface."
     table = "DMP_ESP_SRF"
     worker = "multipolar_esp"
     partition = MBISRun
@@ -403,16 +449,16 @@ class MBISMapRun(IndividualRun):
 
     def inputs(self):
         return {"partitioning_id": self.completed[self.partition.tag].id,
-                "surface_id": self.completed[IsodensitySurfaceRun.tag].id, "rank_mask": 7}
+                "surface_id": self.completed[IsodensitySurfaceRun.tag].id, "rank_mask": 63}
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
-        self.values = map_values(self.address, "DMP_ESP_SRF_File", self.id, surface.vertices)
+        self.values = map_values(self.address, "DMP_ESP_SRF_File", self.id, surface.mesh)
 
 
 class GDMAMapRun(MBISMapRun):
     tag = "gdma-esp"
-    description = "Evaluate the GDMA multipolar potential through quadrupoles on the shared surface."
+    description = "Evaluate the GDMA multipolar potential through rank five on the shared surface."
     partition = GDMARun
     requires = (partition.tag, IsodensitySurfaceRun.tag)
 
@@ -432,7 +478,7 @@ class MBISDifferenceRun(IndividualRun):
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
-        difference = map_values(self.address, "DMP_vs_DNS_ESP_SRF_File", self.id, surface.vertices)
+        difference = map_values(self.address, "DMP_vs_DNS_ESP_SRF_File", self.id, surface.mesh)
         expected = self.completed[self.trial.tag].values - self.completed[DensityESPRun.tag].values
         np.testing.assert_allclose(difference, expected, rtol=1e-6, atol=1e-8)
 

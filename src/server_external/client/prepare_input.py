@@ -87,7 +87,12 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     inputs.mkdir(exist_ok=True)
     tracker.archive_exclusions.append(inputs.name)
     partitioning = registry.resolve(ElectrostaticPartitioning, record.partitioning_id)
-    checkpoint = registry.checkpoint(partitioning.wave_function_id, inputs)
+    if registry.join_maps:
+        shared = registry.surface_input(FCHK_File, partitioning.wave_function_id, inputs)
+        checkpoint = inputs / shared.name
+        checkpoint.hardlink_to(shared)
+    else:
+        checkpoint = registry.checkpoint(partitioning.wave_function_id, inputs)
     weights = registry.resolve(ISA_Weights, record.partitioning_id)
     grid = registry.resolve(grid_setup, record.grid_id)
     sampled = registry.density_for_kld(partitioning, record.grid_id, inputs)
@@ -96,7 +101,7 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     command = get_python_exc_and_script(tracker.config_file, "qcp_dens")
     producer = register_code_version(command, tracker, record)
     return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
-                   worker_version=producer.reported_version)
+                   worker_version=producer.reported_version, density_source="density ESP" if registry.join_maps else "Horton")
 
 
 # def must_be_wave_function(v):
@@ -144,8 +149,10 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
 
         # The density dispatcher executes each surface command immediately.
         if worker in DENSITY_COMMANDS:
-            command = (*command, DENSITY_COMMANDS[worker])
-        settings = results.sub_entries.get(Surface_Method.__name__) or results.sub_entries.get(grid_setup.__name__)
+            command = (*command, DENSITY_COMMANDS[worker], "--execute")
+            if tracker.num_threads is not None:
+                command += ("--threads", str(tracker.num_threads))
+        settings = results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
         script=prepare_dispol_script(config_file, prod_data, serv_adr)

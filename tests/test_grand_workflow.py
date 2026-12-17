@@ -11,6 +11,8 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import requests
+import yaml
+from orm_import.qcAPI_database import RecordStatus
 from orm_import.database_declaration import Distributed_Multipoles, ElectrostaticPartitioning, grid_setup
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_objects.objects.properties import MolecularMultipoleMoments, convert_multipoles
@@ -23,7 +25,7 @@ from workflow_runs import (
 )
 from workflow_warnings import warning_report
 from workflow_utils import (
-    H2_INPUT, H2_INCHIKEY, H2_MBIS_KLD, Workflow, get_record, get_records, populate_geometry, populate_water_geometry, populate_wave_function, require_workers, run_stage,
+    H2_INPUT, H2_INCHIKEY, H2_MBIS_KLD, Workflow, get_record, get_records, map_values, run_cli, populate_geometry, populate_water_geometry, populate_wave_function, require_workers, run_stage,
     version_only_worker, worker_environment, workflow_server,
 )
 
@@ -196,12 +198,12 @@ def test_water_distributed_multipoles(water_workflow, partition):
     density = get_record(address, "Molecular_Multipoles", wfn_id=wave_function.id, evaluated_through="density")
     sites = Distributed_Multipoles(**get_record(address, "Distributed_Multipoles", partitioning.id)).to_object()
     total = sites.get_total_moments(density["expansion_center"], center_units=density["length_units"])
-    assert total.ranks == [0, 1, 2, 3, 4] and total.representation == "S"
+    assert total.ranks == [0, 1, 2, 3, 4, 5] and total.representation == "S"
     assert total.tensor_elements[0] == pytest.approx(0, abs=1e-4)
 
     # Project the primitive Psi4 tensors into the same Stone spherical convention.
     assert density["length_units"] == "BOHR" and density["representation"] == "Cartesian"
-    assert density["ranks"] == total.ranks[1:]
+    assert density["ranks"] == [1, 2, 3, 4]
     direct = MolecularMultipoleMoments(ranks=density["ranks"], tensor_elements=density["multipoles"],
                                       expansion_center=density["expansion_center"], representation="C", symmetrized=True)
     stone_scale = {1: 1, 2: 3 / 2, 3: 5 / 2, 4: 35 / 8}
@@ -252,6 +254,98 @@ def test_mbis_kld(workflow):
 def test_esp_difference(workflow, partition, trial, difference):
     for stage in (MolecularPolarizabilityRun, partition, IsodensitySurfaceRun, DensityESPRun, trial, difference):
         run_stage(stage(workflow))
+
+
+def test_molecular_surface_maps(workflow):
+    # Reuse the checkpoint, surface and density reference already verified for this geometry.
+    run_stage(MolecularPolarizabilityRun(workflow))
+    surface = run_stage(IsodensitySurfaceRun(workflow))
+    reference = run_stage(DensityESPRun(workflow))
+    run_cli(workflow.config, "client", reference.table, "DMP_ESP_SRF", "MOL_ESP_SRF",
+            "DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF",
+            "--record-id", str(reference.id), "--target_dir", str(workflow.config.parent / "scratch"),
+            "--test", "--delay", "0.2")
+
+    # Each Psi4 result should have a molecular expansion and a signed error on this exact mesh.
+    parents = get_records(workflow.address, "Molecular_Multipoles", wfn_id=surface.record["wave_function_id"])
+    maps = get_records(workflow.address, "MOL_ESP_SRF", surface_id=surface.id)
+    assert parents and {row["id"] for row in parents} == {
+        row["molecular_multipoles_id"] for row in maps if row["molecular_multipoles_id"] is not None}
+    # Verify one map per cumulative cutoff of each actual source, including both DMP families.
+    site_maps = get_records(workflow.address, "DMP_ESP_SRF", surface_id=surface.id)
+    for source_id in {row["partitioning_id"] for row in site_maps}:
+        ranks = get_record(workflow.address, "Distributed_Multipoles", source_id)["ranks"]
+        cutoffs = [sum(1 << r for r in ranks if r <= rank) for rank in sorted(ranks) if rank <= 5]
+        for rows, key in ((site_maps, "partitioning_id"), (maps, "distributed_multipoles_id")):
+            assert sorted(row["rank_mask"] for row in rows if row[key] == source_id) == cutoffs
+    for source in parents:
+        highest = max(source["ranks"])
+        assert sorted(row["rank_mask"] for row in maps if row["molecular_multipoles_id"] == source["id"]) == [
+            (1 << (r + 1)) - 1 for r in range(highest + 1)]
+    for row in site_maps:
+        comparison = get_record(workflow.address, "DMP_vs_DNS_ESP_SRF", dmp_map_id=row["id"], rho_map_id=reference.id)
+        assert row["status"] == comparison["status"] == 1
+    for row in maps:
+        assert row["status"] == 1
+        values = map_values(workflow.address, "MOL_ESP_SRF_File", row["id"], surface.mesh)
+        comparison = get_record(workflow.address, "MOL_vs_DNS_ESP_SRF", mol_map_id=row["id"], rho_map_id=reference.id)
+        assert comparison["status"] == 1
+        stats = get_record(workflow.address, "MOL_vs_RHO_ESP_SURFACE_STA", comparison["id"])
+        assert stats == get_record(workflow.address, "MOL_vs_DNS_ESP_SRF_Stats", comparison["id"])
+        error = map_values(workflow.address, "MOL_vs_DNS_ESP_SRF_File", comparison["id"], surface.mesh)
+        np.testing.assert_allclose(error, values - reference.values, atol=1e-8)
+
+
+@pytest.mark.extended
+def test_cli_populate_surface_and_run_map_chain(workflow, tmp_path):
+    # Select one checkpoint and a fresh surface recipe through the population CLI.
+    parent = run_stage(MolecularPolarizabilityRun(workflow))
+    run_stage(GDMARun(workflow))
+    recipe = {"wave_function_id": [parent.wfn_id], "spacing": 0.7, "relative_refinement_prc": 0.02}
+    inputs = tmp_path / "surface.yaml"
+    inputs.write_text(yaml.safe_dump({"records": [recipe]}))
+    run_cli(workflow.config, "populate", "ISD_SRF", "--files", str(inputs))
+    surface = get_record(workflow.address, "ISD_SRF", spacing=0.7)
+    assert surface["wave_function_id"] == parent.wfn_id and surface["relative_refinement_prc"] == 0.02
+    assert surface["status"] == RecordStatus.pending
+
+    # Start at the pending mesh without supplying a record ID or populating any maps.
+    stages = ("DNS_ESP_SRF", "DMP_ESP_SRF", "MOL_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF")
+    selection = {"surface_id": surface["id"]}
+    assert all(not get_records(workflow.address, stage, **selection) for stage in stages)
+    run_cli(workflow.config, "client", "ISD_SRF", *stages, "--test", "--delay", "0.2")
+    assert get_record(workflow.address, "ISD_SRF", surface["id"])["status"] == RecordStatus.succeeded
+    rows = {stage: get_records(workflow.address, stage, **selection) for stage in stages}
+    for stage, records in rows.items():
+        assert records and all(row["status"] == RecordStatus.succeeded for row in records), stage
+
+    # Every trial on this mesh must have a signed difference against every density reference.
+    for trial, difference, key in ((stages[1], stages[3], "dmp_map_id"), (stages[2], stages[4], "mol_map_id")):
+        assert {(row[key], row["rho_map_id"]) for row in rows[difference]} == {
+            (row["id"], ref["id"]) for row in rows[trial] for ref in rows["DNS_ESP_SRF"]
+        }
+
+
+@pytest.mark.extended
+def test_cli_populate_density_esp_with_selected_grid(workflow, tmp_path):
+    # Register two candidate grids, then select only one in the ESP population file.
+    run_stage(MolecularPolarizabilityRun(workflow))
+    surface = run_stage(IsodensitySurfaceRun(workflow))
+    grids = [grid_setup(radial_points=n) for n in (77, 79)]
+    inputs = tmp_path / "inputs.yaml"
+    inputs.write_text(yaml.safe_dump({"records": [grid.model_dump(mode="json") for grid in grids]}))
+    run_cli(workflow.config, "populate", "grid_setup", "--files", str(inputs))
+    selection = {"surface_id": surface.id, "grid_id": grids[0].grid_hash}
+    inputs.write_text(yaml.safe_dump({"records": [selection]}))
+    for _ in range(2):
+        run_cli(workflow.config, "populate", "DNS_ESP_SRF", "--files", str(inputs))
+    reference = get_record(workflow.address, "DNS_ESP_SRF", **selection)
+    assert reference["status"] == RecordStatus.pending
+
+    # Execute the selected row and verify the unselected grid received no job.
+    run_cli(workflow.config, "client", "DNS_ESP_SRF", "--record-id", str(reference["id"]), "--test", "--delay", "0.2")
+    assert get_record(workflow.address, "DNS_ESP_SRF", **selection)["status"] == RecordStatus.succeeded
+    assert not get_records(workflow.address, "DNS_ESP_SRF", surface_id=surface.id, grid_id=grids[1].grid_hash)
 
 
 def test_populate_density_trial_grids(workflow):

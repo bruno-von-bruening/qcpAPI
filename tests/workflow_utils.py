@@ -53,13 +53,13 @@ def version_only_worker(directory, worker):
 
 
 def run_cli(config, command, table, *args):
-    # Run the checkout's CLI with the same Python as the test.
+    # Exercise the installed console entry point against the checkout under test.
     source_paths = [str(ROOT / "src")]
     if pythonpath := os.environ.get("PYTHONPATH"):
         source_paths.append(pythonpath)
     argv = [
         "env", f"PYTHONPATH={os.pathsep.join(source_paths)}",
-        sys.executable, "-m", "qcpAPI", command,
+        str(Path(sys.executable).with_name("qcp_api")), command,
         "--config", str(config), "-p", table, *args,
     ]
     cmd = f"cd -- {quote(str(config.parent))} && {join(argv)}"
@@ -326,17 +326,21 @@ def run_stage(job):
     return job
 
 
-def map_values(address, table, job_id, vertices):
+def map_values(address, table, job_id, mesh):
+    vertices = mesh["vertices"]
     # Verify the map uses the mesh vertices in order and has one finite scalar per vertex.
     data = json.loads(download(address, table, job_id))
-    np.testing.assert_allclose(data["vertices"], vertices, atol=1e-8, rtol=0)
+    from hashlib import sha256
+    assert data["grid_points_sha256"] == sha256(np.asarray(vertices, dtype="<f8").tobytes()).hexdigest()
+    assert data["weights_sha256"] == mesh["weights_sha256"]
+    assert data["triangles_sha256"] == mesh["triangles_sha256"]
+    assert data["num_vertices"] == len(vertices) and data["energy_units"] == "kJ/mol"
+    assert {"vertices", "faces", "_weights", "values", "density_units"}.isdisjoint(data)
     values = np.asarray(data.get("scalars", data.get("surface_values")), dtype=float)
     assert values.shape == (len(vertices),) and np.isfinite(values).all()
     # Check the statistics row belongs to this result and describes these vertex values.
-    tables = {"DNS_ESP_SRF_File": "DNS_ESP_SRF_Stats", "DMP_ESP_SRF_File": "DMP_ESP_SRF_Stats",
-              "DMP_vs_DNS_ESP_SRF_File": "DMP_vs_DNS_ESP_SRF_Stats"}
-    stats = get_record(address, tables[table], job_id)
-    for field, expected in {"avr": values.mean(), "min": values.min(), "max": values.max()}.items():
+    stats = get_record(address, table.removesuffix("_File") + "_Stats", job_id)
+    for field, expected in {"mean": np.average(values, weights=mesh["_weights"][mesh["weight_type"]]), "min": values.min(), "max": values.max()}.items():
         assert stats[field] == pytest.approx(expected)
     return values
 

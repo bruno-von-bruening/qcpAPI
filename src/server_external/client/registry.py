@@ -10,12 +10,13 @@ from util.sql_util import get_primary_key
 
 
 class ChainRegistry:
-    def __init__(self, address, staging: Path, *, join_kld=False):
+    def __init__(self, address, staging: Path, *, join_kld=False, join_maps=False):
         self.address = address
         self.staging = staging
         self.records = {}
         self.completed_ids = {}
         self.files = {}
+        self.join_maps = join_maps
         self.join_kld = join_kld
         self.sampled_densities = {}
 
@@ -61,6 +62,29 @@ class ChainRegistry:
             path = self.transfer_file(path, directory)
         self.files[key] = path
         return path
+
+    def surface_input(self, model, key, directory):
+        # Cache by parent identity across the child processes of this surface chain.
+        target = self.staging / model.__name__ / str(key) if self.join_maps else directory
+        target.mkdir(parents=True, exist_ok=True)
+        if self.join_maps:
+            cached = list(target.glob("input.*"))
+            if cached:
+                path, = cached
+                return path
+        if model is FCHK_File:
+            path = self.checkpoint(key, target)
+        else:
+            path = Path(get_file(self.address, model.__name__, key, drop_name=str(target / model.__name__)))
+        if self.join_maps:
+            return path.rename(target / ("input" + "".join(path.suffixes)))
+        return path
+
+    def retain_map_output(self, model, key, path):
+        # Link before the normal uploader removes the worker directory.
+        target = self.staging / model / str(key)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / ("input" + "".join(Path(path).suffixes))).hardlink_to(path)
 
     @staticmethod
     def transfer_file(path, directory, *, keep_source=False):

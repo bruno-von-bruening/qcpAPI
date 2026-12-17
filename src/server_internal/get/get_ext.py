@@ -48,7 +48,7 @@ def get_objects(session, the_object, filters: dict={}):
 from orm_import.database_declaration import (
     Compound, Conformation, FCHK_File, ElectrostaticPartitioning,
     ISA_Weights, KLD, Molecular_Polarizability, Wave_Function,
-    grid_setup, ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF,
+    grid_setup, ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF,
 )
 
 @val_call
@@ -99,13 +99,10 @@ def make_production_data(data:return_data)->return_data:
                 FCHK_File.__name__: fchk,
                 grid_setup.__name__: grid,
             })
-        elif isinstance(data.record, (ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF)):
+        elif isinstance(data.record, (ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
             # Send the pinned producer and the numerical settings needed by this worker.
             data.sub_entries[Code.__name__] = data.record.code_entry
-            if isinstance(data.record, ISD_SRF):
-                setup = data.record.setup
-                data.sub_entries[type(setup).__name__] = setup
-            elif isinstance(data.record, DNS_ESP_SRF):
+            if isinstance(data.record, DNS_ESP_SRF) and data.record.grid_setup is not None:
                 data.sub_entries[grid_setup.__name__] = data.record.grid_setup
         #elif NAME_DISPOL == UNIQUE_NAME:
         #    production_data=dict(
@@ -175,7 +172,7 @@ def create_new_worker(session, request, property, method=None, for_production=Tr
         UNIQUE_NAME=get_unique_tag(property)
         the_object=get_object_for_tag(UNIQUE_NAME)
         if UNIQUE_NAME not in {NAME_WFN, NAME_PART, NAME_IDSURF, NAME_ESPRHO, NAME_ESPDMP,
-                               NAME_ESPCMP, NAME_DISPOL, NAME_MOLPOL, KLD.__name__}:
+                               MOL_ESP_SRF.__name__, MOL_vs_DNS_ESP_SRF.__name__, NAME_ESPCMP, NAME_DISPOL, NAME_MOLPOL, KLD.__name__}:
             raise ValueError(f"Cannot process property {property!r}")
         prop_args = {"method": method.upper()} if UNIQUE_NAME == NAME_PART and method else {}
 

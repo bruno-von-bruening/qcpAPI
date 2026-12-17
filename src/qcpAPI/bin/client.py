@@ -16,7 +16,8 @@ def main(argv=None):
     parser=add_client_args(parser, require_config=True)
     parser.add_argument(
         "--property", "-p", dest="property_chain", nargs="+", required=True,
-        help="Property to request. Use part for partitioning followed by KLD, or part_nokld for partitioning alone.",
+        help="One property or a chain. Use part for partitioning plus KLD. For surface maps, e.g. "
+             "-p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF. Append kld to use the ESP integration grid.",
     )
     parser.add_argument("--record-id", help="Claim only this pending job")
     parser.add_argument("--keep-workdir", action="store_true",

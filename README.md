@@ -23,8 +23,9 @@ conda env create -f install/run_envos/run_psi4_env.yaml
 The `environment` section in `install/env_setup.yml` locates the executables used
 to identify producers in the qcpAPI `Code` table. Each entry names a Conda
 environment, a script and its `expected_version`. A bare script name resolves in
-that environment’s `bin/`. KLD uses `qcp_dens_exe.py`. The dispatcher also supplies the
-`ISODENS`, `ESP`, and `MUL_ESP` commands. Map comparison uses qcp_objects in the same environment.
+that environment’s `bin/`. The qcp_dens dispatcher supplies `KLD`, `ISODENS_SURF`, `ESP`,
+and `MUL_ESP`. Single-centre molecular potentials and map comparisons use qcp_objects in the
+same environment.
 Each producer must support `--version`. A `name version` response supplies both
 fields for the Code table. A bare version uses the executable filename without
 its extension as the producer name.
@@ -236,8 +237,8 @@ keeps Horton's sampled density and passes it to qcp_dens for KLD on the same gri
 The registry holds the density checkpoint for the joined run. The partitioning
 archive includes `store_results.yml`.
 The partitioning and KLD run summaries record stage timings, sampled idle,
-serial and parallel fractions, CPU load and memory usage. Density-derived ESP
-uses the worker’s required default quadrature.
+serial and parallel fractions, CPU load and memory usage. Density-derived ESP uses the registered
+atom-centred quadrature and samples the potential at the stored mesh vertices.
 
 ### Surface maps
 
@@ -255,6 +256,48 @@ and `RHO`. The same spellings work with `_File`, `_Stats`, `_Run_Files` and `_Ru
 suffixes. Use `STA` for `Stats`, for example `DMP_vs_RHO_ESP_SRF_STA`.
 The mesh accepts `ISD_SRF`, `IsoDens_Surface` and `isosurf`. Use `KLD`, `KLD_CLC` or
 `KLD_calculation` for KLD jobs and append `_Run_Files` or `_Run_Summary` for their children.
+
+Populate an `ISD_SRF` for a completed wave function with a checkpoint. Each row stores
+`iso_density`, `spacing` in bohr, `algorithm` and `relative_refinement_prc` directly. The default value of 0.01 allows a maximum
+vertex density deviation of 0.01% of the target isodensity. qcpAPI passes this number directly to the
+qcp_dens job target `refinement_tol_perc`. NULL disables edge refinement. The worker chooses the bounding box. The settings hash is `setup_id`. Surface and map files use
+`.json.xz`; each values-only map references the shared mesh through its vertex, triangle, and normalized-weight hashes.
+Population reuses a surface for the same wave function, setup and evaluator. Once the moment sources
+exist, the client can generate the mesh and all its eligible maps in one invocation.
+
+```bash
+qcp_api CLIENT --config config.yaml --record-id 1 -p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF
+```
+
+Each follow-up uses the same surface and stores its own file, statistics and run summary. Each stage
+also runs independently by selecting its table and pending record ID. For a molecular map, supply
+either `molecular_multipoles_id` (Psi4) or `distributed_multipoles_id` (translated site moments).
+The default expansion centre is the nuclear centre of charge. Set `expansion_center` to three
+coordinates in bohr to override it. `qcp_dens MUL_ESP` translates the moments and evaluates
+the potential. Bit `l` in `rank_mask` selects multipole rank `l`.
+The API requests `settings.lmax: 5` for new Horton MBIS and LISA partitionings and keeps that
+setting in the partitioning identity. To populate rank five for an older rank-four fit, submit
+the original partitioning inputs with `lmax: 5` in `settings`. An explicit `lmax: 4` still
+requests rank four. A rank-five MOM file stores 36 spherical coefficients per site.
+Omitting `rank_mask` creates one cumulative map per recorded rank up to five. A source with
+ranks 0–5 gives masks 1, 3, 7, 15, 31 and 63. Use `rank_mask: max` to request just the highest available cutoff. An integer mask requests
+a single map and must select at least one available rank. For example,
+`rank_mask: 63` uses ranks 0–5 and `rank_mask: 32` uses only the 32-pole contribution.
+The mesh stores `weight_type` and dimensionless per-vertex weights that sum to one in
+`_weights[weight_type]`. `get_areas()` returns one area per triangle in squared mesh units.
+`vertix_area_part(i)` returns one third of the summed areas of the triangles incident on vertex
+`i`. For `triangle_surfaces`, `get_weights()` divides each vertex's area share by the total
+surface area. For `explicit`, it normalizes the supplied weights. ESP means, RMS deviations and regional statistics
+use those weights. The minimum and maximum include every vertex, including vertices with
+zero weight. The weighted 95th percentile is the smallest deviation covering 95%
+of the relevant area. For density and multipolar ESP, qcpAPI imports the worker's statistics from the
+file under `results_supp/` named in `results.yml`. The schema upgrade from `avr` to `mean`
+preserves historical values. Recompute older maps to obtain area-weighted summaries. Both comparison run routines compute
+the signed trial potential minus the density potential in kJ/mol and summarize those differences.
+
+Append `kld` to a chain containing `esprho` to evaluate each compatible stockholder partition on the
+density ESP integration grid. A newly computed ESP passes its sampled density directly to KLD.
+When resuming from a completed density ESP record, the client uses its stored grid ID.
 
 The full suite uses the PBE0/aug-cc-pVTZ water reference and checks its rank-four
 moments on 200 Treutler–Ahlrichs shells with 1,454 Lebedev points per shell.

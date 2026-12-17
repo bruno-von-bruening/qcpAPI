@@ -17,7 +17,7 @@ from qcp_orm.linked_tables.linked_tables import KLD, grid_setup
 
 def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
             grid: grid_setup, *, command, density_file: Path | None = None,
-            worker_version: str | None = None) -> tuple[Tracker, job_results]:
+            worker_version: str | None = None, density_source: str = "Horton") -> tuple[Tracker, job_results]:
     """Evaluate KLD from the local checkpoint and the partitioning's fitted weights."""
     checkpoint = Path(fchk_file).resolve(strict=True)
     if weights.id != record.partitioning_id:
@@ -69,7 +69,7 @@ def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
     # Validate the completed ORM row before applying the result to the claimed job.
     result = yaml.safe_load(output.read_text())
     if density_file is not None and "load_density_checkpoint" in result["timings"]:
-        message = "KLD reused the density checkpoint prepared by Horton."
+        message = f"KLD reused the density checkpoint prepared by {density_source}."
         tracker.add_warning(message)
         warn(message)
     updates = dict(KLD=result["kld_global"], KLD_local=result["kld_locals"],

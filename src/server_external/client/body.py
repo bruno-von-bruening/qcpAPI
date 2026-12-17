@@ -12,7 +12,11 @@ from run_routines.dispol.run_dispol import run_dispol
 # import modules.mod_objects as m_obj
 # import modules.mod_utils as m_utl
 
+from contextlib import nullcontext
+from qcp_global_utils.shell_processes.process_resources import monitor_process_resources
+
 from qcpAPI.data_passing import job_results, my_run_data
+from run_routines.resource_usage import resource_summary
 from util.job_warnings import capture_job_warnings
 from util.util import print_flush
 
@@ -174,11 +178,16 @@ def failed_job_result(tracker, record, error):
 
 def execute_job_script(script, tracker, record):
     # The spawned calculation has its own Python streams and logging handlers.
-    with capture_job_warnings() as messages:
+    with capture_job_warnings() as messages, monitor_process_resources() as usage:
         try:
-            tracker, results = script()
+            with cd(tracker.working_dir):
+                tracker, results = script()
         except Exception as error:
             results = failed_job_result(tracker, record, error)
+
+    # Use process-tree measurements for workers without their own resource report.
+    if "production_time" not in results.run_data.resource_usage:
+        results.run_data.resource_usage = {**resource_summary(usage), **results.run_data.resource_usage}
 
     for message in messages:
         tracker.add_warning(message)
@@ -187,7 +196,7 @@ def execute_job_script(script, tracker, record):
 
 @val_call
 def run_job(
-        tracker:Tracker, data:return_data, max_iter, delay, do_test, registry
+        tracker:Tracker, data:return_data, max_iter, delay, do_test, registry, pool=None
 )->Tuple[Tracker,Union[job_results|None], bool]:
     """ 
     Assumes that you already navigated to the appropiate working directory
@@ -199,25 +208,7 @@ def run_job(
     except Exception as error:
         return tracker, failed_job_result(tracker, data.record, error), False
 
-    # Start the job
-    pool = mp.Pool(1) # Why is this here
-    try:
-        assert hasattr(script, '__call__'), f"Provide function for execution, got {script}"
-        proc = pool.apply_async(execute_job_script, (script, tracker, data.record))
-        
-        # Check return of job
-        tracker,results, job_already_done =wait_for_job_completion(tracker,data.record ,proc, delay)
-    except Exception as ex: 
-        # if do_test:
-        #     try:
-        #         script()
-        #         raise Exception(f"Error : {ex}")
-        #     except Exception as ex2:
-        #         raise Exception(f"Error when running {script}: {ex2}")
-        raise Exception(ex) from ex
-
-    finally:
-        pool.terminate()
-        pool.join()
-
-    return tracker,results, job_already_done
+    # Joined surface jobs reuse the same subprocess, entering each job directory on execution.
+    with (mp.Pool(1) if pool is None else nullcontext(pool)) as executor:
+        proc = executor.apply_async(execute_job_script, (script, tracker, data.record))
+        return wait_for_job_completion(tracker, data.record, proc, delay)

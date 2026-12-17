@@ -10,7 +10,8 @@ def get_camcasp_path():
     return camcasp_path
 
 # All surface operations run in the registered qcp_dens environment.
-DENSITY_COMMANDS = {"iso_density_surface": "ISODENS", "density_esp": "ESP", "multipolar_esp": "MUL_ESP"}
+DENSITY_COMMANDS = {"iso_density_surface": "ISODENS_SURF", "density_esp": "ESP", "multipolar_esp": "MUL_ESP",
+                    "molecular_esp": "MUL_ESP"}
 DENSITY_OPERATIONS = {*DENSITY_COMMANDS, "esp_comparison"}
 
 # Population uses the first worker by default.
@@ -22,6 +23,8 @@ PROPERTY_WORKERS = {
     KLD: ("qcp_dens",),
     ISD_SRF: ("iso_density_surface",),
     DNS_ESP_SRF: ("density_esp",),
+    MOL_ESP_SRF: ("molecular_esp",),
+    MOL_vs_DNS_ESP_SRF: ("esp_comparison",),
     DMP_ESP_SRF: ("multipolar_esp",),
     DMP_vs_DNS_ESP_SRF: ("esp_comparison",),
 }

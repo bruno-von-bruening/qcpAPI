@@ -442,22 +442,33 @@ def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
                 assert archive.getmember(f"{directory}/results_for_database.json").isfile()
             return row
 
-        def download(table, key):
-            response = requests.get(f"{address}/get_file/{table}", params={"ids": key}, timeout=10)
-            response.raise_for_status()
-            return response.json()
+        from workflow_utils import download as download_file
 
-        # Use a coarse mesh to exercise every vertex without a long scientific run.
-        setup = models.Surface_Method(spacing=0.6)
-        populate("Surface_Method", setup.model_dump(mode="json"))
-        surf = run("ISD_SRF", "iso_density_surface", wave_function_id=wfn, setup_id=setup.setup_id)
+        def download(table, key):
+            return json.loads(download_file(address, table, key))
+
+        # Store the contour settings directly on the surface and distinguish refinements.
+        assert get_record(address, "Surface_Method")["name"] == "marching_cubes"
+        fields = dict(wave_function_id=wfn, spacing=0.6, relative_refinement_prc=1.0)
+        surf = run("ISD_SRF", "iso_density_surface", **fields)
+        assert surf["dens_eval"] == "analytic" and surf["grid_id"] is None
+        with open_run_archive(address, "ISD_SRF", surf["id"]) as (archive, directory):
+            config_file, = [name for name in archive.getnames() if name.endswith(("ISODENS_SURF.yaml", "ISODENS_SURF.yml"))]
+            inputs = yaml.safe_load(archive.extractfile(config_file))
+        assert inputs["job_targets"]["refinement_tol_perc"] == surf["relative_refinement_prc"] == 1.0
+        fields["code_tag"] = surf["code_tag"]
+        assert populate("ISD_SRF", fields)["ids"]["omitted"] == [surf["id"]]
+        other, = populate("ISD_SRF", {**fields, "relative_refinement_prc": 0.5})["ids"]["succeeded"]
+        assert other != surf["id"]
+        requests.post(f"{address}/clean_double/ISD_SRF", params={"force": True}, timeout=10).raise_for_status()
+        assert get_record(address, "ISD_SRF", other)["setup_id"] != surf["setup_id"]
         mesh = download("ISD_SRF_File", surf["id"])
         assert len(mesh["vertices"]) == surf["num_vertices"] > 0
         assert len(mesh["faces"]) == surf["num_faces"] > 0
-        assert surf["achieved_spacing"] == pytest.approx(setup.spacing)
+        assert surf["spacing"] == pytest.approx(0.6)
 
         # Evaluate both potentials on this mesh and compare the signed difference.
-        grid = models.grid_setup()
+        grid = models.grid_setup(radial_points=399)
         populate("grid_setup", grid.model_dump(mode="json"))
         rho = run("DNS_ESP_SRF", "density_esp", wave_function_id=wfn, grid_id=grid.grid_hash, surface_id=surf["id"])
         dmp = run("DMP_ESP_SRF", "multipolar_esp", partitioning_id=part["id"], rank_mask=7, surface_id=surf["id"])
@@ -469,13 +480,76 @@ def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
             (diff, "DMP_vs_DNS_ESP_SRF_File", "DMP_vs_DNS_ESP_SRF_Stats"),
         ):
             data = download(file_table, row["id"])
-            np.testing.assert_allclose(data["vertices"], mesh["vertices"], atol=1e-8, rtol=0)
+            assert data["grid_points_sha256"] == mesh["grid_points_sha256"]
+            assert data["triangles_sha256"] == mesh["triangles_sha256"]
             scalar = np.asarray(data.get("scalars", data.get("surface_values")))
             assert scalar.shape == (surf["num_vertices"],) and np.isfinite(scalar).all()
             stats = get_record(address, stats_table, row["id"])
-            assert [stats[k] for k in ("min", "avr", "max")] == pytest.approx([scalar.min(), scalar.mean(), scalar.max()])
+            assert [stats[k] for k in ("min", "mean", "max")] == pytest.approx([scalar.min(), np.average(scalar, weights=mesh["_weights"][mesh["weight_type"]]), scalar.max()])
             values.append(scalar)
         np.testing.assert_allclose(values[2], values[1] - values[0], atol=1e-8, rtol=1e-6)
+
+
+        # Exercise both molecular sources at the nuclear centre and an explicitly displaced centre.
+        from workflow_utils import map_values
+        psi4 = get_record(address, "Molecular_Multipoles", wfn_id=wfn, evaluated_through="density")
+        expected = [("DNS_ESP_SRF", rho["id"], values[0]), ("DMP_ESP_SRF", dmp["id"], values[1]),
+                    ("DMP_vs_DNS_ESP_SRF", diff["id"], values[2])]
+        for source in ({"molecular_multipoles_id": psi4["id"]}, {"distributed_multipoles_id": part["id"]}):
+            for center in ({}, {"center_x": 0.4, "center_y": 0., "center_z": 0.}):
+                fields = dict(surface_id=surf["id"], rank_mask=7, **source, **center)
+                mol = run("MOL_ESP_SRF", "molecular_esp", **fields)
+                explicit = {"expansion_center": mol["expansion_center"]}
+                repeat = populate("MOL_ESP_SRF", {**source, "surface_id": surf["id"], "rank_mask": 7, **explicit, "code_tag": mol["code_tag"]})
+                assert repeat["ids"]["omitted"] == [mol["id"]]
+                comparison = run("MOL_vs_DNS_ESP_SRF", "esp_comparison", mol_map_id=mol["id"],
+                                 rho_map_id=rho["id"], surface_id=surf["id"])
+                potential = map_values(address, "MOL_ESP_SRF_File", mol["id"], mesh)
+                error = map_values(address, "MOL_vs_DNS_ESP_SRF_File", comparison["id"], mesh)
+                np.testing.assert_allclose(error, potential - values[0], atol=1e-8)
+                expected.extend([("MOL_ESP_SRF", mol["id"], potential),
+                                 ("MOL_vs_DNS_ESP_SRF", comparison["id"], error)])
+
+        # Rerun these exact jobs together in the isolated database and compare the persisted outputs.
+        stages = ["DNS_ESP_SRF", "DMP_ESP_SRF", "MOL_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF"]
+        for stage in stages:
+            requests.post(f"{address}/reset/{stage}", params={"force": True}, timeout=10).raise_for_status()
+        run_cli(config, "client", *stages, "kld", "--record-id", str(rho["id"]), "--target_dir", str(tmp_path / "scratch"),
+                "--test", "--delay", "0.2")
+        # KLD must replay the same nondefault quadrature and density sampled by this ESP.
+        kld = get_record(address, "KLD", partitioning_id=part["id"], grid_id=grid.grid_hash)
+        assert kld["status"] == RecordStatus.succeeded and np.isfinite(kld["KLD"])
+        with open_run_archive(address, "KLD", kld["id"]) as (archive, directory):
+            report = yaml.safe_load(archive.extractfile(f"{directory}/RESULTS_KLD.yaml"))
+        assert "load_density_checkpoint" in report["timings"]
+
+        # A second invocation against the completed lead must reuse the same maps.
+        run_cli(config, "client", *stages, "kld", "--record-id", str(rho["id"]), "--target_dir", str(tmp_path / "scratch"),
+                "--test", "--delay", "0.2")
+        for table, key, reference in expected:
+            assert get_record(address, table, key)["status"] == RecordStatus.succeeded
+            result = map_values(address, table + "_File", key, mesh)
+            np.testing.assert_allclose(result, reference, atol=1e-8)
+
+        # Submit each example's parent selectors through HTTP and verify repeat population.
+        from server_external.populate.examples import population_example
+        from workflow_utils import get_records
+        for model in (models.ISD_SRF, models.ElectrostaticPartitioning, models.KLD,
+                      models.DNS_ESP_SRF, models.DMP_ESP_SRF, models.MOL_ESP_SRF,
+                      models.DMP_vs_DNS_ESP_SRF, models.MOL_vs_DNS_ESP_SRF, models.Distributed_Polarisabilities):
+            fields, = yaml.safe_load(population_example(model))["records"]
+            if model is not models.Distributed_Polarisabilities:
+                fields["code_tag"] = surf["code_tag"]
+            if model is models.DMP_ESP_SRF:
+                fields.update(surface_id=[surf["id"], other], partitioning_id=[part["id"]])
+            first = populate(model.__name__, fields)["ids"]
+            again = populate(model.__name__, fields)["ids"]
+            assert first["succeeded"] or first["omitted"]
+            assert not again["succeeded"]
+            if model is models.DMP_ESP_SRF:
+                assert all(row["surface_id"] == surf["id"] for row in get_records(address, model.__name__))
+                assert not any(populate(model.__name__, {**fields, "partitioning_id": []})["ids"].values())
+
 
 
 @pytest.mark.extended
