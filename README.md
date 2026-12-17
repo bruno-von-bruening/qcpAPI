@@ -240,6 +240,12 @@ The partitioning and KLD run summaries record stage timings, sampled idle,
 serial and parallel fractions, CPU load and memory usage. Density-derived ESP uses the registered
 atom-centred quadrature and samples the potential at the stored mesh vertices.
 
+Deletion includes dependent rows by default. Preview the affected row count with
+`POST /delete/ISD_SRF?filters=id--1`. Add `force=true` to apply the deletion.
+qcpAPI follows the foreign keys declared by qcp_orm. After the database commit, qcpAPI
+removes files inside server storage once their last database reference is gone.
+To disable the cascade, pass `--no-cascade` to the operations CLI or `cascade=false` to the API.
+
 ### Surface maps
 
 Back up existing SQLite databases before upgrading. For a database with `rho_esp_map`,

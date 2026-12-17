@@ -351,3 +351,51 @@ def require_workers(environment, *names):
     missing = required.difference(environment)
     if missing:
         pytest.skip(f"Missing scientific workers: {', '.join(sorted(missing))}")
+
+
+def complete_cascade_fixture(address, config, wfn):
+    # Populate memberships in both link tables and compute the finite-field result through Psi4.
+    compound = get_record(address, "Compound")["inchikey"]
+    groups = {"records": [{"id": 1, "name": "parent", "lower": [2]},
+                          {"id": 2, "name": "child", "leaves": [compound]}]}
+    requests.post(f"{address}/populate/Group", json=groups, timeout=10).raise_for_status()
+    run_cli(config, "populate", "Molecular_Polarizability", "--files", str(MOLPOL_INPUT))
+    run_cli(config, "client", "Molecular_Polarizability", "--target_dir", str(config.parent / "scratch"), "--test")
+
+    # Exercise distributed-polarisability result submission with small file and summary fixtures.
+    table = "Distributed_Polarisabilities"
+    job = get_record(address, table, wave_function_id=wfn)
+    response = requests.get(f"{address}/get_next/{table}", params={"record_id": job["id"], "for_production": False},
+                            timeout=10)
+    response.raise_for_status()
+    worker = response.json()["worker_id"]
+    for target in ("Pairwise_Polarisabilities_File", f"{table}_Run_Files"):
+        response = requests.post(f"{address}/upload_file/{target}/{job['id']}",
+                                 files={"file": ("fixture.bin", b"test fixture")}, timeout=10)
+        response.raise_for_status()
+    summary = {"id": job["id"], "messages": "fixture", "warnings": "", "errors": "", "machine": "localhost"}
+    response = requests.put(f"{address}/fill/{table}/{worker}", json={"main_record": {**job, "status": 1},
+                            "sub_entries": {f"{table}_Run_Summary": summary}}, timeout=10)
+    assert response.ok, response.text
+
+
+def verify_table_cascades(work_dir, source_database):
+    """Delete each public table through HTTP against its own copy of the populated graph."""
+    import sqlite3
+    from contextlib import closing
+    from orm_import.utils import object_mapper
+
+    # Each case starts from the same snapshot. The API's private storage root excludes source archives.
+    work_dir.mkdir()
+    database = work_dir / "cascade.db"
+    with closing(sqlite3.connect(source_database)) as source, closing(sqlite3.connect(database)) as clone:
+        source.backup(clone)
+        with workflow_server(work_dir, database=database) as (address, config):
+            for model in sorted(set(object_mapper.values()), key=lambda model: model.__name__):
+                source.backup(clone)
+                assert clone.execute(f'SELECT 1 FROM "{model.__tablename__}" LIMIT 1').fetchone(), model.__name__
+                response = requests.post(f"{address}/delete/{model.__name__}",
+                                         params={"cascade": True, "force": True}, timeout=30)
+                assert response.ok, (model.__name__, response.text)
+                assert clone.execute(f'SELECT count(*) FROM "{model.__tablename__}"').fetchone() == (0,)
+                assert not clone.execute("PRAGMA foreign_key_check").fetchall(), model.__name__

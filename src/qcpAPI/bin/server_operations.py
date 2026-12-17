@@ -33,7 +33,7 @@ def process_filters(input: List[str]):
             dic[ar[0]].append( ar[1] )
     return dic
 
-def main_internal(mode, address, prop, force=False, filters=None):
+def main_internal(mode, address, prop, force=False, filters=None, cascade=True):
     """ """
     if filters is None:
         filters={}
@@ -86,7 +86,7 @@ def main_internal(mode, address, prop, force=False, filters=None):
                     message=f"Return without message"
                 print(message)
     if OP_DELETE == mode:
-        make_request(f"/delete/{prop}", args={'force':force}, filters=filters, test=False)
+        make_request(f"/delete/{prop}", args={'force':force, 'cascade':cascade}, filters=filters, test=False)
     elif OP_CLEAN_DOUBLE == mode:
         make_request(f"/clean_double/{prop}", args={'force':force}, filters=filters, test=False)
     elif OP_CLEAN_PENDING == mode:
@@ -124,7 +124,7 @@ def main_core(argv):
         help=f"Mode to be executed",
     )
     add(
-        '--force', action='store_true', help=f"In case there are critical changes that caused wanring use this flag to force their execution"
+        '--force', action='store_true', help="Confirm the operation. Required for reset."
     )
     add(
         '--filters', nargs='+', help=f"Filter Table for the given properties"
@@ -132,7 +132,11 @@ def main_core(argv):
 
     
     #
+    add("--cascade", action=argparse.BooleanOptionalAction, default=True,
+        help="Include dependent rows when deleting (default). Preview without --force.")
     args=par.parse_args(argv)
+    if args.MODE == OP_RESET and not args.force:
+        par.error("Reset requires --force.")
     address,config_file=process_client_args(args)
     prop=get_property_args(args)
     mode=args.MODE 
@@ -144,7 +148,7 @@ def main_core(argv):
 
 
     check_address(address)
-    main_internal(mode, address, prop, force=force, filters=the_filters)
+    main_internal(mode, address, prop, force=force, filters=the_filters, cascade=args.cascade)
 
 
 main=partial(wrap, main_core )

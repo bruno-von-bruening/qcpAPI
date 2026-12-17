@@ -1,7 +1,14 @@
+from pathlib import Path
+
 from pydantic import ConfigDict
+from sqlalchemy import and_
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlmodel import delete
 
 from . import *
-from util.sql_util import get_primary_key, get_primary_key_name, get_duplicate_entries
+from orm_import.database_declaration import ElectrostaticPartitioning_Run_Files, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF
+from orm_import.qcAPI_database import File_Model
+from util.sql_util import get_primary_key, get_duplicate_entries
 
 from orm_import.utils import object_mapper, get_object_for_tag
 @validate_call
@@ -22,9 +29,81 @@ def parse_dict(filters_plain:List[str]):
         return new_filters
     except Exception as ex: my_exception(f"Could not interprete as dictionary:\n{filters_plain}",ex)
 
-@validate_call
-def get_all_ids(session, object):
-    return session.exec(select(get_primary_key(object))).all()
+def unlink_unreferenced_files(session, paths, storage_root, messanger):
+    # Compare canonical paths across file tables because side results can share an archive.
+    try:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        file_models = {model for model in object_mapper.values() if issubclass(model, File_Model)}
+        for model in file_models:
+            for record in session.exec(select(model)):
+                paths.discard(Path(record.realpath))
+            if not paths:
+                break
+
+        # Unlink within server storage only, after the database delete has committed.
+        for path in sorted(paths):
+            if not path.is_relative_to(storage_root) or path == storage_root:
+                messanger.add_message(f"File left outside server storage: {path}")
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                messanger.add_message(f"Could not remove stored file {path}: {error}")
+    except SQLAlchemyError as error:
+        messanger.add_message(f"Database rows were deleted. File cleanup could not run: {error}")
+    finally:
+        session.rollback()
+
+
+def delete_cascade(session, model, filters, force, storage_root, messenger):
+    """Follow referencing foreign keys, including composite and shared-parent keys."""
+    from util.sql_util import filter_db_query
+
+    # Take a consistent snapshot of the selected rows and their descendants.
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    file_models = {item.__table__: item for item in object_mapper.values() if issubclass(item, File_Model)}
+    children = {}
+    for table in model.metadata.tables.values():
+        for fk in table.foreign_key_constraints:
+            children.setdefault(fk.referred_table, []).append(fk)
+
+    # Walk descendants before parents so each deletion satisfies the live foreign keys.
+    seen, ordered, paths = set(), [], set()
+    def visit(table, row):
+        key = tuple(row[column] for column in table.primary_key)
+        if (table, key) in seen:
+            return
+        seen.add((table, key))
+        for fk in children.get(table, []):
+            if any(row[edge.column] is None for edge in fk.elements):
+                continue
+            query = fk.table.select().where(and_(*(edge.parent == row[edge.column] for edge in fk.elements)))
+            for child in session.execute(query).mappings():
+                visit(fk.table, child)
+        ordered.append((table, key))
+        if table in file_models:
+            record = session.get(file_models[table], key)
+            paths.add(Path(record.realpath))
+
+    table = model.__table__
+    query = filter_db_query(model, filter_args=filters).with_only_columns(*table.columns)
+    try:
+        for row in session.execute(query).mappings():
+            visit(table, row)
+        messenger.add_message(f"Cascade matched {len(ordered)} rows including dependents")
+        if not force:
+            session.rollback()
+            return
+        for table, key in ordered:
+            session.execute(table.delete().where(and_(*(col == value for col, value in zip(table.primary_key, key)))))
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+    # Files shared with surviving records are retained.
+    if paths:
+        unlink_unreferenced_files(session, paths, storage_root, messenger)
 
 
 class deleter(BaseModel):
@@ -34,7 +113,7 @@ class deleter(BaseModel):
     pending: List[int|str]=[]
     failed: List[int|str]=[]
     delete_requested: List[int|str]=[]
-    def delete(self,session, the_object, messanger, force=False):
+    def delete(self,session, the_object, messanger, force=False, *, storage_root):
         try:
             to_delete=dict([ (k,getattr(self,k)) for k in ['doubly_converged','pending','failed','delete_requested']])
             to_be_deleted=list(chain( *[v for v in to_delete.values()]))
@@ -45,22 +124,47 @@ class deleter(BaseModel):
                 if not force:
                     messanger.add_message(f"Found {sum([ len(v) for v in to_delete.values() ])} items to delete provide force keyword to remove them")
                 else:
-                    from sqlmodel import delete
-                    query=delete(the_object).where( get_primary_key(the_object).in_(
-                        list( chain( *[ v for v in to_delete.values() ] ) )
-                    ))
-                    session.exec(query)
+                    selected = get_primary_key(the_object).in_(to_be_deleted)
+                    paths = set()
+                    # Failed partitionings can own diagnostic archive rows without a cascading foreign key.
+                    if the_object is ElectrostaticPartitioning:
+                        failed_ids = select(ElectrostaticPartitioning.id).where(
+                            selected, ElectrostaticPartitioning.status == RecordStatus.failed
+                        )
+                        archives = delete(ElectrostaticPartitioning_Run_Files).where(
+                            ElectrostaticPartitioning_Run_Files.id.in_(failed_ids)
+                        ).returning(ElectrostaticPartitioning_Run_Files)
+                        paths.update(Path(record.realpath) for record in session.exec(archives).scalars())
+
+                    # Capture the file paths while the deleted rows are still available.
+                    query = delete(the_object).where(selected)
+                    if issubclass(the_object, File_Model):
+                        paths.update(Path(record.realpath) for record in session.exec(query.returning(the_object)).scalars())
+                    else:
+                        session.exec(query)
                     session.commit()
                     messanger.add_message([f"Deleted rows by status"]+[ f"   - {k:<20} : {len(v)}" for k,v in to_delete.items()])
+                    if paths:
+                        unlink_unreferenced_files(session, paths, storage_root, messanger)
             else:
                 messanger.add_message(f"Found no entries to delete from table {the_object.__name__}")
             return messanger
+        except IntegrityError as error:
+            session.rollback()
+            if getattr(error.orig, "sqlite_errorname", None) == "SQLITE_CONSTRAINT_FOREIGNKEY":
+                raise HTTPException(
+                    HTTPStatus.CONFLICT,
+                    f"Cannot delete {the_object.__name__} records while other records still reference them. "
+                    "No records were deleted.",
+                ) from error
+            raise
         except Exception as ex:
             raise Exception(f"Could not delete entries from table {the_object.__name__}: {analyse_exception(ex)}")
 
 
 
-def operation_functions(app, SessionDep):
+def operation_functions(app, SessionDep, storage_info):
+    storage_root = Path(storage_info.storage_root_directory).resolve()
     @app.post("/drop_table/{prop}")
     async def drop_table(
         prop: str,
@@ -90,66 +194,46 @@ def operation_functions(app, SessionDep):
 
     @app.post("/reset/{prop}")
     async def reset(
-            prop: str,
+        prop: str,
         session: SessionDep,
         ids: List[str|int] = Query(None),
         filters: List[str] = Query([]),
         force: bool=False,
-        clone: bool=False,
-        help:   bool=False,
+        help: bool=False,
     ):
-        """
-        :param bool force: (default=True)
-        """
-
-        # print help
+        """Reset the selected records to pending. Requires force=true."""
         if help:
             raise HTTPException(HTTPStatus.IM_A_TEAPOT, reset.__doc__)
-        # Prepare the obtained objects
-        try:
-            the_object=get_object_for_tag(prop)
-            if ids is None:
-                ids=get_all_ids(session,the_object)
-            filters=parse_dict(filters)
-        except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR,
-                f"Could not preprocess data for {reset}: {analyse_exception(ex)}")
+        if not force:
+            raise HTTPException(HTTPStatus.BAD_REQUEST, "Reset requires force=true.")
 
+        # Restrict the update to the selected IDs and filters.
         try:
-            #
-            #status_converged=1
-            query=select(the_object).where(get_primary_key(the_object).in_(ids))
-            #.where(the_object.status!=status_converged)
-            for k,v in filters.items():
-                try:
-                    attr=getattr(the_object,k)
-                except Exception as ex:
-                    raise Exception(f"Object '{the_object.__name__}' has no attribute '{k}' (vailable keys={[x for x in list(the_object.__dict__.keys()) if not x.startswith('_') and not x.endswith('_')]}")
-                query=query.where(attr==v)
-            results=session.exec(query).all()
+            model = get_object_for_tag(prop)
+            if "status" not in model.model_fields:
+                raise ValueError(f"{model.__name__} has no status to reset")
+            query = select(model)
+            if ids is not None:
+                query = query.where(get_primary_key(model).in_(ids))
+            selected = parse_dict(filters)
+            for name, value in selected.items():
+                if name not in model.model_fields:
+                    raise ValueError(f"Unknown {model.__name__} filter {name}")
+                column = getattr(model, name)
+                query = query.where(column.in_(value) if isinstance(value, list) else column == value)
+        except (ValueError, KeyError) as error:
+            raise HTTPException(HTTPStatus.BAD_REQUEST, str(error)) from error
 
-            # Reset the convergence status
-            if force:
-                status_pending=-1
-                for r in results:
-                    r.status=status_pending
-                    # If clone is active clone the row by letting a new id get assigned
-                    if clone:
-                        setattr(r,get_primary_key_name(r),None)
-                    session.add(r)
-                try:
-                    session.commit()
-                except Exception as ex:
-                    if clone:
-                        addendum=f" (This could happen because you tried to clone but the object is assigned an id by its data)"
-                    else:
-                        addendum=''
-                    raise Exception(f"Could not update database table of type {the_object.__name__}{addendum}: {ex}")
-            else:
-                raise Exception(f"You are about to reset the status of {len(results)} files are you sure about that (could use the option clone instead for the moment and delete after)")
-            
-            return {'message':f"Reset Status to pending for {len(results)} rows from table '{the_object.__name__}' (with filter={filters})"}
-        except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR,
-                f"Could not process delete request: {analyse_exception(ex)}")        
+        # Commit all matched status changes together.
+        try:
+            results = session.exec(query).all()
+            for record in results:
+                record.status = RecordStatus.pending
+            session.commit()
+        except SQLAlchemyError as error:
+            session.rollback()
+            raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Reset failed for {model.__name__}") from error
+        return {"message": f"Reset {len(results)} {model.__name__} records to pending."}
 
 
     @app.post("/delete/{prop}")
@@ -158,6 +242,7 @@ def operation_functions(app, SessionDep):
         session: SessionDep,
         force: bool=False,
         filters: List[str] = Query([]),
+        cascade: bool = True,
     ):
         messanger=message_tracker()
         try:
@@ -169,6 +254,9 @@ def operation_functions(app, SessionDep):
         except Exception as ex: raise HTTPException(HTTPStatus.BAD_REQUEST, f"Cannot find table object for key '{prop}', available keys are {object_mapper.keys()}:\n{str(ex)}")
 
         try:
+            if cascade:
+                delete_cascade(session, the_object, filters, force, storage_root, messanger)
+                return {"message": messanger.message}
             ids=filter_db(session, the_object, filter_args=filters, only_ids=True)
             if len(ids)==0:
                 messanger.add_message(f"Found no entry of table {the_object.__name__} that matches your search ({str(filters)})")
@@ -177,7 +265,9 @@ def operation_functions(app, SessionDep):
                 dele=deleter(
                     delete_requested=ids
                 )
-                dele.delete(session, the_object, messanger, force=force)
+                dele.delete(session, the_object, messanger, force=force, storage_root=storage_root)
+        except HTTPException:
+            raise
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not execute delete for {prop}: {analyse_exception(ex)}")
         return {'message':f"{messanger.message}"}
@@ -189,7 +279,7 @@ def operation_functions(app, SessionDep):
         force:bool=False,
     ):
         try:
-            the_object=object_mapper[prop]
+            the_object=get_object_for_tag(prop)
             pending_status_key=-1
             the_pending=session.exec(
                 select(the_object)
@@ -211,156 +301,24 @@ def operation_functions(app, SessionDep):
             the_object=get_object_for_tag(prop)
             messanger=message_tracker()
             to_delete=deleter()
-            if the_object==ISD_SRF:
-                #entries = [ x for x in
-                #           session.exec( select(the_object.id, the_object.wave_function_id,the_object.iso_density, the_object.spacing, the_object.status)).all()]
-                entries = [ x for x in
-                           session.exec( select(the_object.id, the_object.wave_function_id,the_object.iso_density, the_object.spacing, the_object.status)).all()]
-                
-                # see all entries where iso_density and spacing is the same
-                iso_densities=list(set([ e[2] for e in entries]))
-                spacing=list(set([ e[3] for e in entries]))
-                
-                pair_dic=dict([ (iso, dict([  (x,[]) for x in spacing  ])) for iso in iso_densities])
+            if the_object in (ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF,
+                              MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF):
+                # Group by the full stored identity so distinct settings and producer versions survive cleanup.
+                columns = [getattr(the_object, name) for name in the_object.job_key()]
+                query = select(the_object.id, the_object.status, *columns).order_by(the_object.id)
+                groups = {}
+                for key, status, *identity in session.exec(query):
+                    groups.setdefault(tuple(identity), []).append((key, status))
 
-                data=[ [e[2],e[3]] for e in entries]
-                for i, (iso_d,spac) in enumerate(data):
-                    pair_dic[iso_d][spac].append(i)
+                # Retain the first success, or the first pending job while no result exists.
+                for rows in groups.values():
+                    successes = [key for key, status in rows if status == RecordStatus.succeeded]
+                    pending = [key for key, status in rows if status == RecordStatus.pending]
+                    to_delete.doubly_converged.extend(successes[1:])
+                    to_delete.pending.extend(pending if successes else pending[1:])
+                to_delete.delete(session, the_object, messanger, force=force, storage_root=storage_root)
+                return {"message": messanger.message}
 
-                for isod in iso_densities:
-                    for spac in spacing:
-                        try:
-                            ids=[ (entries[ind][0],entries[ind][1], entries[ind][4]) for ind in pair_dic[isod][spac]]
-                        except:
-                            raise Exception(f"{isod} {spac} {dic.keys()} {iso_densities}")
-                        dic={}
-                        for isod_id, wfn_id, converged in ids:
-                            if not wfn_id in dic.keys():
-                                dic.update({wfn_id:[]})
-                            dic[wfn_id].append( (isod_id, converged) )
-                        for wfn_id, row in dic.items():
-                            converged=[ x[0] for x in row if x[1]==1]
-                            pending=[ x[0] for x in row if x[1]!=-1]
-                            failed=[ x[0] for x in row if x[1]==0]
-                            if len(converged)>1:
-                                to_delete.doubly_converged+=sorted(converged)[1:]
-                                to_delete.pending+=sorted(pending)
-                            elif len(pending)>1:
-                                to_delete.pending+=sorted(pending)[1:]
-                                #to_delete['doubly_converged']+=failed
-
-                to_delete.delete(session, the_object, messanger, force=force) 
-
-                return {'message':f"{messanger.message}"}
-
-            elif the_object==DNS_ESP_SRF:
-                entries=session.exec( select(the_object.id, the_object.surface_id, the_object.status) ).all()
-                dic={}
-                for id, surf_id, conv in entries:
-                    if not surf_id in dic.keys():
-                        dic.update({surf_id:[]})
-                    dic[surf_id].append( (id, conv))
-
-                for surf_id, vals in dic.items():
-                    if len(vals)>1:
-                        converged=[ x[0] for x in vals if x[1]==1]
-                        pending=[ x[0] for x in vals if x[1]==-1]
-                        failed=[ x[0] for x in vals if x[1]==0]
-                        if len(converged)>0:
-                            if len(converged)>1:
-                                to_delete.doubly_converged+=sorted(converged[1:])
-                            to_delete.pending+=pending
-                        elif len(pending)>1:
-                            to_delete.pending+=sorted(pending)[1:]
-                messanger=to_delete.delete(session, the_object,messanger, force=force)
-
-                return {'message':f"{messanger.message}"}
-            elif the_object==DMP_vs_DNS_ESP_SRF:
-                messanger=message_tracker()
-
-                # Get all entries
-                entries=session.exec( select(the_object.id, the_object.dmp_map_id, the_object.rho_map_id, the_object.status) ).all()
-                messanger.add_message(f"Found {len(entries)} rows for table {the_object.__table__}")
-
-                # Make a dictinonary of comparison_id@rho_map_id@dmp_map_id
-                dic={}
-                for id, dmp_id, rho_id, conv in entries:
-                    if not dmp_id in dic.keys():
-                        dic.update({dmp_id:{}})
-                    if not rho_id in dic[dmp_id].keys():
-                        dic[dmp_id].update({rho_id:[]})
-
-                    dic[dmp_id][rho_id].append( (id, conv))
-                tot_num=sum([len(dic[k]) for k in dic.keys()])
-                messanger.add_message(f"Found {tot_num} pairs between multipolar and density maps")
-                
-                # Based for these pairs forming the elementary entries check which occur multiple times
-                deleted={'pending':[],'doubly_converged':[]}
-                for dmp_id, inner_dic in dic.items():
-                    for rho_id, vals in inner_dic.items():
-                        if len(vals)>1:
-                            converged=[ x[0] for x in vals if x[1]==1]
-                            pending=[ x[0] for x in vals if x[1]==-1]
-                            to_delete=[]
-                            if len(converged)>1:
-                                if not force:
-                                    raise Exception(f"Found more than one row that appears to have converged for the given subset, provide force argument to delte the older one")
-                                else:
-                                    deleted['doubly_converged']+=converged
-                                    conv_items=sorted([session.get(the_object, the_id) for the_id in converged], key=lambda x:x.timestamp)
-                                    to_delete+=conv_items[1:]
-                            elif len(converged)>0:
-                                deleted['pending']+=pending
-                                to_delete+=[ session.get(the_object,the_id) for the_id in pending ]
-                            [ session.delete(e) for e in to_delete]
-                session.commit()
-                messanger.add_message([f"Deleted rows by status"]+[ f"   - {k:<20} : {len(v)}" for k,v in deleted.items()])
-                return {'message':f"{messanger.message}"}
-            elif the_object==DMP_ESP_SRF:
-                messanger=message_tracker()
-
-                # Get all entries
-                entries=session.exec( select(the_object.id, the_object.surface_id, the_object.partitioning_id, the_object.ranks, the_object.status) ).all()
-                messanger.add_message(f"Found {len(entries)} rows for table {the_object.__table__}")
-
-                # Make a dictinonary of comparison_id@rho_map_id@dmp_map_id
-                dic={}
-                for id, dmp_id, rho_id, ranks, conv in entries:
-                    if not dmp_id in dic.keys():
-                        dic.update({dmp_id:{}})
-                    if not rho_id in dic[dmp_id].keys():
-                        dic[dmp_id].update({rho_id:{}})
-                    if not ranks in dic[dmp_id][rho_id].keys():
-                        dic[dmp_id][rho_id].update({ranks:[]})
-
-                    dic[dmp_id][rho_id][ranks].append( (id, conv))
-                tot_num=sum([len(dic[k]) for k in dic.keys()])
-                messanger.add_message(f"Found {tot_num} pairs between partitioning and isodensity surface")
-                
-                # Based for these pairs forming the elementary entries check which occur multiple times
-                deleted={'pending':[],'doubly_converged':[]}
-                for dmp_id, inner_dic in dic.items():
-                    for rho_id, vvals in inner_dic.items():
-                        for ranks, vals in vvals.items():
-                            if len(vals)>1:
-                                converged=[ x[0] for x in vals if x[1]==1]
-                                pending=[ x[0] for x in vals if x[1]==-1]
-                                to_delete=[]
-                                if len(converged)>1:
-                                    if not force:
-                                        raise Exception(f"Found more than one row that appears to have converged for the given subset, provide force argument to delte the older one")
-                                    else:
-                                        deleted['doubly_converged']+=converged
-                                        conv_items=sorted([session.get(the_object, the_id) for the_id in converged], key=lambda x:x.timestamp)
-                                        to_delete+=conv_items[1:]
-                                elif len(converged)>0:
-                                    deleted['pending']+=pending
-                                    to_delete+=[ session.get(the_object,the_id) for the_id in pending ]
-                                [ session.delete(e) for e in to_delete]
-                session.commit()
-                messanger.add_message([f"Deleted rows by status"]+[ f"   - {k:<20} : {len(v)}" for k,v in deleted.items()])
-                return {'message':f"{messanger.message}"}
-                
             elif the_object==Distributed_Polarisabilities:
                 track_deleter=deleter()
                 id_groups, uniques= get_duplicate_entries(session,the_object)

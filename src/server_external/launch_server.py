@@ -95,7 +95,7 @@ def make_app_functions(app, SessionDep, storage_info):
 
     add_upload_functions(app, SessionDep, storage_info)
 
-    operation_functions(app, SessionDep)
+    operation_functions(app, SessionDep, storage_info)
 
     info_functions(app, SessionDep)
 

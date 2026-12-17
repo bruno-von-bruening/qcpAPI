@@ -335,6 +335,8 @@ def add_upload_functions(app, SessionDep,
             assert issubclass( the_model, File_Model ), f"{the_model} is not a subclass of {File_Model}"
 
             try:
+                # Hold the SQLite write lock while writing the file and publishing its row.
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 new_record=upload_file_ext(storage_info, file, the_model, id)
             except Exception as ex: my_exception(f"Could not create the file", ex)
             finally: file.file.close()

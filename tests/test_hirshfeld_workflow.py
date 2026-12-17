@@ -550,6 +550,32 @@ def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
                 assert all(row["surface_id"] == surf["id"] for row in get_records(address, model.__name__))
                 assert not any(populate(model.__name__, {**fields, "partitioning_id": []})["ids"].values())
 
+        # Add the remaining table families to the same database before verifying cascades.
+        from workflow_utils import complete_cascade_fixture
+        complete_cascade_fixture(address, config, wfn)
+        # Exercise each public delete route independently before deleting one selected surface.
+        from workflow_utils import verify_table_cascades
+        verify_table_cascades(tmp_path / "cascade-cases", tmp_path / "hirshfeld.db")
+
+        # Preview deletion on every public table, then cascade only the selected surface.
+        from orm_import.utils import object_mapper
+        # Outputs and schema-owned rows have their own producers. Direct population reports this explicitly.
+        input_tables = {models.Code, models.Group, models.Compound, models.Conformation, models.Wave_Function,
+                        models.Molecular_Polarizability, models.Distributed_Polarisabilities,
+                        models.grid_setup}
+        for model in set(object_mapper.values()):
+            if not hasattr(model, "job_key") and model not in input_tables:
+                response = requests.post(f"{address}/populate/{model.__name__}", json={"records": [{}]}, timeout=10)
+                assert response.status_code == 422, (model.__name__, response.text)
+            preview = requests.post(f"{address}/delete/{model.__name__}", timeout=10)
+            assert preview.ok, (model.__name__, preview.text)
+        delete = requests.post(f"{address}/delete/ISD_SRF",
+                               params={"force": True, "filters": f"id--{surf['id']}"}, timeout=10)
+        delete.raise_for_status()
+        for table, key, _ in expected:
+            assert get_records(address, table, key) == []
+        assert get_record(address, "ISD_SRF", other)["id"] == other
+        assert get_record(address, "KLD", kld["id"])["status"] == RecordStatus.succeeded
 
 
 @pytest.mark.extended
