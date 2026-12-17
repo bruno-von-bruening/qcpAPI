@@ -123,10 +123,10 @@ def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker
 
             run_data=dict(
                 files={
-                    RHO_MAP_File.__name__:os.path.realpath(esp_map)
+                    DNS_ESP_SRF_File.__name__:os.path.realpath(esp_map)
                 },
                 sub_entries={
-                    RHO_ESP_MAP_Stats.__name__: stats
+                    DNS_ESP_SRF_Stats.__name__: stats
                 },
             )
             converged=1

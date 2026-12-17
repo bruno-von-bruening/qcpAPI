@@ -134,7 +134,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         )
     elif is_record_type(results.record, ElectrostaticPartitioning):
         script = prepare_part_script(tracker, results.record, registry)
-    elif UNIQUE_NAME == "KLD_calculation":
+    elif UNIQUE_NAME == "KLD":
         return prepare_kld_script(tracker, results.record, registry)
     elif type(results.record) in SURFACE_WORKERS:
         worker, = PROPERTY_WORKERS[type(results.record)]
@@ -145,7 +145,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         # The density dispatcher executes each surface command immediately.
         if worker in DENSITY_COMMANDS:
             command = (*command, DENSITY_COMMANDS[worker])
-        settings = results.sub_entries.get(Isosurface_Setup.__name__) or results.sub_entries.get(grid_setup.__name__)
+        settings = results.sub_entries.get(Surface_Method.__name__) or results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
         script=prepare_dispol_script(config_file, prod_data, serv_adr)

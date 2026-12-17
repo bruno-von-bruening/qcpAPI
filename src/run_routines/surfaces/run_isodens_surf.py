@@ -82,7 +82,7 @@ def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, 
             record['num_vertices']=num_vertices
 
             run_data=dict(
-                files={IsoDens_Surf_File.__name__:surface_file},
+                files={ISD_SRF_File.__name__:surface_file},
             )
             working_directory=os.getcwd()
             files_to_store=get_relevant_files(working_directory, run_data)

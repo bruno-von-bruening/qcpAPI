@@ -137,7 +137,7 @@ def main(
         payload = build_job_payload(content, method, basis)
         fill_job_code_tags(payload, prop, address, config_file, method)
         return post_populate(f"{address}/populate/{prop.__name__}?force={str(force).lower()}", json=payload)
-    if prop.__name__ in {"grid_setup", "Isosurface_Setup"} and filenames:
+    if prop.__name__ in {"grid_setup", "Surface_Method"} and filenames:
         content, _ = process_arguments(filenames)
         records = content.get("records", [content]) if isinstance(content, dict) else content
         return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})

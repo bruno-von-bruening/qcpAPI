@@ -79,7 +79,7 @@ def populate_isodens_surf(session, grid_pairs, ids=None):
         
         for wfn_id in ids:
             for isod, spac in grid_pairs:
-                surf=IsoDens_Surface(wave_function_id=wfn_id, iso_density=isod, spacing=spac, algorithm='marching_cubes',
+                surf=ISD_SRF(wave_function_id=wfn_id, iso_density=isod, spacing=spac, algorithm='marching_cubes',
                         num_vertices=-1, num_faces=-1)
                 session.add(surf)
         session.commit()
@@ -89,9 +89,9 @@ def populate_esprho(session, surf_ids, wfn_ids=None):
     """ """
     try: 
         if isinstance(surf_ids, type(None)):
-            surf_ids=get_ids_for_object(session,IsoDens_Surface)
+            surf_ids=get_ids_for_object(session,ISD_SRF)
         if not wfn_ids is None: raise Exception(f"Supplied wave function ids but their handling is not yet implemented.")
-        wfn_ids= [ session.get(IsoDens_Surface, id).wave_function.id for id in surf_ids ]
+        wfn_ids= [ session.get(ISD_SRF, id).wave_function.id for id in surf_ids ]
         
         assert len(surf_ids)==len(wfn_ids)
         dicts=[]
@@ -102,7 +102,7 @@ def populate_esprho(session, surf_ids, wfn_ids=None):
                 density_grid='insane',
             ))
         # ids not yet implemented in function
-        create_record(session, RHO_ESP_Map, dicts, commit=True)
+        create_record(session, DNS_ESP_SRF, dicts, commit=True)
     except Exception as ex: my_exception(f"Failure of {populate_esprho}:", ex)
 
 def populate_espdmp(session, surf_ids, part_ids, method=None):
@@ -117,7 +117,7 @@ def populate_espdmp(session, surf_ids, part_ids, method=None):
                 f"Found {len(wfn_ids)} {Wave_Function.__name__}"
             )
         else:
-            surfaces = [session.get(IsoDens_Surface, key) for key in surf_ids]
+            surfaces = [session.get(ISD_SRF, key) for key in surf_ids]
             assert all(surface is not None for surface in surfaces)
             wfn_ids = {surface.wave_function_id for surface in surfaces}
             messager.add_message(f"You provided {len(surf_ids)} valid surface ids")
@@ -129,7 +129,7 @@ def populate_espdmp(session, surf_ids, part_ids, method=None):
         crosses=[]
         # For every wave function get the product between all of its multipoles and surfaces!
         for wfn_id in wfn_ids:
-            surf_ids=get_rows(session, IsoDens_Surface, selection=['primary_key','status'], filter_args={'wave_function_id':wfn_id})
+            surf_ids=get_rows(session, ISD_SRF, selection=['primary_key','status'], filter_args={'wave_function_id':wfn_id})
             part_ids=get_rows(session, ElectrostaticPartitioning, selection=['primary_key','status'], filter_args={'wave_function_id':wfn_id})
             for surf_id, surf_converged in surf_ids:
                 for part_id,part_converged in part_ids:
@@ -149,9 +149,9 @@ def populate_espdmp(session, surf_ids, part_ids, method=None):
         raise Exception(f"Error in counter initializaiton of counter: {analyse_exception(ex)}")
 
     try:
-        DMP=DMP_ESP_Map
+        DMP=DMP_ESP_SRF
         keys=['partitioning_id','surface_id','ranks']
-        comps=get_rows(session, DMP_ESP_Map, selection=keys)
+        comps=get_rows(session, DMP_ESP_SRF, selection=keys)
         comps=[ dict([(k,v) for k,v in zip(keys,c)]) for c in comps]
 
 
@@ -177,14 +177,14 @@ def populate_espdmp(session, surf_ids, part_ids, method=None):
                         already_there=False
 
                 
-                    #query=select(DMP_ESP_Map)
+                    #query=select(DMP_ESP_SRF)
                     #for k,v in new_di.items():
-                    #    query=query.where(getattr(DMP_ESP_Map, k)==v)
+                    #    query=query.where(getattr(DMP_ESP_SRF, k)==v)
                     ## Check if there is already a map with the same content
                     #already_there=any([x.status for x in session.exec(query).all()])
                 
                     if not already_there:
-                        create_record(session, DMP_ESP_Map, new_di, commit=False)
+                        create_record(session, DMP_ESP_SRF, new_di, commit=False)
                     there.append(already_there)
         messager.add_message([
             f"Records that where already there: {len([t for t in there if t])}",
@@ -205,11 +205,11 @@ def populate_espcmp(session, espdmp_ids:List[int|str]|None=None, espwfn_ids:List
     if espdmp_ids is not None or espwfn_ids is not None:
         raise Exception(f"Did not implement active reading of the method yet")
 
-    object  = DMP_vs_RHO_ESP_Map
-    surf    = IsoDens_Surface
-    dmp_tab = DMP_ESP_Map
-    rho_tab = RHO_ESP_Map
-    dmp_vs_rho_tab = DMP_vs_RHO_ESP_Map
+    object  = DMP_vs_DNS_ESP_SRF
+    surf    = ISD_SRF
+    dmp_tab = DMP_ESP_SRF
+    rho_tab = DNS_ESP_SRF
+    dmp_vs_rho_tab = DMP_vs_DNS_ESP_SRF
 
     # Get surface ids
     try:    
@@ -276,7 +276,7 @@ def populate_espcmp(session, espdmp_ids:List[int|str]|None=None, espwfn_ids:List
     try:
         new_dicts=[ dict(dmp_map_id=dmp_id, rho_map_id=rho_id)
             for surf_id,dmp_id,rho_id, dmp_converged, rho_converged in rows_new+rows_failed ]
-        create_record(session, DMP_vs_RHO_ESP_Map, new_dicts, commit=True)
+        create_record(session, DMP_vs_DNS_ESP_SRF, new_dicts, commit=True)
     except Exception as ex: my_exception(f"Error creating rows for table {object.__name__}:\n {messanger.message}",ex)
 
     return {'message': messanger.message}

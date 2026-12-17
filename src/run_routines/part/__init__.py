@@ -12,7 +12,7 @@ from util.environment import file, directory, link_file
 
 
 from orm_import.qcAPI_database import RecordStatus
-from orm_import.database_declaration import DMP_ESP_MAP_Stats
+from orm_import.database_declaration import DMP_ESP_SRF_Stats
 
 
 from qcp_objects.objects.properties import geometry, multipoles

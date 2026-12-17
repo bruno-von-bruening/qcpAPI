@@ -11,7 +11,7 @@ HOME=os.path.realpath('../../../')
 def main(conda_env_file=None,install=True):
 
     if not conda_env_file:
-        conda_env_file=os.path.join(HOME, 'install', 'qcpAPI_env.yaml')
+        conda_env_file=os.path.join(HOME, 'install', 'qcpAPI_env.yml')
 
     sys.path.insert(1,os.path.join(HOME, 'bin'))
     from qcp_export_envo import MAIN_PKG, DEPENDENCIES
@@ -52,7 +52,7 @@ if __name__ == '__main__':
     import argparse as ap
     parser=ap.ArgumentParser(description="Test the installation of the environment by running a test script in a test directory with the new environment.")
     parser.add_argument( '-n', '--no-install', action='store_true', help="Do not perform installation, only run the test with the already exported environment (e.g. for testing the test script or the exported environment file).")
-    parser.add_argument( '-f', '--file', type=str, help="Path to the conda environment file to be exported and installed (if not provided, default is the install/qcpAPI_env.yaml file).")
+    parser.add_argument( '-f', '--file', type=str, help="Path to the conda environment file to be exported and installed (if not provided, default is the install/qcpAPI_env.yml file).")
     args=parser.parse_args()
     main(conda_env_file=args.file, install=not args.no_install)
 

@@ -21,7 +21,7 @@ from util.sql_util import create_record, get_primary_key, get_primary_key_name
 import numpy as np
 
 from orm_import.database_declaration import (
-    Wave_Function,ISA_Weights,IsoDens_Surf_File,IsoDens_Surface,ElectrostaticPartitioning, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map, Compound, Conformation,
+    Wave_Function,ISA_Weights,ISD_SRF_File,ISD_SRF,ElectrostaticPartitioning, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, Compound, Conformation,
     Group, Group_to_Group, Compound_to_Group, 
     Distributed_Polarisabilities, Pairwise_Polarisabilities_File, Molecular_Polarizability, Code
 )

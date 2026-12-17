@@ -58,7 +58,7 @@ def make_auto_config_file(host:str|None, port:int|None, **kwargs):
         from util.dependency_envo import reference_config
         path = get_qcpAPI_home(verbose=False)
         if path:
-            setup = os.path.join(path, 'install', 'env_setup.yaml')
+            setup = os.path.join(path, 'install', 'env_setup.yml')
             if os.path.isfile(setup):
                 return setup
 
@@ -66,7 +66,7 @@ def make_auto_config_file(host:str|None, port:int|None, **kwargs):
         fallback = str(reference_config())
         warn(
             f"Generating config with fallback imports path {fallback!r}. "
-            "Set QCPAPI_HOME to the qcpAPI checkout containing install/env_setup.yaml "
+            "Set QCPAPI_HOME to the qcpAPI checkout containing install/env_setup.yml "
             "and regenerate, or edit the imports field in the generated config."
         )
         return fallback

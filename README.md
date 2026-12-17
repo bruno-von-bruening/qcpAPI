@@ -20,7 +20,7 @@ To install the pinned Psi4 worker, run this command from the repository root.
 conda env create -f install/run_envos/run_psi4_env.yaml
 ```
 
-The `environment` section in `install/env_setup.yaml` locates the executables used
+The `environment` section in `install/env_setup.yml` locates the executables used
 to identify producers in the qcpAPI `Code` table. Each entry names a Conda
 environment, a script and its `expected_version`. A bare script name resolves in
 that environment’s `bin/`. KLD uses `qcp_dens_exe.py`. The dispatcher also supplies the
@@ -30,7 +30,7 @@ fields for the Code table. A bare version uses the executable filename without
 its extension as the producer name.
 
 Run `python install/env_setup.py generate` from the qcpAPI environment to
-write each executable's reported version into `install/env_setup.yaml`. Use
+write each executable's reported version into `install/env_setup.yml`. Use
 `-c <registry.yaml>` to update a different registry. If a producer fails, its
 entry keeps its previous value, successful probes are saved, and the command exits 1.
 
@@ -44,7 +44,7 @@ Run `python install/env_setup.py check` from the qcpAPI environment to compare
 installed executables with the recorded versions. Use `-c <config.yaml>` to
 check the producers configured on a particular machine. For a new tagged
 worker release, update `expected_version` and the full `expected_revision` in
-`install/env_setup.yaml` together, then regenerate the worker recipes. The checker exits
+`install/env_setup.yml` together, then regenerate the worker recipes. The checker exits
 with status 1 on a mismatch or an unavailable executable. Before submission,
 `populate` checks only the configured producers for the requested property. For
 example, wave functions use `run_psi4`, electrostatic partitioning can use Horton
@@ -233,11 +233,28 @@ The partitioning and KLD run summaries record stage timings, sampled idle,
 serial and parallel fractions, CPU load and memory usage. Density-derived ESP
 uses the worker’s required default quadrature.
 
+### Surface maps
+
+Back up existing SQLite databases before upgrading. For a database with `rho_esp_map`,
+follow the migration sequence in the pinned qcp_orm README, including schema creation for
+the molecular maps. For a complete `_SURF` schema, run
+`python install/migrate_surface_names.py DATABASE` followed by
+`python install/migrate_kld.py DATABASE` from that checkout. A database already using
+`_SRF` with `kld_calculation` needs only the KLD migration.
+
+The physical table families are `DNS_ESP_SRF`, `DMP_ESP_SRF`, `MOL_ESP_SRF`,
+`DMP_vs_DNS_ESP_SRF` and `MOL_vs_DNS_ESP_SRF`. In API requests and CLI commands,
+the `SRF` component also accepts `SURF` and `SURFACE`, and `DNS` accepts `DENS`, `DENSITY`
+and `RHO`. The same spellings work with `_File`, `_Stats`, `_Run_Files` and `_Run_Summary`
+suffixes. Use `STA` for `Stats`, for example `DMP_vs_RHO_ESP_SRF_STA`.
+The mesh accepts `ISD_SRF`, `IsoDens_Surface` and `isosurf`. Use `KLD`, `KLD_CLC` or
+`KLD_calculation` for KLD jobs and append `_Run_Files` or `_Run_Summary` for their children.
+
 The full suite uses the PBE0/aug-cc-pVTZ water reference and checks its rank-four
 moments on 200 Treutler–Ahlrichs shells with 1,454 Lebedev points per shell.
 It adds distributed water multipoles, alternative basis sets and independent
 end-to-end runs, including failed jobs and retained worker directories. Workflow
-tests use `install/env_setup.yaml` by default. To use a different worker registry,
+tests use `install/env_setup.yml` by default. To use a different worker registry,
 set `QCPAPI_WORKER_CONFIG`. The macOS workflow runs the essential suite with its
 Psi4-only registry when the pushed tip commit contains `[run-tests]`.
 
@@ -262,7 +279,7 @@ The H and O exponents in `gbasis0` come from [Table 1 of the GISA paper](https:/
 ## Dependency checks before pushing
 
 Enable the local hooks in a fresh clone with `git config core.hooksPath .githooks`.
-Activate the environment named in `install/qcpAPI_env.yaml` before committing
+Activate the environment named in `install/qcpAPI_env.yml` before committing
 (`conda activate qcpAPI_restore-run`). The pre-commit hook checks this before writing files.
 When the installed `qcp_global_utils` provides the shared Git hooks, pre-commit
 checks checkout imports and pre-push validates the local Conda recipe through
@@ -317,7 +334,7 @@ environment named by the pushed recipe. A worker version mismatch or dirty build
 blocks the push. The hook then runs the exporter's read-only check:
 
 ```bash
-python bin/qcp_export_envo.py --check -f install/qcpAPI_env.yaml
+python bin/qcp_export_envo.py --check -f install/qcpAPI_env.yml
 ```
 
 This verifies the running Conda environment and compares the three custom pip

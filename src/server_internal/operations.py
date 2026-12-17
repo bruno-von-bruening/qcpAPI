@@ -211,7 +211,7 @@ def operation_functions(app, SessionDep):
             the_object=get_object_for_tag(prop)
             messanger=message_tracker()
             to_delete=deleter()
-            if the_object==IsoDens_Surface:
+            if the_object==ISD_SRF:
                 #entries = [ x for x in
                 #           session.exec( select(the_object.id, the_object.wave_function_id,the_object.iso_density, the_object.spacing, the_object.status)).all()]
                 entries = [ x for x in
@@ -253,7 +253,7 @@ def operation_functions(app, SessionDep):
 
                 return {'message':f"{messanger.message}"}
 
-            elif the_object==RHO_ESP_Map:
+            elif the_object==DNS_ESP_SRF:
                 entries=session.exec( select(the_object.id, the_object.surface_id, the_object.status) ).all()
                 dic={}
                 for id, surf_id, conv in entries:
@@ -275,7 +275,7 @@ def operation_functions(app, SessionDep):
                 messanger=to_delete.delete(session, the_object,messanger, force=force)
 
                 return {'message':f"{messanger.message}"}
-            elif the_object==DMP_vs_RHO_ESP_Map:
+            elif the_object==DMP_vs_DNS_ESP_SRF:
                 messanger=message_tracker()
 
                 # Get all entries
@@ -316,7 +316,7 @@ def operation_functions(app, SessionDep):
                 session.commit()
                 messanger.add_message([f"Deleted rows by status"]+[ f"   - {k:<20} : {len(v)}" for k,v in deleted.items()])
                 return {'message':f"{messanger.message}"}
-            elif the_object==DMP_ESP_Map:
+            elif the_object==DMP_ESP_SRF:
                 messanger=message_tracker()
 
                 # Get all entries

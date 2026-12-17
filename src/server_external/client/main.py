@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 
 from . import *
 
-from orm_import.database_declaration import grid_setup, KLD_calculation
+from orm_import.database_declaration import grid_setup, KLD
 from util.config import qcAPI_server_config
 
 from .body import get_next_record, run_job
@@ -25,7 +25,7 @@ def claim_followup_kld(registry, config, part, grid):
               "code_tag": populate_code_tag(address, get_python_exc_and_script(config, "qcp_dens"))}
 
     # Apply normal population rules, including reuse across producer versions.
-    response = requests.post(f"{address}/populate/KLD_calculation",
+    response = requests.post(f"{address}/populate/KLD",
                              json={"records": [inputs]}, timeout=30)
     response.raise_for_status()
     population = response.json()
@@ -34,11 +34,11 @@ def claim_followup_kld(registry, config, part, grid):
 
     if ids["omitted"]:
         print_flush(population["message"])
-        if registry.resolve(KLD_calculation, record_id).code_tag != inputs["code_tag"]:
+        if registry.resolve(KLD, record_id).code_tag != inputs["code_tag"]:
             return None
 
     # Claim only our follow-up. A competing worker may already own or have completed it.
-    return get_next_record(address, property="KLD_calculation", method=None, record_id=record_id,
+    return get_next_record(address, property="KLD", method=None, record_id=record_id,
                            for_production=False)
 
 
@@ -49,7 +49,7 @@ def main_single(
 
     # Horton and KLD enter a systemd memory scope only for an explicit limit.
     horton = isinstance(data.record, ElectrostaticPartitioning) and data.record.method in ("LISA", "MBIS")
-    if meta_info.get("memory_GB") is None and not horton and not isinstance(data.record, KLD_calculation):
+    if meta_info.get("memory_GB") is None and not horton and not isinstance(data.record, KLD):
         meta_info = {**meta_info, "memory_GB": 4}
     tracker = Tracker(
         record_type=type(data.record),
@@ -86,7 +86,7 @@ def main(
     chain = [get_object_for_tag(prop) for prop in properties]
     if not chain:
         raise ValueError("Provide at least one property.")
-    if len(chain) > 1 and chain != [ElectrostaticPartitioning, KLD_calculation]:
+    if len(chain) > 1 and chain != [ElectrostaticPartitioning, KLD]:
         raise ValueError("The supported follow-up chain is 'part kld'.")
 
     address = qcAPI_server_config(config_file).address

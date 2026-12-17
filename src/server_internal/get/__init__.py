@@ -29,7 +29,7 @@ import json
 import uuid
 
 from orm_import.qcAPI_database import Worker
-from orm_import.database_declaration import Wave_Function, ElectrostaticPartitioning, IsoDens_Surface, RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map, Code
+from orm_import.database_declaration import Wave_Function, ElectrostaticPartitioning, ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, Code
 
 from util.trackers import message_tracker
 

@@ -87,7 +87,7 @@ def test_generated_worker_recipes_use_registered_git_pins(monkeypatch):
     from check_dependencies import worker_recipe
 
     generator = run_path(str(root / "install" / "env_setup.py"))
-    registry = yaml.safe_load((root / "install" / "env_setup.yaml").read_text())["environment"]
+    registry = yaml.safe_load((root / "install" / "env_setup.yml").read_text())["environment"]
     recipes = [(path, yaml.safe_load(path.read_text())) for path in (root / "install" / "run_envos").glob("*.yaml")]
     for name, entry in registry.items():
         _, remote, revision, commit, _ = worker_recipe(recipes, name, entry)

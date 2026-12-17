@@ -12,10 +12,10 @@ from qcpAPI.data_passing import job_results, my_run_data
 from run_routines.resource_usage import resource_summary
 from util.run_utils import Tracker
 
-from qcp_orm.linked_tables.linked_tables import KLD_calculation, grid_setup
+from qcp_orm.linked_tables.linked_tables import KLD, grid_setup
 
 
-def run_kld(tracker: Tracker, record: KLD_calculation, fchk_file, weights: ISA_Weights,
+def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
             grid: grid_setup, *, command, density_file: Path | None = None,
             worker_version: str | None = None) -> tuple[Tracker, job_results]:
     """Evaluate KLD from the local checkpoint and the partitioning's fitted weights."""
@@ -74,7 +74,7 @@ def run_kld(tracker: Tracker, record: KLD_calculation, fchk_file, weights: ISA_W
         warn(message)
     updates = dict(KLD=result["kld_global"], KLD_local=result["kld_locals"],
                    KLD_local_aniso=result["kld_anisotropic"], status=RecordStatus.succeeded)
-    completed = KLD_calculation.model_validate(record.model_dump(), update=updates)
+    completed = KLD.model_validate(record.model_dump(), update=updates)
     # Store worker measurements alongside timings for the individual KLD integrations.
     usage = resource_summary(result.get("resource_usage", {}))
     usage["timing_list"] = json.dumps(result["timings"])

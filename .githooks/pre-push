@@ -27,17 +27,17 @@ check_tree() {
     # Select the tested environment declared by this ref, even from an unactivated shell.
     local base_python name
     base_python="$(conda info --base)/bin/python"
-    name=$("$base_python" -c 'from pathlib import Path; from ruamel.yaml import YAML; print(YAML(typ="safe").load(Path("install/qcpAPI_env.yaml"))["name"])')
+    name=$("$base_python" -c 'from pathlib import Path; from ruamel.yaml import YAML; print(YAML(typ="safe").load(Path("install/qcpAPI_env.yml"))["name"])')
     local runner=(conda run --no-capture-output -n "$name" python)
 
     # Reject worker mismatches and dirty builds before any remote clones or installs.
     PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" run_check "worker versions" "${runner[@]}" -W error::UserWarning:util.code_version install/env_setup.py check
-    PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" run_check "installed qcpAPI dependencies" "${runner[@]}" "$root/bin/qcp_export_envo.py" --check -f install/qcpAPI_env.yaml
+    PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" run_check "installed qcpAPI dependencies" "${runner[@]}" "$root/bin/qcp_export_envo.py" --check -f install/qcpAPI_env.yml
 
     # A separate descriptor carries only the checker's per-environment progress.
     # Manual runs check working files afresh. Only immutable push snapshots get checkpoints.
-    QCPAPI_PRE_PUSH_CHECKPOINT="${1:-}" "$base_python" tools/check_dependencies.py install/qcpAPI_env.yaml \
-        --registry install/env_setup.yaml 3>&2 >>"$log" 2>&1 || check_failed "$?"
+    QCPAPI_PRE_PUSH_CHECKPOINT="${1:-}" "$base_python" tools/check_dependencies.py install/qcpAPI_env.yml \
+        --registry install/env_setup.yml 3>&2 >>"$log" 2>&1 || check_failed "$?"
 }
 
 if [[ $# -eq 0 ]]; then

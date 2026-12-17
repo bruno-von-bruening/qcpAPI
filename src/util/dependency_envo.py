@@ -11,10 +11,10 @@ from util.config import load_worker_config
 
 def reference_config():
     # Use the checkout during development and the installed data file in a wheel.
-    source = Path(__file__).resolve().parents[2] / "install" / "env_setup.yaml"
+    source = Path(__file__).resolve().parents[2] / "install" / "env_setup.yml"
     if source.is_file():
         return source
-    return Path(sysconfig.get_path("data")) / "share" / "qcpAPI" / "env_setup.yaml"
+    return Path(sysconfig.get_path("data")) / "share" / "qcpAPI" / "env_setup.yml"
 
 
 def check_dependencies(config_file, reference=None, *, model=None):

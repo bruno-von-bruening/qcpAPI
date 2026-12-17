@@ -139,6 +139,23 @@ def cleanup_database(database: str | Path, *, apply: bool = False) -> list[str]:
         connection.execute("PRAGMA foreign_keys = OFF")
         connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
         existing = definitions(connection)
+
+        # SQLite can rename the ESP mean column in place, including in populated databases.
+        renamed = []
+        for table in sorted(existing.keys() & current.keys()):
+            if not table.endswith("_esp_srf_stats"):
+                continue
+            key = ("table", table)
+            columns = {row[1] for row in connection.execute(f"PRAGMA table_info({quote_identifier(table)})")}
+            if "avr" in columns and "mean" not in columns:
+                renamed.append(f"Rename {table}.avr to mean")
+                if apply:
+                    connection.execute(f"ALTER TABLE {quote_identifier(table)} RENAME COLUMN avr TO mean")
+                existing[table][key] = re.sub(r"\bavr\b", "mean", existing[table][key])
+
+        # Compare the remaining schema changes after accounting for the column rename.
+        if renamed and apply:
+            existing = definitions(connection)
         missing, outdated, obsolete, blockers = plan_cleanup(connection, existing, current)
         if blockers:
             raise ValueError("\n".join(blockers))
@@ -146,7 +163,7 @@ def cleanup_database(database: str | Path, *, apply: bool = False) -> list[str]:
         # Include metadata changes in the preview so the server can skip a no-op restart.
         meta = None if "meta" in missing | outdated else read_meta(connection)
         versions = (__version__, qcp_orm.__version__)
-        changes = [
+        changes = renamed + [
             f"{label} {', '.join(sorted(tables))}"
             for label, tables in (("Create", missing), ("Recreate", outdated), ("Remove", obsolete))
             if tables

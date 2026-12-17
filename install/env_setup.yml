@@ -15,8 +15,8 @@ environment:
     qcp_dens:
         python_env: qcp_dens
         script: qcp_dens
-        expected_version: "0.3.0"
-        expected_revision: 6727efe2fc32a0e2988d49d8a93b20f88c4a76c8
+        expected_version: "0.4.0"
+        expected_revision: b2c661d177558d4ac6b2465ef1b0ea2aafb79753
     camcasp:
         python_env: run_camcasp
         # qcpAPI installs the driver in its active environment. Run it with CamCASP Python.

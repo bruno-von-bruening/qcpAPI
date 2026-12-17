@@ -8,9 +8,9 @@ import yaml
 from qcp_global_utils.shell_processes.execution import run_shell_command
 
 from orm_import.database_declaration import (
-    DMP_ESP_Map, DMP_ESP_MAP_Stats, DMP_MAP_File, DMP_vs_RHO_ESP_Map, DMP_vs_RHO_MAP_File,
-    DMP_vs_RHO_MAP_Stats, IsoDens_Surface, IsoDens_Surf_File, MOM_File, RHO_ESP_Map, RHO_ESP_MAP_Stats,
-    RHO_MAP_File, grid_setup,
+    DMP_ESP_SRF, DMP_ESP_SRF_Stats, DMP_ESP_SRF_File, DMP_vs_DNS_ESP_SRF, DMP_vs_DNS_ESP_SRF_File,
+    DMP_vs_DNS_ESP_SRF_Stats, ISD_SRF, ISD_SRF_File, MOM_File, DNS_ESP_SRF, DNS_ESP_SRF_Stats,
+    DNS_ESP_SRF_File, grid_setup,
 )
 from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.data_passing import job_results, my_run_data
@@ -38,7 +38,7 @@ def surface(record, command, registry, settings, directory):
     mesh = json.loads(path.read_text())
     record.num_faces, record.num_vertices = len(mesh["faces"]), len(mesh["vertices"])
     record.achieved_spacing = spacing
-    return {IsoDens_Surf_File.__name__: str(path)}, {}
+    return {ISD_SRF_File.__name__: str(path)}, {}
 
 
 def input_file(registry, model, key, directory):
@@ -51,10 +51,10 @@ def density_map(record, command, registry, settings, directory):
     if settings.grid_hash != grid_setup().grid_hash:
         raise ValueError("ESP supports only the default atom-centred grid")
     checkpoint = registry.checkpoint(record.wave_function_id, directory)
-    mesh = input_file(registry, IsoDens_Surf_File, record.surface_id, directory)
+    mesh = input_file(registry, ISD_SRF_File, record.surface_id, directory)
     path = directory / "density.json"
     run_command(command, ["--dens", checkpoint, "--surf", mesh, "-o", path])
-    return map_result(record, path, RHO_MAP_File, RHO_ESP_MAP_Stats)
+    return map_result(record, path, DNS_ESP_SRF_File, DNS_ESP_SRF_Stats)
 
 
 def multipole_map(record, command, registry, settings, directory):
@@ -62,21 +62,21 @@ def multipole_map(record, command, registry, settings, directory):
     highest = record.rank_mask.bit_length() - 1
     if record.rank_mask != (1 << (highest + 1)) - 1 or highest < 0:
         raise ValueError(f"MUL_ESP requires consecutive ranks starting at zero, got mask {record.rank_mask}")
-    DMP_ESP_Map.mask_for_ranks(range(highest + 1))
-    mesh = input_file(registry, IsoDens_Surf_File, record.surface_id, directory)
+    DMP_ESP_SRF.mask_for_ranks(range(highest + 1))
+    mesh = input_file(registry, ISD_SRF_File, record.surface_id, directory)
     moments = input_file(registry, MOM_File, record.partitioning_id, directory)
     path = directory / "multipolar.json"
     run_command(command, ["--mom", moments, "--grid", mesh, "--ranks", f"max{highest}", "-o", path])
-    return map_result(record, path, DMP_MAP_File, DMP_ESP_MAP_Stats)
+    return map_result(record, path, DMP_ESP_SRF_File, DMP_ESP_SRF_Stats)
 
 
 def difference_map(record, command, registry, settings, directory):
     # Pass the multipolar potential as the trial and the density potential as the reference.
-    trial = input_file(registry, DMP_MAP_File, record.dmp_map_id, directory)
-    reference = input_file(registry, RHO_MAP_File, record.rho_map_id, directory)
+    trial = input_file(registry, DMP_ESP_SRF_File, record.dmp_map_id, directory)
+    reference = input_file(registry, DNS_ESP_SRF_File, record.rho_map_id, directory)
     run_command(command, ["--trial", trial, "--ref", reference])
     report = yaml.safe_load(Path("results.yaml").read_text())
-    return map_result(record, Path(report["files"]["map"]).resolve(), DMP_vs_RHO_MAP_File, DMP_vs_RHO_MAP_Stats)
+    return map_result(record, Path(report["files"]["map"]).resolve(), DMP_vs_DNS_ESP_SRF_File, DMP_vs_DNS_ESP_SRF_Stats)
 
 
 def map_result(record, path, file_model, stats_model):
@@ -87,10 +87,10 @@ def map_result(record, path, file_model, stats_model):
 
 
 SURFACE_WORKERS = {
-    IsoDens_Surface: surface,
-    RHO_ESP_Map: density_map,
-    DMP_ESP_Map: multipole_map,
-    DMP_vs_RHO_ESP_Map: difference_map,
+    ISD_SRF: surface,
+    DNS_ESP_SRF: density_map,
+    DMP_ESP_SRF: multipole_map,
+    DMP_vs_DNS_ESP_SRF: difference_map,
 }
 
 

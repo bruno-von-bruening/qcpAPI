@@ -57,6 +57,22 @@ def test_schema_cleanup_previews_and_updates_empty_tables(old_database, capsys):
     assert old_database.read_bytes() == after
 
 
+def test_legacy_esp_mean_is_renamed_in_place(tmp_path):
+    from orm_import.schema_cleanup import cleanup_database
+
+    # Preview the rename without touching the database and apply it exactly once.
+    database = tmp_path / "statistics.db"
+    database.touch()
+    cleanup_database(database, apply=True)
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("ALTER TABLE dns_esp_srf_stats RENAME COLUMN mean TO avr")
+    before = database.read_bytes()
+    assert cleanup_database(database) == ["Rename dns_esp_srf_stats.avr to mean"]
+    assert database.read_bytes() == before
+    assert cleanup_database(database, apply=True) == ["Rename dns_esp_srf_stats.avr to mean"]
+    assert cleanup_database(database) == []
+
+
 @pytest.mark.parametrize(
     ("statement", "message"),
     [

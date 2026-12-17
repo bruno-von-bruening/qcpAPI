@@ -60,9 +60,9 @@ from util.util import (
 
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.database_declaration import (
-    Wave_Function, ISA_Weights, IsoDens_Surface, Compound, Conformation, 
+    Wave_Function, ISA_Weights, ISD_SRF, Compound, Conformation,
     Distributed_Multipoles, MOM_File, Distributed_Polarisabilities,
-    DMP_vs_RHO_MAP_File,DMP_ESP_Map,DMP_ESP_MAP_Stats,DMP_MAP_File,DMP_vs_RHO_ESP_Map,DMP_vs_RHO_MAP_Stats, FCHK_File, ElectrostaticPartitioning, IsoDens_Surf_File, RHO_ESP_Map,RHO_ESP_MAP_Stats,RHO_MAP_File
+    DMP_vs_DNS_ESP_SRF_File,DMP_ESP_SRF,DMP_ESP_SRF_Stats,DMP_ESP_SRF_File,DMP_vs_DNS_ESP_SRF,DMP_vs_DNS_ESP_SRF_Stats, FCHK_File, ElectrostaticPartitioning, ISD_SRF_File, DNS_ESP_SRF,DNS_ESP_SRF_Stats,DNS_ESP_SRF_File
 )
 # Types import
 from pydantic import validate_call, ConfigDict, BaseModel

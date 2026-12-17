@@ -1,3 +1,5 @@
+from itertools import product
+
 from . import *
 
 from .database_declaration import *
@@ -35,23 +37,27 @@ _API_TAGS = {
     Pairwise_Polarisabilities_File: Pairwise_Polarisabilities_File.__tablename__,
     Wave_Function_Run_Files: NAME_WFN_DAT,
     ElectrostaticPartitioning_Run_Files: NAME_PART_DAT,
-    IsoDens_Surface: NAME_IDSURF,
-    RHO_ESP_Map: NAME_ESPRHO,
-    DMP_ESP_Map: NAME_ESPDMP,
-    DMP_vs_RHO_ESP_Map: NAME_ESPCMP,
+    ISD_SRF: NAME_IDSURF,
+    DNS_ESP_SRF: NAME_ESPRHO,
+    DMP_ESP_SRF: NAME_ESPDMP,
+    DMP_vs_DNS_ESP_SRF: NAME_ESPCMP,
 }
 
 # Class names, SQL names and canonical API tags are registered automatically.
 _MODEL_ALIASES = {
     Wave_Function: ("wfn",),
-    KLD_calculation: ("kld",),
+    KLD: ("KLD_calculation", "KLD_CLC"),
     ElectrostaticPartitioning: ("part",),
     ElectrostaticPartitioning_Run_Files: ("partitioning_run_files",),
     ElectrostaticPartitioning_Run_Summary: ("partitioning_run_summary",),
-    IsoDens_Surface: ("isosurf",),
-    RHO_ESP_Map: ("esprho",),
-    DMP_ESP_Map: ("espdmp",),
-    DMP_vs_RHO_ESP_Map: ("espcmp",),
+    ISD_SRF: ("isosurf",),
+    DNS_ESP_SRF: ("esprho", "RHO_ESP_Map"),
+    DNS_ESP_SRF_File: ("RHO_MAP_File",),
+    DMP_ESP_SRF: ("espdmp", "DMP_ESP_Map"),
+    DMP_ESP_SRF_File: ("DMP_MAP_File",),
+    DMP_vs_DNS_ESP_SRF: ("espcmp", "DMP_vs_RHO_ESP_Map"),
+    DMP_vs_DNS_ESP_SRF_File: ("DMP_vs_RHO_Map_File",),
+    DMP_vs_DNS_ESP_SRF_Stats: ("DMP_vs_RHO_Map_Stats",),
     Distributed_Polarisabilities: ("dispol",),
     Distributed_Polarisabilities_Run_Files: (NAME_DISPOL_DAT,),
 }
@@ -64,6 +70,29 @@ def make_object_mapper():
             if isinstance(model, SQLModelMetaclass) and hasattr(model, "__table__") and not name.startswith("_")}
 
 
+# Expand complete name components so compound aliases resolve consistently.
+_SURFACE_WORDS = {
+    "SRF": ("SRF", "SURF", "SURFACE"),
+    "STATS": ("Stats", "STA"),
+    "DNS": ("DNS", "DENS", "DENSITY", "RHO"),
+    "ISD": ("ISD", "IsoDens", "Isodensity"),
+}
+
+
+def surface_name_variants(name):
+    words = name.split("_")
+    return ("_".join(parts) for parts in product(*(_SURFACE_WORDS.get(w.upper(), (w,)) for w in words)))
+
+
+def inherited_table_aliases(model):
+    # A short parent alias such as espdmp also resolves espdmp_Run_Summary.
+    for parent, aliases in _MODEL_ALIASES.items():
+        if model.__name__.startswith(parent.__name__ + "_"):
+            suffix = model.__name__[len(parent.__name__):]
+            for alias in aliases:
+                yield from surface_name_variants(alias + suffix)
+
+
 def _table_registry():
     # Register exported, mapped, and SQL table names for each model, alongside its CLI aliases.
     objects = make_object_mapper()
@@ -73,7 +102,8 @@ def _table_registry():
         tag = _API_TAGS.get(model, model.__name__)
         objects[tag] = model
         aliases = names.setdefault(tag, [])
-        for name in (model.__name__, model.__tablename__, tag, exported, *_MODEL_ALIASES.get(model, ())):
+        for name in (model.__name__, model.__tablename__, tag, exported, *_MODEL_ALIASES.get(model, ()),
+                     *inherited_table_aliases(model), *surface_name_variants(model.__name__)):
             if name not in aliases:
                 aliases.append(name)
 

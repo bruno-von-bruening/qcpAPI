@@ -80,10 +80,10 @@ def retrieve(tracker:Tracker, results_file:file='results.yaml'):
     
     run_data=dict(
         files={
-            DMP_MAP_File.__name__: os.path.realpath(map_file)
+            DMP_ESP_SRF_File.__name__: os.path.realpath(map_file)
         },
         sub_entries={
-            DMP_ESP_MAP_Stats.__name__: stats
+            DMP_ESP_SRF_Stats.__name__: stats
         }
     )
     return tracker,run_data

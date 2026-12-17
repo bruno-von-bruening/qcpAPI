@@ -8,8 +8,8 @@ from orm_import.utils import (
 )
 
 from orm_import.database_declaration import (
-    Compound, Conformation, ElectrostaticPartitioning, IsoDens_Surface, IsoDens_Surf_File,
-    RHO_ESP_Map, DMP_ESP_Map, DMP_vs_RHO_ESP_Map,
+    Compound, Conformation, ElectrostaticPartitioning, ISD_SRF, ISD_SRF_File,
+    DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF,
     Wave_Function, ISA_Weights,
     Group, Group_to_Group, Compound_to_Group,
     Distributed_Multipoles, Distributed_Polarisabilities, Pairwise_Polarisabilities_File, Molecular_Polarizability, 

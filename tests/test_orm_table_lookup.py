@@ -46,3 +46,41 @@ def test_mapped_relationships_across_the_schema():
         summary = tables.ElectrostaticPartitioning.run_summary.property.mapper.class_
         assert get_object_for_tag("partitioning_run_summary") is summary
         assert summary in models
+
+@pytest.mark.parametrize("suffix", ["", "_File", "_Stats", "_Run_Files", "_Run_Summary"])
+def test_surface_family_spellings(suffix):
+    # Expand each word independently while preserving the result-table suffix.
+    for family in ("DNS_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
+        model = get_object_for_tag(family + suffix)
+        for density in ("DNS", "DENS", "DENSITY", "RHO"):
+            for surface in ("SRF", "SURF", "SURFACE"):
+                alias = family.replace("DNS", density).replace("SRF", surface) + suffix
+                assert get_object_for_tag(alias.lower()) is model
+    for family in ("DMP_ESP", "MOL_ESP"):
+        assert get_object_for_tag(family + "_SRF" + suffix) is get_object_for_tag(family + "_SURFACE" + suffix)
+    assert get_object_for_tag("DMP_ESP_Map" + suffix) is get_object_for_tag("DMP_ESP_SRF" + suffix)
+    with pytest.raises(ValueError):
+        get_object_for_tag("DESNITY_ESP_SURF" + suffix)
+
+
+@pytest.mark.parametrize("suffix", ["", "_File", "_Run_Files", "_Run_Summary"])
+def test_isodensity_mesh_spellings(suffix):
+    mesh = get_object_for_tag("ISD_SRF" + suffix)
+    assert mesh.__name__ == "ISD_SRF" + suffix
+    assert get_object_for_tag("IsoDens_Surface" + suffix) is mesh
+    assert get_object_for_tag("isosurf" + suffix) is mesh
+
+
+@pytest.mark.parametrize("suffix", ["", "_Run_Files", "_Run_Summary"])
+def test_kld_aliases(suffix):
+    model = get_object_for_tag("KLD" + suffix)
+    assert model.__name__ == "KLD" + suffix
+    for alias in ("kld_calculation", "kld_clc"):
+        assert get_object_for_tag(alias + suffix.lower()) is model
+
+
+@pytest.mark.parametrize("family", ["DNS_ESP_SRF", "DMP_ESP_SRF", "MOL_ESP_SRF",
+                                    "DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF"])
+def test_short_statistics_suffix(family):
+    model = get_object_for_tag(family + "_Stats")
+    assert get_object_for_tag(family.replace("DNS", "Density") + "_STA") is model

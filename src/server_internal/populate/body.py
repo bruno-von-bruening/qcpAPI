@@ -2,7 +2,7 @@ from . import *
 from .populate_ext import *
 from .util import pop_tracker
 from .make_jobs_to_populate import populate_records
-from orm_import.database_declaration import grid_setup, Isosurface_Setup
+from orm_import.database_declaration import grid_setup, Surface_Method
 
 from .prepare_populate import (
     get_unique_constraint_cols,
@@ -50,7 +50,7 @@ def generic_populate(tracker, model, records, force=False, **defaults):
         return populate_records(tracker, model, records, force, prepared_key=get_unique_constraint_cols(model))
 
     # Other jobs declare their key. Setups use a content-derived primary key.
-    if hasattr(model, "job_key") or model in (grid_setup, Isosurface_Setup):
+    if hasattr(model, "job_key") or model in (grid_setup, Surface_Method):
         return populate_records(tracker, model, records, force, **defaults)
     return _populate_prepared_rows(tracker, model, records)
 

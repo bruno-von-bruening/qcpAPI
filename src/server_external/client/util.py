@@ -19,11 +19,11 @@ PROPERTY_WORKERS = {
     Molecular_Polarizability: ("run_psi4",),
     ElectrostaticPartitioning: ("horton", "camcasp"),
     Distributed_Polarisabilities: ("camcasp",),
-    KLD_calculation: ("qcp_dens",),
-    IsoDens_Surface: ("iso_density_surface",),
-    RHO_ESP_Map: ("density_esp",),
-    DMP_ESP_Map: ("multipolar_esp",),
-    DMP_vs_RHO_ESP_Map: ("esp_comparison",),
+    KLD: ("qcp_dens",),
+    ISD_SRF: ("iso_density_surface",),
+    DNS_ESP_SRF: ("density_esp",),
+    DMP_ESP_SRF: ("multipolar_esp",),
+    DMP_vs_DNS_ESP_SRF: ("esp_comparison",),
 }
 
 

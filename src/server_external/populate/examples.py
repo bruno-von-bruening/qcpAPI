@@ -47,7 +47,7 @@ records:
 """
 
     # Setup tables generate their own IDs from the settings supplied.
-    if model.__name__ in {"grid_setup", "Isosurface_Setup"}:
+    if model.__name__ in {"grid_setup", "Surface_Method"}:
         record = model().model_dump(exclude={"grid_hash", "setup_id"})
         return "# Edit these defaults to define a setup. Its ID is generated.\n" + yaml.safe_dump(
             {"records": [record]}, sort_keys=False
@@ -64,28 +64,28 @@ records:
     settings:
       basis: gbasis0
 """,
-            tables.KLD_calculation: """# Use a stockholder partitioning and an integration grid.
+            tables.KLD: """# Use a stockholder partitioning and an integration grid.
 records:
   - partitioning_id: 1
     grid_id: <grid-hash>
 """,
-            tables.IsoDens_Surface: """records:
+            tables.ISD_SRF: """records:
   - wave_function_id: <wave-function-id>
     setup_id: <isosurface-setup-id>
 """,
-            tables.RHO_ESP_Map: """# Use a surface from this wave function and the default integration grid.
+            tables.DNS_ESP_SRF: """# Use a surface from this wave function and the default integration grid.
 records:
   - wave_function_id: <wave-function-id>
     surface_id: 1
     grid_id: <grid-hash>
 """,
-            tables.DMP_ESP_Map: """# Use a surface and partitioning from the same wave function.
+            tables.DMP_ESP_SRF: """# Use a surface and partitioning from the same wave function.
 records:
   - partitioning_id: 1
     surface_id: 1
     rank_mask: 31  # 1, 3, 7, 15, 31 include ranks through 0, 1, 2, 3, 4 respectively.
 """,
-            tables.DMP_vs_RHO_ESP_Map: """# Both maps must use this surface.
+            tables.DMP_vs_DNS_ESP_SRF: """# Both maps must use this surface.
 records:
   - dmp_map_id: 1
     rho_map_id: 1

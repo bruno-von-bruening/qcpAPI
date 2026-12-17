@@ -30,7 +30,7 @@
 
 # CI tests
 
-- [ ] From the repository root, run `python install/env_setup.py check` in the qcpAPI Conda environment to compare installed worker versions with the expected versions in `install/env_setup.yaml`.
+- [ ] From the repository root, run `python install/env_setup.py check` in the qcpAPI Conda environment to compare installed worker versions with the expected versions in `install/env_setup.yml`.
 
 The macOS workflow runs `pytest` for pushes with `[run-tests]` in the commit message. See [CI tests in the README](README.md#ci-tests) for local and scientific-worker runs.
 

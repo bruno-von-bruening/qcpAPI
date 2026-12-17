@@ -27,7 +27,7 @@ jobs:
           - name: Build CI installation files with HTTPS
             shell: bash
             run: |
-              sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/qcpAPI_env.yaml > install/qcpAPI_env_ci.yaml
+              sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/qcpAPI_env.yml > install/qcpAPI_env_ci.yaml
               sed 's#git+ssh://git@github.com/#git+https://github.com/#g' install/run_envos/run_psi4_env.yaml > install/run_psi4_env_ci.yaml
 
           - name: Authenticate git for private dependencies

@@ -73,8 +73,8 @@ class IndividualRun:
         # A joined client emits diagnostics from both independently archived jobs.
         observed = set(archived)
         if self.client_property == "part":
-            kld = get_record(self.address, "KLD_calculation", partitioning_id=self.id, grid_id=self.record["grid_id"])
-            with open_run_archive(self.address, "KLD_calculation", kld["id"]) as (archive, directory):
+            kld = get_record(self.address, "KLD", partitioning_id=self.id, grid_id=self.record["grid_id"])
+            with open_run_archive(self.address, "KLD", kld["id"]) as (archive, directory):
                 kld_payload = json.load(archive.extractfile(f"{directory}/results_for_database.json"))
                 observed.update(kld_payload["run_info"]["warnings"])
         assert self.reported_warnings <= observed
@@ -262,18 +262,18 @@ class MBISRun(PartitioningRun):
 
         # Check the same-grid KLD consumed Horton's density and completed both atomic decompositions.
         if self.client_property == "part":
-            joined = get_record(self.address, "KLD_calculation", partitioning_id=self.id, grid_id=self.record["grid_id"])
+            joined = get_record(self.address, "KLD", partitioning_id=self.id, grid_id=self.record["grid_id"])
             assert joined["status"] == RecordStatus.succeeded
             assert joined["KLD"] == pytest.approx(sum(joined["KLD_local"]))
             assert len(joined["KLD_local_aniso"]) == self.workflow.conformation["num_nuclei"]
-            with open_run_archive(self.address, "KLD_calculation", joined["id"]) as (archive, directory):
+            with open_run_archive(self.address, "KLD", joined["id"]) as (archive, directory):
                 config = yaml.safe_load(archive.extractfile(f"{directory}/KLD.yaml"))
                 result = yaml.safe_load(archive.extractfile(f"{directory}/RESULTS_KLD.yaml"))
             assert Path(config["density_file"]).name == Path(manifest["files"]["density"]).name
             assert config["hardware_setup"] == worker_input["hardware_setup"]
             assert result["timings"]["load_density_checkpoint"] >= 0
             assert "evaluate_density" not in result["timings"]
-            kld_summary = get_record(self.address, "KLD_calculation_Run_Summary", joined["id"])
+            kld_summary = get_record(self.address, "KLD_Run_Summary", joined["id"])
             check_worker_usage(kld_summary, result["resource_usage"])
             if self.method == "LISA":
                 assert joined["KLD"] == pytest.approx(fitted_kld, abs=1e-8)
@@ -323,7 +323,7 @@ class GDMARun(PartitioningRun):
     def check_result(self):
         super().check_result()
         assert get_records(self.address, "ISA_Weights", self.id) == []
-        assert get_records(self.address, "KLD_calculation", partitioning_id=self.id) == []
+        assert get_records(self.address, "KLD", partitioning_id=self.id) == []
 
 
 def quadrature_id(address, setup):
@@ -335,7 +335,7 @@ def quadrature_id(address, setup):
 class KLDRun(IndividualRun):
     tag = "mbis-kld"
     description = "Integrate the KLD using the MBIS weights and check its per-site decomposition."
-    table = "KLD_calculation"
+    table = "KLD"
     worker = "qcp_dens"
     requires = (MBISRun.tag,)
 
@@ -358,18 +358,18 @@ class KLDRun(IndividualRun):
 class IsodensitySurfaceRun(IndividualRun):
     tag = "isodensity-surface"
     description = "Construct the shared isodensity mesh and verify its stored vertices and faces."
-    table = "IsoDens_Surface"
+    table = "ISD_SRF"
     worker = "iso_density_surface"
     spacing = 0.6  # A coarse H₂ mesh exercises every map operation.
     requires = (MolecularPolarizabilityRun.tag,)
 
     def inputs(self):
-        setup = models.Isosurface_Setup(spacing=self.spacing)
-        populate_record(self.address, "Isosurface_Setup", setup.model_dump(mode="json"))
+        setup = models.Surface_Method(spacing=self.spacing)
+        populate_record(self.address, "Surface_Method", setup.model_dump(mode="json"))
         return {"wave_function_id": self.completed[MolecularPolarizabilityRun.tag].wfn_id, "setup_id": setup.setup_id}
 
     def check_result(self):
-        mesh = json.loads(download(self.address, "IsoDens_Surf_File", self.id))
+        mesh = json.loads(download(self.address, "ISD_SRF_File", self.id))
         self.vertices = mesh["vertices"]
         assert len(self.vertices) == self.record["num_vertices"] > 0
         assert len(mesh["faces"]) == self.record["num_faces"] > 0
@@ -379,7 +379,7 @@ class IsodensitySurfaceRun(IndividualRun):
 class DensityESPRun(IndividualRun):
     tag = "density-esp"
     description = "Evaluate the density-derived reference potential on the shared surface."
-    table = "RHO_ESP_Map"
+    table = "DNS_ESP_SRF"
     worker = "density_esp"
     requires = (IsodensitySurfaceRun.tag,)
 
@@ -390,13 +390,13 @@ class DensityESPRun(IndividualRun):
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
-        self.values = map_values(self.address, "RHO_MAP_File", self.id, surface.vertices)
+        self.values = map_values(self.address, "DNS_ESP_SRF_File", self.id, surface.vertices)
 
 
 class MBISMapRun(IndividualRun):
     tag = "mbis-esp"
     description = "Evaluate the MBIS multipolar potential through quadrupoles on the shared surface."
-    table = "DMP_ESP_Map"
+    table = "DMP_ESP_SRF"
     worker = "multipolar_esp"
     partition = MBISRun
     requires = (partition.tag, IsodensitySurfaceRun.tag)
@@ -407,7 +407,7 @@ class MBISMapRun(IndividualRun):
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
-        self.values = map_values(self.address, "DMP_MAP_File", self.id, surface.vertices)
+        self.values = map_values(self.address, "DMP_ESP_SRF_File", self.id, surface.vertices)
 
 
 class GDMAMapRun(MBISMapRun):
@@ -420,7 +420,7 @@ class GDMAMapRun(MBISMapRun):
 class MBISDifferenceRun(IndividualRun):
     tag = "mbis-esp-difference"
     description = "Compare the stored MBIS difference with the signed difference at each vertex."
-    table = "DMP_vs_RHO_ESP_Map"
+    table = "DMP_vs_DNS_ESP_SRF"
     worker = "esp_comparison"
     trial = MBISMapRun
     requires = (trial.tag, DensityESPRun.tag)
@@ -432,7 +432,7 @@ class MBISDifferenceRun(IndividualRun):
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
-        difference = map_values(self.address, "DMP_vs_RHO_MAP_File", self.id, surface.vertices)
+        difference = map_values(self.address, "DMP_vs_DNS_ESP_SRF_File", self.id, surface.vertices)
         expected = self.completed[self.trial.tag].values - self.completed[DensityESPRun.tag].values
         np.testing.assert_allclose(difference, expected, rtol=1e-6, atol=1e-8)
 

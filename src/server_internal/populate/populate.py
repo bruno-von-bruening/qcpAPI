@@ -5,7 +5,7 @@ from .prepare_populate import register_code
 
 from fastapi import Query
 from .body import generic_populate, gen_prepare_records_switch
-from orm_import.database_declaration import grid_setup, Isosurface_Setup
+from orm_import.database_declaration import grid_setup, Surface_Method
 
 @val_call
 def populate_main(
@@ -22,7 +22,7 @@ def populate_main(
     try:
         tracker=pop_tracker(session=session)
         defaults = {}
-        direct_inputs = hasattr(object, "job_key") or object in (grid_setup, Isosurface_Setup)
+        direct_inputs = hasattr(object, "job_key") or object in (grid_setup, Surface_Method)
 
         # Jobs accept explicit inputs or generate them from eligible parents.
         if direct_inputs:

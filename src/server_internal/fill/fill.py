@@ -5,7 +5,7 @@ from pathlib import Path
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.result_provenance import record_result_version
 from orm_import.qcAPI_database import File_Model
-from orm_import.database_declaration import KLD_calculation, Molecular_Multipoles
+from orm_import.database_declaration import KLD, Molecular_Multipoles
 
 
 
@@ -142,7 +142,7 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
             if sub_entries or entry['status'] == RecordStatus.succeeded:
                 tracker=fill_part(session, tracker, the_model, entry, sub_entries, version_key)
             tracker=fill(tracker, the_model, entry)
-        elif NAME_DISPOL == UNIQUE_NAME or UNIQUE_NAME == "KLD_calculation":
+        elif NAME_DISPOL == UNIQUE_NAME or UNIQUE_NAME == "KLD":
             the_model=get_object_for_tag(UNIQUE_NAME)
             #if entry['status']==RecordStatus.succeeded and sub_entries is not None:
             fill_sub_entries(tracker, sub_entries)
@@ -290,9 +290,9 @@ def add_upload_functions(app, SessionDep,
             entry, sub_entries=process_data(data)
 
             # Apply the ORM result rules to KLD submissions from any worker.
-            if get_object_for_tag(property) is KLD_calculation:
+            if get_object_for_tag(property) is KLD:
                 try:
-                    entry = KLD_calculation.model_validate(entry).model_dump(mode="json")
+                    entry = KLD.model_validate(entry).model_dump(mode="json")
                 except ValueError as ex:
                     raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(ex)) from ex
             tracker=wrapper_gen_fill(entry, session, worker_id, property, tracker,

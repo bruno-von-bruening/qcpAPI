@@ -40,14 +40,14 @@ def get_from_run_data(data:dict, keys: List):
     return found
 
 def fill_idsurf(session, entry):
-    object=IsoDens_Surface
+    object=ISD_SRF
     id=entry['id']
     old_record=get_previous_record_wrap(session, object, id)
 
     run_data=entry['run_data']
     surface_file=run_data['surface_file']
     surface_file.update({'id':id})
-    create_record(session, IsoDens_Surf_File, surface_file)
+    create_record(session, ISD_SRF_File, surface_file)
     
     if entry['status'] < 0:
         return {"message": "Record not processed. Ignoring."}
@@ -56,8 +56,8 @@ def fill_idsurf(session, entry):
     new_record=object(**entry)
     return old_record, new_record
 def fill_esprho(session, entry):
-    the_object=RHO_ESP_Map
-    file_obj=RHO_MAP_File
+    the_object=DNS_ESP_SRF
+    file_obj=DNS_ESP_SRF_File
 
     id=entry['id']
     old_record=get_previous_record_wrap(session,the_object, id)
@@ -88,7 +88,7 @@ def fill_esprho(session, entry):
             if stats is not None:
                 assert isinstance(stats, dict),  f"Expected dictinoary for stats, got {type(stats)}"
                 stats.update({'id':id})
-                stats=create_record(session, RHO_ESP_MAP_Stats, stats)
+                stats=create_record(session, DNS_ESP_SRF_Stats, stats)
     
     new_record=the_object(**entry)
     return old_record, new_record
@@ -215,9 +215,9 @@ def fill_map_file(
 
 @validate_call
 def fill_espdmp(session, entry: dict):
-    the_object      = DMP_ESP_Map
-    file_obj        = DMP_MAP_File
-    stats_obj       = DMP_ESP_MAP_Stats
+    the_object      = DMP_ESP_SRF
+    file_obj        = DMP_ESP_SRF_File
+    stats_obj       = DMP_ESP_SRF_Stats
 
     id=entry['id']
     old_record=get_previous_record_wrap(session,the_object, id)
@@ -234,9 +234,9 @@ def fill_espcmp(
     session, 
     entry:dict,
 ) -> Tuple[pdtc_sql_row, pdtc_sql_row]:
-    the_object      = DMP_vs_RHO_ESP_Map
-    file_obj        = DMP_vs_RHO_MAP_File
-    stats_obj       = DMP_vs_RHO_MAP_Stats
+    the_object      = DMP_vs_DNS_ESP_SRF
+    file_obj        = DMP_vs_DNS_ESP_SRF_File
+    stats_obj       = DMP_vs_DNS_ESP_SRF_Stats
     try:
         id=entry['id']
         old_record=get_previous_record_wrap(session,the_object, id)

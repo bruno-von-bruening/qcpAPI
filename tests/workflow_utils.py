@@ -244,12 +244,12 @@ def workflow_server(work_dir, environment=None, *, storage_dir=None, database=No
 def worker_environment(pytestconfig):
     # Resolve overrides from the pytest invocation and the default from this checkout.
     override = os.environ.get("QCPAPI_WORKER_CONFIG")
-    config = ROOT / "install" / "env_setup.yaml"
+    config = ROOT / "install" / "env_setup.yml"
     if override:
         config = pytestconfig.invocation_params.dir / override
         warnings.warn(
             f"Using worker configuration {config}. Set QCPAPI_WORKER_CONFIG only when you "
-            "intend to override install/env_setup.yaml.",
+            "intend to override install/env_setup.yml.",
             stacklevel=1,
         )
     return load_worker_config(str(config.resolve())).model_dump()["environment"]
@@ -333,8 +333,8 @@ def map_values(address, table, job_id, vertices):
     values = np.asarray(data.get("scalars", data.get("surface_values")), dtype=float)
     assert values.shape == (len(vertices),) and np.isfinite(values).all()
     # Check the statistics row belongs to this result and describes these vertex values.
-    tables = {"RHO_MAP_File": "RHO_ESP_MAP_Stats", "DMP_MAP_File": "DMP_ESP_MAP_Stats",
-              "DMP_vs_RHO_MAP_File": "DMP_vs_RHO_MAP_Stats"}
+    tables = {"DNS_ESP_SRF_File": "DNS_ESP_SRF_Stats", "DMP_ESP_SRF_File": "DMP_ESP_SRF_Stats",
+              "DMP_vs_DNS_ESP_SRF_File": "DMP_vs_DNS_ESP_SRF_Stats"}
     stats = get_record(address, tables[table], job_id)
     for field, expected in {"avr": values.mean(), "min": values.min(), "max": values.max()}.items():
         assert stats[field] == pytest.approx(expected)

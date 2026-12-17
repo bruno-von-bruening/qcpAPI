@@ -16,7 +16,7 @@ qcp_api = "qcpAPI.cli:main"
 server_external= ["*.ico"] # add favicon icon that lives under server_internal subfolder
 
 [tool.setuptools.data-files]
-"share/qcpAPI" = ["install/env_setup.yaml"]
+"share/qcpAPI" = ["install/env_setup.yml"]
 
 [tool.setuptools]
 script-files = ["bin/qcp_camcasp.py", "bin/qcp_export_envo.py"]

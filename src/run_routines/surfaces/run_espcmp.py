@@ -39,9 +39,9 @@ def recover_output(
 
     run_data=dict(
         files={
-            DMP_vs_RHO_MAP_File.__name__:os.path.realpath(map_file)},
+            DMP_vs_DNS_ESP_SRF_File.__name__:os.path.realpath(map_file)},
         sub_entries={
-            DMP_vs_RHO_MAP_Stats.__name__: stats,
+            DMP_vs_DNS_ESP_SRF_Stats.__name__: stats,
         }
     )
     working_dir=os.getcwd()

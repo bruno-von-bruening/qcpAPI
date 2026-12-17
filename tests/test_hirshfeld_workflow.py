@@ -82,7 +82,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
 
     if checkpoint is not None:
         # Read the finished KLD result and its summary through the API.
-        kld_table = "KLD_calculation"
+        kld_table = "KLD"
         check_completed_run(config, kld_table, keep_workdir=True)
         stored = get_record(address, kld_table, partitioning_id=result["id"])
         assert stored["status"] == RecordStatus.succeeded
@@ -111,7 +111,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         assert math.isclose(kld["kld_global"], sum(kld["kld_locals"]), rel_tol=1e-9)
         assert "load_density_checkpoint" in kld["timings"] and "evaluate_density" not in kld["timings"]
         part_dir, = Path(scratch).glob(f"{table}_*_wid-*")
-        kld_dir, = Path(scratch).glob("KLD_calculation_*_wid-*")
+        kld_dir, = Path(scratch).glob("KLD_*_wid-*")
         assert not list((part_dir / "tmp.files").glob(f"{Path(density_name).stem}.*"))
         with np.load(kld_dir / run_config["density_file"], allow_pickle=False) as samples:
             active = samples["density"] > 0
@@ -164,7 +164,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         with open_run_archive(address, kld_table, second["id"]) as (bundle, directory):
             assert bundle.getmember(f"{directory}/RESULTS_KLD.yaml").isfile()
     else:
-        response = requests.get(f"{address}/get/KLD_calculation", params={"ids": "all"}, timeout=10)
+        response = requests.get(f"{address}/get/KLD", params={"ids": "all"}, timeout=10)
         response.raise_for_status()
         assert json.loads(response.json()["json"])["record"] == []
     weights = get_record(address, "ISA_Weights", result["id"])
@@ -197,7 +197,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
 def check_kld_population(address, config, wave_function_id):
     from sqlmodel import Session, create_engine, select
     from orm_import.database_declaration import (
-        FCHK_File, ISA_Weights, KLD_calculation, grid_setup,
+        FCHK_File, ISA_Weights, KLD, grid_setup,
     )
 
     engine = create_engine(f"sqlite:///{config.parent / 'hirshfeld.db'}")
@@ -209,7 +209,7 @@ def check_kld_population(address, config, wave_function_id):
     def snapshot():
         with Session(engine) as session:
             return {(row.partitioning_id, row.grid_id): row.model_dump()
-                    for row in session.exec(select(KLD_calculation))}
+                    for row in session.exec(select(KLD))}
 
     with Session(engine) as session:
         parts = [ElectrostaticPartitioning(method=method, settings={"basis": basis} if basis else {}, wave_function_id=wave_function_id, code_tag=tag)
@@ -242,7 +242,7 @@ def check_kld_population(address, config, wave_function_id):
                for key, row in first.items() if key[1] in hashes[:2])
 
     with Session(engine) as session:
-        completed = session.exec(select(KLD_calculation).filter_by(partitioning_id=part_ids[0], grid_id=hashes[0])).one()
+        completed = session.exec(select(KLD).filter_by(partitioning_id=part_ids[0], grid_id=hashes[0])).one()
         completed.status = RecordStatus.succeeded
         completed.KLD = 0.25
         session.commit()
@@ -260,11 +260,11 @@ def check_kld_population(address, config, wave_function_id):
 
     # Probe once. Three partitioning records on four grids give 12 jobs.
     # One job succeeded, so the probe should report 1/12 processed.
-    output = run_cli(config, "probe_server", "KLD_calculation", "--refresh", "0")
+    output = run_cli(config, "probe_server", "KLD", "--refresh", "0")
     assert f" 1/{len(after)} " in output
 
     # Fetch the completed grid for a partitioning that has several KLD records.
-    completed = get_record(address, "KLD_calculation", partitioning_id=part_ids[0], grid_id=hashes[0])
+    completed = get_record(address, "KLD", partitioning_id=part_ids[0], grid_id=hashes[0])
     assert completed["grid_id"] == hashes[0]
     assert completed["status"] == RecordStatus.succeeded
 
@@ -295,7 +295,7 @@ def check_kld_population(address, config, wave_function_id):
 
     # Two simultaneous requests target the same pending ID while other jobs remain queued.
     target = after[part_ids[-1], hashes[-1]]["id"]
-    url = f"{address}/get_next/KLD_calculation"
+    url = f"{address}/get_next/KLD"
     params = {"for_production": True, "record_id": target}
     barrier = Barrier(2)
 
@@ -311,7 +311,7 @@ def check_kld_population(address, config, wave_function_id):
     assert job["record"]["id"] == target
     assert requests.get(url, params=params, timeout=10).status_code == 204
     assert [row["id"] for row in snapshot().values() if row["status"] == RecordStatus.running] == [target]
-    assert job["record_type"] == "KLD_calculation"
+    assert job["record_type"] == "KLD"
     sub_entries = job["sub_entries"]
     assert {
         ElectrostaticPartitioning.__name__, "ISA_Weights", "Wave_Function", "FCHK_File", "grid_setup",
@@ -336,7 +336,7 @@ def check_kld_population(address, config, wave_function_id):
     # A pending job for another producer is omitted until population is explicitly forced.
     variant_grid = grid_setup(radial_points=150)
     for table, record in (("grid_setup", variant_grid.model_dump()),
-                          ("KLD_calculation", {"partitioning_id": part.id, "grid_id": variant_grid.grid_hash,
+                          ("KLD", {"partitioning_id": part.id, "grid_id": variant_grid.grid_hash,
                                                "code_tag": tag})):
         response = requests.post(f"{address}/populate/{table}", json={"records": [record]}, timeout=10)
         response.raise_for_status()
@@ -443,10 +443,10 @@ def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
             return response.json()
 
         # Use a coarse mesh to exercise every vertex without a long scientific run.
-        setup = models.Isosurface_Setup(spacing=0.6)
-        populate("Isosurface_Setup", setup.model_dump(mode="json"))
-        surf = run("IsoDens_Surface", "iso_density_surface", wave_function_id=wfn, setup_id=setup.setup_id)
-        mesh = download("IsoDens_Surf_File", surf["id"])
+        setup = models.Surface_Method(spacing=0.6)
+        populate("Surface_Method", setup.model_dump(mode="json"))
+        surf = run("ISD_SRF", "iso_density_surface", wave_function_id=wfn, setup_id=setup.setup_id)
+        mesh = download("ISD_SRF_File", surf["id"])
         assert len(mesh["vertices"]) == surf["num_vertices"] > 0
         assert len(mesh["faces"]) == surf["num_faces"] > 0
         assert surf["achieved_spacing"] == pytest.approx(setup.spacing)
@@ -454,14 +454,14 @@ def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
         # Evaluate both potentials on this mesh and compare the signed difference.
         grid = models.grid_setup()
         populate("grid_setup", grid.model_dump(mode="json"))
-        rho = run("RHO_ESP_Map", "density_esp", wave_function_id=wfn, grid_id=grid.grid_hash, surface_id=surf["id"])
-        dmp = run("DMP_ESP_Map", "multipolar_esp", partitioning_id=part["id"], rank_mask=7, surface_id=surf["id"])
-        diff = run("DMP_vs_RHO_ESP_Map", "esp_comparison", dmp_map_id=dmp["id"], rho_map_id=rho["id"], surface_id=surf["id"])
+        rho = run("DNS_ESP_SRF", "density_esp", wave_function_id=wfn, grid_id=grid.grid_hash, surface_id=surf["id"])
+        dmp = run("DMP_ESP_SRF", "multipolar_esp", partitioning_id=part["id"], rank_mask=7, surface_id=surf["id"])
+        diff = run("DMP_vs_DNS_ESP_SRF", "esp_comparison", dmp_map_id=dmp["id"], rho_map_id=rho["id"], surface_id=surf["id"])
         values = []
         for row, file_table, stats_table in (
-            (rho, "RHO_MAP_File", "RHO_ESP_MAP_Stats"),
-            (dmp, "DMP_MAP_File", "DMP_ESP_MAP_Stats"),
-            (diff, "DMP_vs_RHO_MAP_File", "DMP_vs_RHO_MAP_Stats"),
+            (rho, "DNS_ESP_SRF_File", "DNS_ESP_SRF_Stats"),
+            (dmp, "DMP_ESP_SRF_File", "DMP_ESP_SRF_Stats"),
+            (diff, "DMP_vs_DNS_ESP_SRF_File", "DMP_vs_DNS_ESP_SRF_Stats"),
         ):
             data = download(file_table, row["id"])
             np.testing.assert_allclose(data["vertices"], mesh["vertices"], atol=1e-8, rtol=0)
@@ -530,7 +530,7 @@ def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
             assert bundle.extractfile(f"{directory}/dma/OUT/DMA_Z3_L5.mom").read() == punch.read_bytes()
         summary = get_record(address, f"{table}_Run_Summary", job["id"])
         assert "Distributed_Multipoles stores ranks 0–4" not in (summary["warnings"] or "")
-        for child in ("ISA_Weights", "KLD_calculation"):
+        for child in ("ISA_Weights", "KLD"):
             response = requests.get(f"{address}/get/{child}", params={"ids": "all"}, timeout=10)
             response.raise_for_status()
             assert json.loads(response.json()["json"])["record"] == []
@@ -555,7 +555,7 @@ def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_envir
 
         # Each job retains its checkpoint, inputs, and generated results after upload.
         part_dir, = scratch.glob(f"{table}_*_wid-*")
-        kld_dir, = scratch.glob("KLD_calculation_*_wid-*")
+        kld_dir, = scratch.glob("KLD_*_wid-*")
         part_input, = part_dir.glob("*.fchk")
         kld_input = yaml.safe_load((kld_dir / "KLD.yaml").read_text())["wave_function"]
         assert part_input.read_bytes() == (kld_dir / kld_input).read_bytes() == checkpoint
@@ -565,7 +565,7 @@ def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_envir
         solution = yaml.safe_load(manifest.read_text())["files"]["solution"]
         for model, directory, result_file, excluded in (
             (table, part_dir, solution, part_input.name),
-            ("KLD_calculation", kld_dir, "RESULTS_KLD.yaml", kld_input),
+            ("KLD", kld_dir, "RESULTS_KLD.yaml", kld_input),
         ):
             row = get_record(address, model)
             assert row["status"] == RecordStatus.succeeded

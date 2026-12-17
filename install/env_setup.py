@@ -241,7 +241,7 @@ def write_conda_envs(path):
 
 def main():
     # Both modes default to the registry beside this script.
-    reference = Path(__file__).with_name("env_setup.yaml")
+    reference = Path(__file__).with_name("env_setup.yml")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("generate", "check"))
     parser.add_argument("-c", "--config", type=Path, default=reference, help="Worker configuration YAML")

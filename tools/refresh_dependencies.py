@@ -133,10 +133,10 @@ def main():
     # qcpAPI also records the executable versions and generates its worker environments.
     paths = [str(recipe)]
     updater = Path("install/env_setup.py")
-    if updater.is_file() and Path("install/env_setup.yaml").is_file():
+    if updater.is_file() and Path("install/env_setup.yml").is_file():
         print("\n== Read installed versions [LOC], resolve recipes [LOC]/[NET], write environments [LOC] ==", flush=True)
         output = run_command([sys.executable, updater, "generate"])
-        paths.append("install/env_setup.yaml")
+        paths.append("install/env_setup.yml")
         directory = Path("install/run_envos").resolve()
         for line in output.splitlines():
             if line.startswith("[LOC] Wrote "):

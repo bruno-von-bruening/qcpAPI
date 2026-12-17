@@ -16,7 +16,7 @@ install/environment_for_server_config.yaml
 install/run_psi4*/
 
 **/package_versions.yaml
-**/test_*_env.yaml
+**/test_*_env.y*ml
 
 
 **/dummy_config.yaml

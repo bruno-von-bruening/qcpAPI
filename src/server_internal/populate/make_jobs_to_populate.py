@@ -8,8 +8,8 @@ from sqlmodel import select
 def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None):
     """Generate jobs from the eligible parents, inside the population transaction."""
     from orm_import.database_declaration import (
-        DMP_ESP_Map, DMP_vs_RHO_ESP_Map, FCHK_File, IsoDens_Surface, Isosurface_Setup,
-        KLD_calculation, ElectrostaticPartitioning, ISA_Weights, RHO_ESP_Map, Wave_Function, grid_setup,
+        DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, FCHK_File, ISD_SRF, Surface_Method,
+        KLD, ElectrostaticPartitioning, ISA_Weights, DNS_ESP_SRF, Wave_Function, grid_setup,
     )
 
     def settings(model):
@@ -21,7 +21,7 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         return rows
 
     # Partitionings and surfaces use completed wave functions with a stored checkpoint.
-    if model in (ElectrostaticPartitioning, IsoDens_Surface):
+    if model in (ElectrostaticPartitioning, ISD_SRF):
         query = select(Wave_Function.id).join(FCHK_File).where(Wave_Function.status == 1)
         if ids != "all":
             query = query.where(Wave_Function.id.in_(ids))
@@ -32,30 +32,30 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
             return [{"wave_function_id": wfn, "method": method, "settings": {"basis": basis} if basis is not None else {}, "code_tag": code_tag}
                     for wfn in wfns]
         return [{"wave_function_id": wfn, "setup_id": setup.setup_id, "code_tag": code_tag}
-                for setup in settings(Isosurface_Setup) for wfn in wfns]
+                for setup in settings(Surface_Method) for wfn in wfns]
 
     # KLD needs a partitioning in the same family as the stockholder weights.
-    if model is KLD_calculation:
+    if model is KLD:
         family = ISA_Weights.model_fields["family"].default
         partitions = session.exec(select(ElectrostaticPartitioning.id).where(ElectrostaticPartitioning.family == family)).all()
         return [{"partitioning_id": part, "grid_id": grid.grid_hash, "code_tag": code_tag}
                 for grid in settings(grid_setup) for part in partitions]
-    if model is RHO_ESP_Map:
-        surfaces = session.exec(select(IsoDens_Surface).where(IsoDens_Surface.status == 1)).all()
+    if model is DNS_ESP_SRF:
+        surfaces = session.exec(select(ISD_SRF).where(ISD_SRF.status == 1)).all()
         return [{"wave_function_id": surf.wave_function_id, "surface_id": surf.id,
                  "grid_id": grid.grid_hash, "code_tag": code_tag} for grid in settings(grid_setup) for surf in surfaces]
 
     # DMP maps pair parents on the same wave function. Differences pair maps on the same mesh.
-    if model is DMP_ESP_Map:
-        pairs = select(ElectrostaticPartitioning.id, IsoDens_Surface.id).join(
-            IsoDens_Surface, IsoDens_Surface.wave_function_id == ElectrostaticPartitioning.wave_function_id
-        ).where(ElectrostaticPartitioning.status == 1, IsoDens_Surface.status == 1)
+    if model is DMP_ESP_SRF:
+        pairs = select(ElectrostaticPartitioning.id, ISD_SRF.id).join(
+            ISD_SRF, ISD_SRF.wave_function_id == ElectrostaticPartitioning.wave_function_id
+        ).where(ElectrostaticPartitioning.status == 1, ISD_SRF.status == 1)
         return [{"partitioning_id": part, "surface_id": surf, "code_tag": code_tag}
                 for part, surf in session.exec(pairs)]
-    if model is DMP_vs_RHO_ESP_Map:
-        pairs = select(DMP_ESP_Map.id, RHO_ESP_Map.id, RHO_ESP_Map.surface_id).join(
-            RHO_ESP_Map, RHO_ESP_Map.surface_id == DMP_ESP_Map.surface_id
-        ).where(DMP_ESP_Map.status == 1, RHO_ESP_Map.status == 1)
+    if model is DMP_vs_DNS_ESP_SRF:
+        pairs = select(DMP_ESP_SRF.id, DNS_ESP_SRF.id, DNS_ESP_SRF.surface_id).join(
+            DNS_ESP_SRF, DNS_ESP_SRF.surface_id == DMP_ESP_SRF.surface_id
+        ).where(DMP_ESP_SRF.status == 1, DNS_ESP_SRF.status == 1)
         return [{"dmp_map_id": dmp, "rho_map_id": rho, "surface_id": surf, "code_tag": code_tag}
                 for dmp, rho, surf in session.exec(pairs)]
     raise ValueError(f"Provide explicit records for {model.__name__}")
@@ -96,7 +96,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
             if key:
                 if prepared_key is None:
                     allowed = set(key)
-                    if model.__name__ == "DMP_vs_RHO_ESP_Map":
+                    if model.__name__ == "DMP_vs_DNS_ESP_SRF":
                         allowed.add("surface_id")
                     if extras := values.keys() - allowed:
                         raise ValueError(f"Unexpected job inputs: {sorted(extras)}")
