@@ -200,6 +200,8 @@ def exc_partitioning(
 
         manifest = read_horton_manifest(Path.cwd())
         moments, weights, moment_file, kld = recover_horton_results(record.id, manifest)
+        if "lmax" in settings and set(moments.ranks) != set(range(settings["lmax"] + 1)):
+            raise ValueError(f"Horton returned ranks {moments.ranks} for requested lmax={settings['lmax']}")
         run_data.resource_usage = horton_resource_usage(manifest)
         if retain_checkpoint:
             actual_grid = grid_setup.from_horton_grid(manifest["settings"]["grid"])

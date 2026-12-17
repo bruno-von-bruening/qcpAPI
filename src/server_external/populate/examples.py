@@ -20,8 +20,18 @@ records:
     charge: 0
     multiplicity: 1
 """
+    if model is tables.Distributed_Polarisabilities:
+        return """# Use every compatible completed parent, or supply a list of IDs for either parent.
+records:
+  - wave_function_id: inherit_all
+    partitioning_id: inherit_all
+"""
+    if model is tables.Group:
+        return "records:\n  - id: 1\n    name: water\n    leaves: [XLYOFNOQVPJJNP-UHFFFAOYSA-N]\n"
     if model is tables.Wave_Function:
-        return """# List one level of theory per entry for the stored conformations.
+        return """# Select every conformation, or supply a list of conformation IDs.
+ids: inherit_all
+records:
 - method: pbe0
   basis: aug-cc-pvtz
   # Optional Psi4 protocol settings.
@@ -37,8 +47,8 @@ records:
   # code_tag: <registered-producer-tag>
 """
     if model is tables.Molecular_Polarizability:
-        return """# Use a list of wave-function IDs or the scalar all.
-ids: [<wave-function-id>]
+        return """# Select every completed wave function, or supply a list of wave-function IDs.
+wfn_id: inherit_all
 records:
   - approach: FinFie    # FinFie or LinRes
     specs:              # Finite-field step sizes
@@ -47,8 +57,8 @@ records:
 """
 
     # Setup tables generate their own IDs from the settings supplied.
-    if model.__name__ in {"grid_setup", "Surface_Method"}:
-        record = model().model_dump(exclude={"grid_hash", "setup_id"})
+    if model.__name__ == "grid_setup":
+        record = model().model_dump(exclude={"grid_hash"})
         return "# Edit these defaults to define a setup. Its ID is generated.\n" + yaml.safe_dump(
             {"records": [record]}, sort_keys=False
         )
@@ -59,41 +69,58 @@ records:
             tables.ElectrostaticPartitioning: """# LISA bases: gbasis0 (HORTON-Part default), set2-11-ravqz.
 # For MBIS or GDMA, change method and omit settings.
 records:
-  - wave_function_id: <wave-function-id>
+  - wave_function_id: inherit_all
     method: LISA
     settings:
       basis: gbasis0
+      lmax: 5  # Highest Horton multipole rank. Use 4 for a rank-four calculation.
 """,
             tables.KLD: """# Use a stockholder partitioning and an integration grid.
 records:
-  - partitioning_id: 1
-    grid_id: <grid-hash>
+  - partitioning_id: inherit_all
+    grid_id: inherit_all
 """,
             tables.ISD_SRF: """records:
-  - wave_function_id: <wave-function-id>
-    setup_id: <isosurface-setup-id>
+  - wave_function_id: inherit_all
+    spacing: 0.2
+    relative_refinement_prc: 0.01  # Percent deviation from the target density. Use null to disable.
+    dens_eval: analytic
 """,
             tables.DNS_ESP_SRF: """# Use a surface from this wave function and the default integration grid.
 records:
-  - wave_function_id: <wave-function-id>
-    surface_id: 1
-    grid_id: <grid-hash>
+  - wave_function_id: inherit_all
+    surface_id: inherit_all
+    grid_id: inherit_all
 """,
             tables.DMP_ESP_SRF: """# Use a surface and partitioning from the same wave function.
 records:
-  - partitioning_id: 1
-    surface_id: 1
-    rank_mask: 31  # 1, 3, 7, 15, 31 include ranks through 0, 1, 2, 3, 4 respectively.
+  - partitioning_id: inherit_all
+    surface_id: inherit_all
+    # rank_mask: 63  # All ranks 0–5. Omit for every available cumulative cutoff.
+""",
+            tables.MOL_ESP_SRF: """# Select a Psi4 source or replace molecular_multipoles_id with distributed_multipoles_id.
+records:
+  - surface_id: inherit_all
+    molecular_multipoles_id: inherit_all
+    # rank_mask: 7  # Through quadrupoles. Omit for every available cumulative cutoff.
+    # The default is the nuclear centre of charge. To override it, supply three coordinates in bohr.
+    # expansion_center: [0.0, 0.0, 0.0]
+""",
+            tables.MOL_vs_DNS_ESP_SRF: """# Both maps must use this surface.
+records:
+  - mol_map_id: inherit_all
+    rho_map_id: inherit_all
+    surface_id: inherit_all
 """,
             tables.DMP_vs_DNS_ESP_SRF: """# Both maps must use this surface.
 records:
-  - dmp_map_id: 1
-    rho_map_id: 1
-    surface_id: 1
+  - dmp_map_id: inherit_all
+    rho_map_id: inherit_all
+    surface_id: inherit_all
 """,
         }
         if model in options:
-            return ("# Replace the example IDs with existing database IDs.\n" + options[model]
+            return ("# inherit_all selects every eligible parent. Replace it with a list of IDs to restrict that parent.\n" + options[model]
                     + "    # code_tag: <registered-producer-tag>  # Defaults to the configured worker.\n")
 
     raise ValueError(f"{model.__name__} has no editable YAML input supported by populate in this ORM version.")

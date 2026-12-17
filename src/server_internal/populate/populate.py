@@ -2,10 +2,12 @@
 from . import *
 from .util import pop_tracker
 from .prepare_populate import register_code
+from .make_jobs_to_populate import populate_records
+from .populate_ext import populate_group
 
 from fastapi import Query
 from .body import generic_populate, gen_prepare_records_switch
-from orm_import.database_declaration import grid_setup, Surface_Method
+from orm_import.database_declaration import grid_setup
 
 @val_call
 def populate_main(
@@ -22,7 +24,25 @@ def populate_main(
     try:
         tracker=pop_tracker(session=session)
         defaults = {}
-        direct_inputs = hasattr(object, "job_key") or object in (grid_setup, Surface_Method)
+        if object is Group:
+            return populate_group(session, json.get("records", []))
+        if object is Distributed_Polarisabilities:
+            records = json.get("records", [{"wave_function_id": "inherit_all", "partitioning_id": "inherit_all"}])
+            populate_records(tracker, object, records, force, prepared_key=("wave_function_id", "partitioning_id"))
+            return {
+                "ids": tracker.id_tracker.model_dump(), "counts": tracker.counter.model_dump(), "message": tracker.messanger.message}
+        if object in (Wave_Function, Molecular_Polarizability):
+            selection = json.get("wfn_id", json.get("ids", ids)) if object is Molecular_Polarizability else json.get("ids", ids)
+            ids = "all" if selection in ("inherit_all", ["inherit_all"]) else selection
+            if ids != "all" and not isinstance(ids, list):
+                raise HTTPException(422, "Provide inherit_all or a list of parent IDs")
+            # The existing explicit Psi4 scheduling path can produce its parent checkpoint as a side result.
+            if object is Molecular_Polarizability and ("wfn_id" in json or selection in ("inherit_all", ["inherit_all"])):
+                eligible = select(Wave_Function.id).where(Wave_Function.status == 1)
+                if isinstance(ids, list):
+                    eligible = eligible.where(Wave_Function.id.in_(ids))
+                ids = session.exec(eligible).all()
+        direct_inputs = hasattr(object, "job_key") or object is grid_setup
 
         # Jobs accept explicit inputs or generate them from eligible parents.
         if direct_inputs:
@@ -30,8 +50,17 @@ def populate_main(
             if "records" not in json and hasattr(object, "job_key"):
                 if not json.get("code_tag"):
                     raise HTTPException(422, "Provide the scientific worker code_tag for population")
+                allowed = {"code_tag", "method", "basis"}
+                if object.__name__ == "KLD":
+                    allowed.add("density_map_id")
+                if unknown := json.keys() - allowed:
+                    raise HTTPException(422, f"Put parent selectors and job settings under records: {sorted(unknown)}")
                 defaults = dict(code_tag=json["code_tag"], ids=ids,
                                 method=json.get("method", method), basis=json.get("basis", basis))
+                if object.__name__ == "KLD" and "density_map_id" in json:
+                    defaults["density_map_id"] = json["density_map_id"]
+        elif object not in (Compound, Conformation, Wave_Function, Molecular_Polarizability):
+            raise HTTPException(422, f"{object.__name__} is populated by its owning workflow or schema")
         else:
             tracker, records = gen_prepare_records_switch(tracker, object, ids, json_data=json)
 

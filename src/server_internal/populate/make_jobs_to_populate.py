@@ -1,15 +1,119 @@
 """Generate jobs from eligible inputs and store missing jobs and settings."""
 
+import json
+
+import numpy as np
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 
-def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None):
+def selected_rank_mask(values, available, model):
+    # Normalize each supplied selector to the integer used by the map's unique key.
+    masks = []
+    if "rank_mask" in values:
+        mask = values.pop("rank_mask")
+        masks.append(available if mask == "max" else mask)
+    if "ranks" in values:
+        ranks = values.pop("ranks")
+        if isinstance(ranks, str) and ranks in {f"max{r}" for r in range(6)}:
+            ranks = range(int(ranks[-1]) + 1)
+        masks.append(model.mask_for_ranks(ranks))
+
+    # Reject missing ranks or conflicting spellings before storing any jobs.
+    if any(type(mask) is not int or mask < 1 for mask in masks):
+        raise ValueError("rank_mask must select at least one rank using a positive integer or max")
+    if any(mask & ~available for mask in masks):
+        raise ValueError(f"Requested ranks exceed the source's available rank mask {available}")
+    if len(set(masks)) > 1:
+        raise ValueError("Conflicting rank selectors")
+    return masks[0] if masks else available
+
+
+def surface_job_inputs(session, model, values):
+    # Resolve the mesh and validate that a trial and its surface share a wave function.
+    from orm_import.database_declaration import (
+        DNS_ESP_SRF, DMP_ESP_SRF, Distributed_Multipoles, ElectrostaticPartitioning,
+        ISD_SRF, MOL_ESP_SRF, Molecular_Multipoles,
+    )
+    # Record Horton's requested lmax in the job identity before checking for duplicates.
+    if model is ElectrostaticPartitioning and str(values.get("method", "")).upper() in {"MBIS", "LISA"}:
+        settings = values.get("settings", {})
+        if isinstance(settings, str):
+            settings = json.loads(settings)
+        if not isinstance(settings, dict):
+            raise ValueError("Horton settings must be an object")
+        lmax = settings.get("lmax", 5)
+        if type(lmax) is not int or lmax not in (4, 5):
+            raise ValueError("Horton lmax must be 4 or 5")
+        return {**values, "settings": {**settings, "lmax": lmax}}
+    if model not in (DNS_ESP_SRF, DMP_ESP_SRF, MOL_ESP_SRF):
+        return values
+    surface = session.get(ISD_SRF, values["surface_id"])
+    if surface is None:
+        raise ValueError("Unknown surface_id")
+    if model is DNS_ESP_SRF:
+        if values.get("wave_function_id", surface.wave_function_id) != surface.wave_function_id:
+            raise ValueError("Density and surface must use the same wave function")
+        if values.get("eval_type", "grid") != "grid":
+            raise ValueError("The density ESP worker supports grid evaluation")
+        return {**values, "wave_function_id": surface.wave_function_id}
+
+    # Select exactly one scientific source for a molecular expansion.
+    if model is DMP_ESP_SRF:
+        source = session.get(ElectrostaticPartitioning, values["partitioning_id"])
+        moments = session.get(Distributed_Multipoles, values["partitioning_id"])
+    elif values.get("molecular_multipoles_id") is not None:
+        if values.get("distributed_multipoles_id") is not None:
+            raise ValueError("Choose one source of molecular moments")
+        source = session.get(Molecular_Multipoles, values["molecular_multipoles_id"])
+    elif values.get("distributed_multipoles_id") is not None:
+        moments = session.get(Distributed_Multipoles, values["distributed_multipoles_id"])
+        source = moments.partitioning if moments is not None else None
+    else:
+        raise ValueError("Supply molecular_multipoles_id or distributed_multipoles_id")
+    source_wfn = source.wfn_id if isinstance(source, Molecular_Multipoles) else getattr(source, "wave_function_id", None)
+    if source_wfn != surface.wave_function_id:
+        raise ValueError("Moments and surface must use the same wave function")
+
+    # Resolve the default mask from the actual stored source, including older rank-four jobs.
+    if isinstance(source, Molecular_Multipoles):
+        ranks = source.validated().ranks
+        first_missing = next((rank for rank in range(1, 6) if rank not in ranks), 6)
+        available = (1 << first_missing) - 1
+    elif moments is not None:
+        available = DMP_ESP_SRF.mask_for_ranks([rank for rank in moments.ranks if rank <= 5])
+    else:
+        # A default series requires recorded moments. Explicit jobs can be scheduled in advance.
+        if not (values.keys() & {"rank_mask", "ranks"}) or values.get("rank_mask") == "max":
+            raise ValueError("Store distributed multipoles before requesting all rank truncations")
+
+        highest = json.loads(source.settings).get("lmax", 5 if source.method == "GDMA" else 4)
+        available = (1 << (highest + 1)) - 1
+    values = values.copy()
+    values["rank_mask"] = selected_rank_mask(values, available, model)
+    if model is DMP_ESP_SRF:
+        return values
+
+    # Resolve the default to bohr coordinates so an equivalent explicit centre reuses the job.
+    axes = ("center_x", "center_y", "center_z")
+    if any(axis in values for axis in axes):
+        if "expansion_center" in values or not all(axis in values for axis in axes):
+            raise ValueError("Provide one complete expansion centre in bohr")
+        values["expansion_center"] = [values.pop(axis) for axis in axes]
+    if "expansion_center" not in values:
+        conf = surface.wave_function.conformation
+        coords = conf.coordinates_from_string(conf.coordinates)
+        values["expansion_center"] = np.average(coords, weights=conf.elements_from_string(conf.elements), axis=0).tolist()
+    return values
+
+
+def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None):
     """Generate jobs from the eligible parents, inside the population transaction."""
     from orm_import.database_declaration import (
-        DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, FCHK_File, ISD_SRF, Surface_Method,
-        KLD, ElectrostaticPartitioning, ISA_Weights, DNS_ESP_SRF, Wave_Function, grid_setup,
+        DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, FCHK_File, ISD_SRF,
+        KLD, Distributed_Polarisabilities, ElectrostaticPartitioning, ISA_Weights, DNS_ESP_SRF, Wave_Function, grid_setup,
+        MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Distributed_Multipoles,
     )
 
     def settings(model):
@@ -31,34 +135,107 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
                 raise ValueError("Provide a partitioning method")
             return [{"wave_function_id": wfn, "method": method, "settings": {"basis": basis} if basis is not None else {}, "code_tag": code_tag}
                     for wfn in wfns]
-        return [{"wave_function_id": wfn, "setup_id": setup.setup_id, "code_tag": code_tag}
-                for setup in settings(Surface_Method) for wfn in wfns]
+        return [{"wave_function_id": wfn, "code_tag": code_tag}
+                for wfn in wfns]
 
     # KLD needs a partitioning in the same family as the stockholder weights.
     if model is KLD:
         family = ISA_Weights.model_fields["family"].default
-        partitions = session.exec(select(ElectrostaticPartitioning.id).where(ElectrostaticPartitioning.family == family)).all()
+        if density_map_id is not None:
+            # Restrict the joined calculation to the reference map's wave function and quadrature.
+            reference = session.get(DNS_ESP_SRF, density_map_id)
+            if reference is None or reference.status != 1 or reference.eval_type != "grid":
+                raise ValueError("KLD requires a completed grid-based density ESP")
+            eligible = select(ISA_Weights.id).join(ElectrostaticPartitioning).where(
+                ElectrostaticPartitioning.wave_function_id == reference.wave_function_id,
+                ElectrostaticPartitioning.family == family, ElectrostaticPartitioning.status == 1)
+            return [{"partitioning_id": key, "grid_id": reference.grid_id, "code_tag": code_tag}
+                    for key in session.exec(eligible)]
+        partitions = session.exec(select(ISA_Weights.id).join(ElectrostaticPartitioning).where(
+            ElectrostaticPartitioning.family == family, ElectrostaticPartitioning.status == 1)).all()
         return [{"partitioning_id": part, "grid_id": grid.grid_hash, "code_tag": code_tag}
                 for grid in settings(grid_setup) for part in partitions]
     if model is DNS_ESP_SRF:
-        surfaces = session.exec(select(ISD_SRF).where(ISD_SRF.status == 1)).all()
+        query = select(ISD_SRF).where(ISD_SRF.status == 1)
+        if ids != "all":
+            query = query.where(ISD_SRF.id.in_(ids))
+        surfaces = session.exec(query).all()
         return [{"wave_function_id": surf.wave_function_id, "surface_id": surf.id,
                  "grid_id": grid.grid_hash, "code_tag": code_tag} for grid in settings(grid_setup) for surf in surfaces]
 
     # DMP maps pair parents on the same wave function. Differences pair maps on the same mesh.
+    if model is Distributed_Polarisabilities:
+        pairs = select(Wave_Function.id, ElectrostaticPartitioning.id).join(ElectrostaticPartitioning).where(
+            Wave_Function.status == 1, ElectrostaticPartitioning.status == 1)
+        return [{"wave_function_id": wfn, "partitioning_id": part} for wfn, part in session.exec(pairs)]
     if model is DMP_ESP_SRF:
         pairs = select(ElectrostaticPartitioning.id, ISD_SRF.id).join(
             ISD_SRF, ISD_SRF.wave_function_id == ElectrostaticPartitioning.wave_function_id
-        ).where(ElectrostaticPartitioning.status == 1, ISD_SRF.status == 1)
+        ).join(Distributed_Multipoles, Distributed_Multipoles.id == ElectrostaticPartitioning.id).where(
+            ElectrostaticPartitioning.status == 1, ISD_SRF.status == 1)
+        if ids != "all":
+            pairs = pairs.where(ISD_SRF.id.in_(ids))
         return [{"partitioning_id": part, "surface_id": surf, "code_tag": code_tag}
                 for part, surf in session.exec(pairs)]
-    if model is DMP_vs_DNS_ESP_SRF:
-        pairs = select(DMP_ESP_SRF.id, DNS_ESP_SRF.id, DNS_ESP_SRF.surface_id).join(
-            DNS_ESP_SRF, DNS_ESP_SRF.surface_id == DMP_ESP_SRF.surface_id
-        ).where(DMP_ESP_SRF.status == 1, DNS_ESP_SRF.status == 1)
-        return [{"dmp_map_id": dmp, "rho_map_id": rho, "surface_id": surf, "code_tag": code_tag}
-                for dmp, rho, surf in session.exec(pairs)]
+    if model is MOL_ESP_SRF:
+        # Default molecular maps include every compatible Psi4 result and distributed multipole set.
+        surfaces = select(ISD_SRF).where(ISD_SRF.status == 1)
+        if ids != "all":
+            surfaces = surfaces.where(ISD_SRF.id.in_(ids))
+        jobs = []
+        for surface in session.exec(surfaces):
+            psi4 = select(Molecular_Multipoles.id).where(Molecular_Multipoles.wfn_id == surface.wave_function_id)
+            distributed = select(Distributed_Multipoles.id).join(ElectrostaticPartitioning).where(
+                ElectrostaticPartitioning.wave_function_id == surface.wave_function_id,
+                ElectrostaticPartitioning.status == 1)
+            for field, parents in (("molecular_multipoles_id", psi4), ("distributed_multipoles_id", distributed)):
+                jobs.extend({field: parent, "surface_id": surface.id, "code_tag": code_tag}
+                            for parent in session.exec(parents))
+        return jobs
+
+    # Compare only completed maps attached to the same mesh.
+    if model in (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF):
+        trial, field = (DMP_ESP_SRF, "dmp_map_id") if model is DMP_vs_DNS_ESP_SRF else (MOL_ESP_SRF, "mol_map_id")
+        pairs = select(trial.id, DNS_ESP_SRF.id, DNS_ESP_SRF.surface_id).join(
+            DNS_ESP_SRF, DNS_ESP_SRF.surface_id == trial.surface_id
+        ).where(trial.status == 1, DNS_ESP_SRF.status == 1)
+        if ids != "all":
+            pairs = pairs.where(DNS_ESP_SRF.surface_id.in_(ids))
+        return [{field: trial_id, "rho_map_id": rho, "surface_id": surf, "code_tag": code_tag}
+                for trial_id, rho, surf in session.exec(pairs)]
     raise ValueError(f"Provide explicit records for {model.__name__}")
+
+
+def expand_parent_inputs(session, model, records):
+    """Expand selectors using the same compatibility rules as automatic population."""
+    parent_keys = {column.key for column in model.__table__.columns if column.foreign_keys} - {"code_tag", "algorithm"}
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("Each record must be an object")
+
+        # Scalar parent IDs retain the explicit-job path, including advance scheduling.
+        selectors = {key: record[key] for key in parent_keys & record.keys()}
+        if not any(value == "inherit_all" or isinstance(value, list) for value in selectors.values()):
+            yield record
+            continue
+
+        # Intersect each selector independently with the compatible, completed parents.
+        allowed = {}
+        for key, value in selectors.items():
+            if value == "inherit_all":
+                allowed[key] = None
+            else:
+                values = value if isinstance(value, list) else [value]
+                if not all(type(item) in (int, str) and item != "inherit_all" for item in values):
+                    raise ValueError(f"{key} expects inherit_all or a list of parent IDs")
+                allowed[key] = set(values)
+        options = {key: value for key, value in record.items() if key not in selectors}
+        candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"))
+        if model.__name__ == "Distributed_Polarisabilities" and options:
+            raise ValueError(f"Unexpected distributed polarisability inputs: {sorted(options)}")
+        for candidate in candidates:
+            if all(key in candidate and (ids is None or candidate[key] in ids) for key, ids in allowed.items()):
+                yield {**candidate, **options}
 
 
 def job_already_present(session, model, row, key, force):
@@ -72,6 +249,23 @@ def job_already_present(session, model, row, key, force):
     inputs = {k: v for k, v in identity.items() if k not in {"code_tag", "setup_tag"}}
     prior = session.exec(select(model).filter_by(**inputs).order_by(model.id)).first()
     return prior, prior is not None
+
+
+def rank_truncations(session, model, records):
+    # Expand a default multipole job once per available rank, in increasing order.
+    from orm_import.database_declaration import DMP_ESP_SRF, MOL_ESP_SRF
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("Each record must be an object")
+        inputs = surface_job_inputs(session, model, record)
+        if model not in (DMP_ESP_SRF, MOL_ESP_SRF) or record.keys() & {"rank_mask", "ranks"}:
+            yield inputs
+            continue
+
+        available = inputs["rank_mask"]
+        for rank in range(available.bit_length()):
+            if available & (1 << rank):
+                yield {**inputs, "rank_mask": available & ((1 << (rank + 1)) - 1)}
 
 
 def populate_records(tracker, model, records, force=False, *, prepared_key=None, **defaults):
@@ -89,14 +283,18 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
         key = prepared_key or (model.job_key() if hasattr(model, "job_key") else None)
 
         # Validate scientific inputs and reuse matching records within this batch.
-        for values in records:
-            if not isinstance(values, dict):
-                raise ValueError("Each record must be an object")
+        if not defaults and (hasattr(model, "job_key") or model.__name__ == "Distributed_Polarisabilities"):
+            records = expand_parent_inputs(session, model, records)
+        for values in rank_truncations(session, model, records):
             row = model(**values)
             if key:
                 if prepared_key is None:
                     allowed = set(key)
-                    if model.__name__ == "DMP_vs_DNS_ESP_SRF":
+                    if model.__name__ == "ISD_SRF":
+                        allowed.update(("iso_density", "algorithm", "spacing", "relative_refinement_prc"))
+                    if model.__name__ == "DNS_ESP_SRF":
+                        allowed.add("wave_function_id")
+                    if model.__name__ in ("DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
                         allowed.add("surface_id")
                     if extras := values.keys() - allowed:
                         raise ValueError(f"Unexpected job inputs: {sorted(extras)}")
@@ -119,7 +317,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
             else:
                 existing.append(getattr(match, id_field))
         session.commit()
-    except (ValueError, TypeError, IntegrityError) as error:
+    except (ValueError, KeyError, TypeError, IntegrityError) as error:
         session.rollback()
         raise HTTPException(422, str(error)) from error
     except Exception:

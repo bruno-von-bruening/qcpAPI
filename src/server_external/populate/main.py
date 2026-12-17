@@ -26,7 +26,7 @@ def open_file(f):
 class MolPol_data(myBaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
-    ids: List[str]|Literal['all']='all' # wfn ids
+    ids: List[str]|Literal['all', 'inherit_all']='inherit_all' # wfn ids
     records: List[Molecular_Polarizability]=[ Molecular_Polarizability(blank=True) ]
     codes: List[dict] = []
     # def create_records(self)-> List[dict]:
@@ -43,14 +43,15 @@ class MolPol_data(myBaseModel):
 @val_call
 def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
     """ Needs config file to get code entry for run_psi4 """
-    data = [load_json_or_yaml(f) for f in files]
-    if len(data)>1:
-        raise NotImplementedError(f"Implement merging of multiple MolPol data files.")
-    elif len(data)==0:
+    data, _ = process_arguments(files)
+    parent_selector = data.pop("wfn_id", None) if isinstance(data, dict) else None
+    if parent_selector is not None and ("ids" in data or not (parent_selector == "inherit_all" or isinstance(parent_selector, list))):
+        raise ValueError("Use wfn_id with inherit_all or a list of IDs")
+    if data is None:
         checked_d=MolPol_data()
     else:
         try:
-            checked_d=MolPol_data(**(data[0]))
+            checked_d=MolPol_data(**data)
         except Exception as ex:
             error=f"Could not process data from {files}:\n{ex}"
             dummy_file=f"dummy_molpol_data.yaml"
@@ -72,6 +73,8 @@ def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
         raise Exception(f"Could not generate code entry for run_psi4: {ex}")
 
     kwargs=checked_d.model_dump()
+    if parent_selector is not None:
+        kwargs["wfn_id"] = parent_selector
 
     return kwargs
 
@@ -137,7 +140,18 @@ def main(
         payload = build_job_payload(content, method, basis)
         fill_job_code_tags(payload, prop, address, config_file, method)
         return post_populate(f"{address}/populate/{prop.__name__}?force={str(force).lower()}", json=payload)
-    if prop.__name__ in {"grid_setup", "Surface_Method"} and filenames:
+    if prop.__name__ == "grid_setup":
+        batches = [process_arguments([name])[0] for name in filenames] or [{}]
+        records = []
+        for content in batches:
+            rows = content.get("records", [content]) if isinstance(content, dict) else content
+            records.extend(rows)
+        return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
+    if prop is Distributed_Polarisabilities:
+        content, _ = process_arguments(filenames)
+        payload = build_job_payload(content, method, basis) if content is not None else {}
+        return post_populate(f"{address}/populate/{prop.__name__}", json=payload)
+    if prop is Group:
         content, _ = process_arguments(filenames)
         records = content.get("records", [content]) if isinstance(content, dict) else content
         return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
@@ -290,6 +304,10 @@ def main(
         #from util.type_helpers.data_types import Wave_Function_pass
         # filenames=[]
 
+        conf_ids = "all"
+        if isinstance(content, dict):
+            conf_ids = content.get("ids", "inherit_all")
+            content = content["records"]
         if content is not None:
             try:
                 assert isinstance(content, list), f"Expected list of level_of_theory entries in file \'{content_file}\'"
@@ -319,11 +337,7 @@ def main(
                     default_tag = populate_code_tag(address, get_python_exc_and_script(config_file, "run_psi4"))
             for lot in lots:
                 lot.code_tag = lot.code_tag or default_tag
-        kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids='all')
-    elif prop==Group:
-        kwargs=dict(content_file=content_file)
-    elif prop==Distributed_Polarisabilities:
-        kwargs={}
+        kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids=conf_ids)
     elif prop==Molecular_Polarizability:
         kwargs=get_kwargs_MolPol(filenames, config_file)
     else:

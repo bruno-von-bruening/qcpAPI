@@ -283,50 +283,43 @@ def populate_espcmp(session, espdmp_ids:List[int|str]|None=None, espwfn_ids:List
 
 @validate_call
 def populate_group(session, groups:List[dict|SQLModel]):
-    messanger=message_tracker()
+    from fastapi import HTTPException
+    from qc_groups.groups import node
+    from sqlalchemy.exc import IntegrityError
+
+    # Insert all group definitions before their edges so input order is immaterial.
+    if not groups:
+        raise HTTPException(422, "Provide a nonempty list of groups")
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    created, existing = [], []
     try:
-        messanger.add_message(f"Provided {len(groups)} groups")
-        from qc_groups.groups import node
-        class node(node):
-            def gen_group(self):
-                return Group(id=self.id, name=self.name)
-            def gen_group_to_groups(self):
-                return [ Group_to_Group(lower_group_id=x, upper_group_id=self.id) for x in self.lower ]
-            def gen_compound_to_group(self):
-                return [Compound_to_Group(compound_id=key, group_id=self.id) for key in self.leaves]
+        nodes = [node.model_validate(data) for data in groups]
+        for entry in nodes:
+            saved = session.get(Group, entry.id)
+            if saved is None:
+                session.add(Group(id=entry.id, name=entry.name))
+                created.append(entry.id)
+            elif saved.name != entry.name:
+                raise ValueError(f"Group {entry.id} already has the name {saved.name}")
+            else:
+                existing.append(entry.id)
+        session.flush()
 
-        counter={'Groups':0, 'Group_to_Group':0,'Compound_to_Group':0}
-        for group in groups:
-            try:
-                the_node=node(**group)
-                the_group=the_node.gen_group()
-                g_to_g=the_node.gen_group_to_groups()
-                comp_to_group=the_node.gen_compound_to_group()
-                session.add(the_group)        
-                counter['Groups']+=1
-                [ session.add(x) for x in g_to_g]
-                counter['Group_to_Group']+=len(g_to_g)
-                [ session.add(x) for x in comp_to_group]
-                counter['Compound_to_Group']+=len(comp_to_group)
-                session.commit()
-            except Exception as ex: my_exception(f"Could not create group for {group}:", ex)
-        tag=' '.join([ '\n'+4*' '+f"{k:<15} : {v}" for k,v in counter.items() ])
-        messanger.add_message(f"Following objects were updated succefully:{tag}")
-    except Exception as ex: my_exception(f"Problem in populating Groups:", ex)
-
-    return {'message':messanger.message}
+        # Store each membership once, including edges described from either end.
+        for entry in nodes:
+            edges = [(Group_to_Group, dict(upper_group_id=entry.id, lower_group_id=key)) for key in entry.lower]
+            edges.extend((Group_to_Group, dict(upper_group_id=key, lower_group_id=entry.id)) for key in entry.upper)
+            edges.extend((Compound_to_Group, dict(group_id=entry.id, compound_id=key)) for key in entry.leaves)
+            for model, fields in edges:
+                if session.exec(select(model).filter_by(**fields)).first() is None:
+                    session.add(model(**fields))
+        session.commit()
+    except (ValueError, IntegrityError) as error:
+        session.rollback()
+        raise HTTPException(422, str(error)) from error
+    return {"ids": {"succeeded": created, "omitted": existing}, "message": f"Populated {len(created)} groups"}
 
 
-
-
-
-
-
-
-    # 
-
-    # tree=tracker.build_tree()
-    
 @val_call
 def pop_dispol(session:Session, wave_function_ids='all',partitioning_ids='all'):
     """ Populate Distributed Polarisabilties 

@@ -151,7 +151,7 @@ def espcmp_url(do_test=False):
     return opts, the_json
 
 @val_call
-def molpol_url(ids:List[str]|str='all', records:List[Molecular_Polarizability]=[], codes:List[dict | Code]=[], do_test=False):
+def molpol_url(ids:List[str]|str='all', records:List[Molecular_Polarizability]=[], codes:List[dict | Code]=[], do_test=False, wfn_id:List[str]|Literal['inherit_all']|None=None):
     """ """
     opts=dict(
         ids=ids,
@@ -160,6 +160,8 @@ def molpol_url(ids:List[str]|str='all', records:List[Molecular_Polarizability]=[
         records=[r.model_dump() for r in records],
         codes=[c.model_dump() if isinstance(c, Code) else c for c in codes]
     )
+    if wfn_id is not None:
+        the_json["wfn_id"] = wfn_id
     return opts, the_json
 
 def groups_url(content_file:str, do_test=False):

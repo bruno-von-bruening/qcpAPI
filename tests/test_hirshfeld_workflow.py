@@ -220,6 +220,36 @@ def check_kld_population(address, config, wave_function_id):
         part_ids = [part.id for part in parts]
         session.commit()
 
+    # Automatic selection skips pending jobs. Once completed with weights, each becomes eligible.
+    run_cli(config, "populate", "kld")
+    assert not snapshot()
+    weights = [
+        ISA_Weights(
+            id=part_id,
+            coordinates_of_sites="0 0 0 0 0 0",
+            types_of_sites="H H",
+            functions_per_site="1 1",
+            decay_factors="1 1",
+            decay_orders="1 1",
+            normalizations="1 1",
+            coefficients="1 1",
+            initial_coefficients=None,
+        )
+        for part_id in part_ids
+    ]
+    fchk = FCHK_File(
+        id=wave_function_id,
+        hostname="test",
+        path_to_container="/tmp",
+        path_in_container="/tmp/test.fchk",
+        file_name="test.fchk",
+    )
+    with Session(engine) as session:
+        for key in part_ids:
+            session.get(ElectrostaticPartitioning, key).status = RecordStatus.succeeded
+        session.add_all([*weights, fchk])
+        session.commit()
+
     run_cli(config, "populate", "kld")
     default_grid = grid_setup()
     initial = snapshot()
@@ -267,31 +297,6 @@ def check_kld_population(address, config, wave_function_id):
     completed = get_record(address, "KLD", partitioning_id=part_ids[0], grid_id=hashes[0])
     assert completed["grid_id"] == hashes[0]
     assert completed["status"] == RecordStatus.succeeded
-
-    weights = [
-        ISA_Weights(
-            id=part_id,
-            coordinates_of_sites="0 0 0 0 0 0",
-            types_of_sites="H H",
-            functions_per_site="1 1",
-            decay_factors="1 1",
-            decay_orders="1 1",
-            normalizations="1 1",
-            coefficients="1 1",
-            initial_coefficients=None,
-        )
-        for part_id in part_ids
-    ]
-    fchk = FCHK_File(
-        id=wave_function_id,
-        hostname="test",
-        path_to_container="/tmp",
-        path_in_container="/tmp/test.fchk",
-        file_name="test.fchk",
-    )
-    with Session(engine) as session:
-        session.add_all([*weights, fchk])
-        session.commit()
 
     # Two simultaneous requests target the same pending ID while other jobs remain queued.
     target = after[part_ids[-1], hashes[-1]]["id"]

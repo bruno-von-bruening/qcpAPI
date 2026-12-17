@@ -58,7 +58,7 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
     main(["-p", "part", "--example"])
     example = capsys.readouterr().out
     record, = yaml.safe_load(example)["records"]
-    assert record["method"] == "LISA" and record["settings"] == {"basis": "gbasis0"}
+    assert record["method"] == "LISA" and record["settings"] == {"basis": "gbasis0", "lmax": 5}
 
     # Submit the generated file and verify the selected inputs in the actual row.
     environment = version_only_worker(tmp_path, "horton")
@@ -101,7 +101,10 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
         main(["-p", "Molecular_Polarizability", "--example"])
         molpol = tmp_path / "molpol.yaml"
         template = capsys.readouterr().out
-        molpol.write_text(template.replace("<wave-function-id>", wave_function_id))
+        # Inherited parents must be complete. An explicit Psi4 schedule can create its own checkpoint.
+        molpol.write_text(template.replace("wfn_id: inherit_all", f"wfn_id: [{wave_function_id}]"))
+        assert "Populated 0 " in run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
+        molpol.write_text(template.replace("wfn_id: inherit_all", f"ids: [{wave_function_id}]"))
         run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
 
         # A producer upgrade reuses the existing job unless explicitly requested.
@@ -111,3 +114,29 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
             assert "Omitted 1" in run_cli(config, *args)
             assert "Populated 1 " in run_cli(config, *args, "--force")
             assert "Populated 0 " in run_cli(config, *args, "--force")
+
+
+def test_multi_file_population_and_group_cascade(tmp_path):
+    # Submit disjoint and repeated settings in a single client request.
+    with workflow_server(tmp_path) as (address, config):
+        files = []
+        for index, sizes in enumerate(([201, 202], [202, 203])):
+            path = tmp_path / f"settings-{index}.yaml"
+            path.write_text(yaml.safe_dump({"records": [{"radial_points": size} for size in sizes]}))
+            files.append(str(path))
+        result = run_cli(config, "populate", "grid_setup", "--files", *files)
+        assert "Populated 3 " in result and "Reused 1 " in result
+
+        # A group tree can list its child first or last and reuse the same membership.
+        groups = {"records": [{"id": 1, "name": "parent", "lower": [2]},
+                              {"id": 2, "name": "child", "upper": [1]}]}
+        for field in ("succeeded", "omitted"):
+            response = requests.post(f"{address}/populate/Group", json=groups, timeout=10)
+            assert response.ok, response.text
+            assert response.json()["ids"][field] == [1, 2]
+        edge = get_record(address, "Group_to_Group")
+        assert (edge["upper_group_id"], edge["lower_group_id"]) == (1, 2)
+        response = requests.post(f"{address}/delete/Group", params={"cascade": True, "force": True,
+                                                                    "filters": "id--1"}, timeout=10)
+        response.raise_for_status()
+        assert get_record(address, "Group")["id"] == 2

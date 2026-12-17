@@ -53,7 +53,13 @@ Set `QCPAPI_HOME` to the repository root to use its registry in generated config
 
 ### Populating tables
 
-Generate a population YAML file offline, replace the wave-function ID, then submit it using your client config.
+Generate a population YAML file offline and submit it using your client config. In calculation
+records, `inherit_all` selects every eligible parent for that field. To restrict a field, supply
+a YAML list of IDs. For example, `partitioning_id: [1, 3]` with `surface_id: inherit_all`
+selects the completed partitionings with those IDs and each compatible completed surface.
+Scalar IDs still support explicitly queued jobs. Pass multiple population files after `--files`
+to submit their records together. Geometry paths beginning with `$HERE/` resolve relative to
+the file that contains the record.
 
 ```bash
 qcp_api populate -p ElectrostaticPartitioning --example > partitioning.yaml
