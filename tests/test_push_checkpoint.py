@@ -4,6 +4,35 @@ import sys
 import pytest
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_push_worker_uses_pinned_release(tmp_path, monkeypatch, matches):
+    # Point the runner at a synthetic installed worker and its committed release pin.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import run_push_tests as runner
+
+    install = tmp_path / "install"
+    recipes = install / "run_envos"
+    recipes.mkdir(parents=True)
+    entry = dict(python_env="sample_worker", script="sample_worker", expected_version="2.0", expected_revision="a" * 40)
+    (install / "env_setup.yml").write_text(runner.yaml.safe_dump({"environment": {"sample_worker": entry}}))
+    (recipes / "sample_worker_env.yaml").write_text("name: sample_worker\n")
+    python = tmp_path / "envs/test_sample_worker/bin/python"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    monkeypatch.setattr(runner, "get_conda_base", lambda: tmp_path)
+    monkeypatch.setattr(runner, "configured_command", lambda settings: settings.python_env)
+    version = entry["expected_version"] if matches else "1.0"
+    monkeypatch.setattr(runner, "executable_version", lambda command: (command, version))
+
+    # Keep the release pin intact and stop before pytest if the installed worker differs.
+    if matches:
+        registry = runner.test_worker_registry(tmp_path)
+        assert registry["environment"]["sample_worker"] == {**entry, "python_env": "test_sample_worker"}
+    else:
+        with pytest.raises(ValueError, match="test_sample_worker reports"):
+            runner.test_worker_registry(tmp_path)
+
+
 def test_resume_aborted_environment_install(tmp_path, monkeypatch):
     # Use two recipes and exercise the same check sequence as a push.
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))

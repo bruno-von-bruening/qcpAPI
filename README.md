@@ -230,8 +230,8 @@ unit and frame errors, and compares stored multipoles with the worker’s labell
 Cartesian components to verify their order. It also runs a shared H₂ workflow using STO-3G wave functions, a
 finite-field polarizability calculation, Horton MBIS and LISA partitioning,
 CamCASP GDMA, and density, KLD and ESP workers. Surface and map jobs share a
-coarse mesh with spacing 0.6. Essential H₂ partitioning uses 60 Treutler–Ahlrichs
-radial shells, the `insane` pruned Lebedev preset, four threads and a 4 GiB
+coarse mesh with spacing 0.6. The grand workflow uses 150 Treutler–Ahlrichs
+radial shells, the `fine` pruned Lebedev preset, four threads and a 4 GiB
 memory limit for each of the Horton and KLD workers. LISA uses `global-cvxopt_custom`. The joined `part` client
 keeps Horton's sampled density and passes it to qcp_dens for KLD on the same grid.
 The registry holds the density checkpoint for the joined run. The partitioning
@@ -382,7 +382,16 @@ and each environment install. In a terminal, each check has a heading such as
 `Checking run_psi4 Conda environment ...`. A spinner on the line below shows the
 latest log output, then disappears as the result is appended to the heading. Redirected output uses one line per
 check. The hook prints the path to the full log at startup. On failure, the hook also prints the last few lines and blocks the push.
-The hook rechecks installed local versions on each push. Successful Git hash checks
+The hook builds a fresh `test_<recipe name>` qcpAPI environment from the committed
+recipe and runs the default pytest suite there. Extended regressions require an explicit local `pytest --full`. It generates a temporary `env_setup.yml`
+with the `test_` environment for each scientific worker. A worker release mismatch blocks the push.
+For development builds whose version includes the Git revision, the test registry accepts a different
+tag-derived version only when both versions identify the same clean revision and no separate revision is pinned.
+Missing worker test environments are created from their committed worker recipes.
+A successful suite leaves a marker at `.qcpapi-pre-push/environments/<test-environment-hash>/pytest/<commit>`.
+The hash covers the test registry and the installed qcpAPI and worker environments. A retry with
+the same inputs reuses that success. Manual checks and editable installs run pytest afresh.
+A failing build or pytest run blocks the push. The hook rechecks installed local versions on each push. Successful Git hash checks
 are recorded under `.qcpapi-pre-push/git-pins/` by remote URL, revision, and
 required upstream recipe. Later commits reuse those results. Branch and tag
 references are checked on each push. Successful pip availability checks

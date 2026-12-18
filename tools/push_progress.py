@@ -62,7 +62,11 @@ def live_check(label):
 
 
 if __name__ == "__main__":
+    # The wrapper owns the progress stream. Child commands receive only their stdout and stderr.
+    child_env = os.environ.copy()
+    child_env.pop("QCPAPI_PROGRESS_FD", None)
+    child_env.pop("QCPAPI_PROGRESS_LOG", None)
     with live_check(sys.argv[1]):
-        result = subprocess.run(sys.argv[2:])
+        result = subprocess.run(sys.argv[2:], env=child_env)
     progress("Done\n" if result.returncode == 0 else "Failed\n")
     raise SystemExit(result.returncode)

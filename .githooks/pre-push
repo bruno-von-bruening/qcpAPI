@@ -34,6 +34,14 @@ check_tree() {
     PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" run_check "worker versions" "${runner[@]}" -W error::UserWarning:util.code_version install/env_setup.py check
     PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" run_check "installed qcpAPI dependencies" "${runner[@]}" "$root/bin/qcp_export_envo.py" --check -f install/qcpAPI_env.yml
 
+    # Test the committed qcpAPI installation in a fresh test_<recipe name> environment.
+    QCPAPI_PRE_PUSH_CHECKPOINT="${1:-}" run_check "pytest with scientific test workers" "${runner[@]}" -I -c '
+from pathlib import Path
+from qcp_global_utils.git_hooks import pre_push
+pre_push(Path("install/qcpAPI_env.yml"), [], "qcpAPI",
+         pre_push_test=("python", "-I", "tools/run_push_tests.py"))
+'
+
     # A separate descriptor carries only the checker's per-environment progress.
     # Manual runs check working files afresh. Only immutable push snapshots get checkpoints.
     QCPAPI_PRE_PUSH_CHECKPOINT="${1:-}" "$base_python" tools/check_dependencies.py install/qcpAPI_env.yml \
