@@ -1,5 +1,4 @@
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from . import *
 
@@ -12,7 +11,7 @@ from .push_results import process_job_results
 from .util import PROPERTY_WORKERS, cd, worker_commands
 from receiver.get_request import get_row
 from run_routines.surfaces.workflow import SURFACE_WORKERS
-from .registry import ChainRegistry
+from .registry import ChainRegistry, registry_directory
 from run_routines.part.run_partitioning import read_horton_manifest
 from util.code_version import populate_code_tag
 from util.job_warnings import capture_job_warnings
@@ -224,8 +223,8 @@ def main(
             data = get_next_record(address, method=method, property=get_unique_tag(property_chain[0]), record_id=record_id)
             if data is None and not (join_maps and record_id is not None):
                 return False
-            with TemporaryDirectory(dir=meta_info["target_dir"]) as staging:
-                registry = ChainRegistry(address, Path(staging), commands=commands,
+            with registry_directory(meta_info["target_dir"], data.worker_id if data else None) as staging:
+                registry = ChainRegistry(address, staging, commands=commands,
                                          join_kld=KLD in property_chain[1:], join_maps=join_maps)
                 if join_maps:
                     first, data = data, None

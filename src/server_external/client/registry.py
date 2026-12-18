@@ -1,12 +1,28 @@
 import gzip
 import json
 import lzma
+from contextlib import contextmanager
 from pathlib import Path
-from shutil import copy2, copyfileobj
+from shutil import copy2, copyfileobj, rmtree
+from uuid import UUID, uuid4
 
 from orm_import.database_declaration import FCHK_File
 from receiver.get_request import get_file, get_row
 from util.sql_util import get_primary_key
+
+
+@contextmanager
+def registry_directory(target_dir, worker_id=None):
+    # A resumed chain can start before its first new worker is assigned.
+    name = f"worker-{UUID(str(worker_id))}" if worker_id is not None else f"resumed-chain-{uuid4()}"
+    directory = Path(target_dir) / "worker_registries" / name
+    directory.mkdir(mode=0o700, parents=True)
+
+    # Remove only this chain's files when the client leaves the context.
+    try:
+        yield directory
+    finally:
+        rmtree(directory)
 
 
 class ChainRegistry:
