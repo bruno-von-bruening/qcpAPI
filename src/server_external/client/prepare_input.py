@@ -4,7 +4,7 @@ from util.code_version import register_code_version
 from . import *
 from .registry import ChainRegistry
 
-from .util import DENSITY_COMMANDS, PROPERTY_WORKERS, get_python_exc_and_script
+from .util import DENSITY_COMMANDS, PROPERTY_WORKERS
 
 from run_routines.surfaces.workflow import SURFACE_WORKERS, run_surface_job
 from run_routines.wave_function.run_wfn import compute_wave_function
@@ -49,18 +49,18 @@ def get_geometry(compound:Compound,conformation:Conformation)-> geometry:
 
 
 def prepare_wfn_script(
-    tracker: Tracker, *, compound: Compound, conformation: Conformation, max_iter=None
+    command, *, compound: Compound, conformation: Conformation, max_iter=None
 ):
     geom = get_geometry(compound, conformation)
-    python_exc, psi4_script = get_python_exc_and_script(tracker.config_file, "run_psi4")
+    python_exc, psi4_script = command
     return partial(compute_wave_function, python_exc, psi4_script, geom=geom, max_iter=max_iter)
 
 @val_call
-def prepare_molpol_script(tracker:Tracker, record:SQLModel, code:Code, conformation, compound, wave_function):
+def prepare_molpol_script(command, record:SQLModel, code:Code, conformation, compound, wave_function):
     geom=get_geometry(compound, conformation) # Pass either id or if conf and comp provided get that
 
     if code.code=='run_psi4':
-        python_exc, psi4_script=get_python_exc_and_script(tracker.config_file,code.code)
+        python_exc, psi4_script=command
         script=compute_polarizability_psi4
         return partial(script, python_exc, psi4_script, wave_function=wave_function, geom=geom, code=code)
     else:
@@ -69,10 +69,10 @@ def prepare_molpol_script(tracker:Tracker, record:SQLModel, code:Code, conformat
 def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
     checkpoint = registry.checkpoint(record.wave_function_id, Path(tracker.working_dir))
     if record.method == "GDMA":
-        command = get_python_exc_and_script(tracker.config_file, "camcasp")
+        command = registry.commands["camcasp"]
         wfn = registry.resolve(Wave_Function, record.wave_function_id)
         return partial(run_gdma, *command, checkpoint=checkpoint, basis=wfn.basis)
-    python, horton_script = get_python_exc_and_script(tracker.config_file, "horton")
+    python, horton_script = registry.commands["horton"]
     grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
     return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid,
                    keep_density=registry.join_kld)
@@ -98,7 +98,7 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     sampled = registry.density_for_kld(partitioning, record.grid_id, inputs)
 
     # Run with the same registered producer as the queued job.
-    command = get_python_exc_and_script(tracker.config_file, "qcp_dens")
+    command = registry.commands["qcp_dens"]
     producer = register_code_version(command, tracker, record)
     return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
                    worker_version=producer.reported_version, density_source="density ESP" if registry.join_maps else "Horton")
@@ -119,7 +119,6 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
 @val_call
 def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, registry) -> Callable:
 
-    config_file=tracker.config_file
     serv_adr=tracker.server_address
 
     UNIQUE_NAME=type(results.record).__name__
@@ -132,7 +131,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
     if is_record_type(results.record, Wave_Function):
         conformation = registry.resolve(Conformation, results.record.conformation_id)
         script = prepare_wfn_script(
-            tracker,
+            registry.commands["run_psi4"],
             compound=registry.resolve(Compound, conformation.compound_id),
             conformation=conformation,
             max_iter=max_iter,
@@ -143,7 +142,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         return prepare_kld_script(tracker, results.record, registry)
     elif type(results.record) in SURFACE_WORKERS:
         worker, = PROPERTY_WORKERS[type(results.record)]
-        command = get_python_exc_and_script(config_file, worker)
+        command = registry.commands[worker]
         producer = results.sub_entries[Code.__name__]
         register_code_version(command, tracker, results.record, expected=producer)
 
@@ -155,14 +154,14 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         settings = results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
-        script=prepare_dispol_script(config_file, prod_data, serv_adr)
+        script=prepare_dispol_script(registry.commands["camcasp"], prod_data, serv_adr)
     elif is_record_type(results.record, Molecular_Polarizability):
         kwargs= {}
         for k in [Compound,Conformation, Wave_Function, Code]:
             try:
                 kwargs[k.__name__.lower()]=results.sub_entries[k.__name__]
             except Exception as ex: raise Exception(f"Expected \'{k}\' in provided sub_entries, got: {list(results.sub_entries.keys())}")
-        script = prepare_molpol_script(tracker,results.record, **kwargs)
+        script = prepare_molpol_script(registry.commands["run_psi4"], results.record, **kwargs)
     else:
         raise Exception(f"No routine defined for {UNIQUE_NAME}")
 
@@ -176,7 +175,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
 
 #@val_call
 def prepare_dispol_script(
-    config_file, run_data, address
+    command, run_data, address
 ):
     try:
         fchk_file_id=run_data['fchk_file_id']
@@ -185,11 +184,7 @@ def prepare_dispol_script(
         wfn_entry=run_data['wfn_entry']
     except Exception as ex: raise Exception(ex)
 
-    worker_config=load_worker_config(config_file)
-
-    the_key='camcasp'
-    python_exc, script_exc=get_python_exc_and_script(config_file,the_key)
-
+    python_exc, script_exc = command
 
     the_script=run_dispol
     script=partial(the_script, python_exc, script_exc, address, wfn_entry, fchk_file_id, partitioning_entry, part_weights)

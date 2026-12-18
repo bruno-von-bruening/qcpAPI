@@ -330,11 +330,12 @@ def check_kld_population(address, config, wave_function_id):
     # An exact retry cannot claim the completed job or consume another pending one.
     from server_external.client.main import claim_followup_kld
     from server_external.client.registry import ChainRegistry
-    registry = ChainRegistry(address, config.parent / "scratch")
+    command = get_python_exc_and_script(str(config), "qcp_dens")
+    registry = ChainRegistry(address, config.parent / "scratch", commands={"qcp_dens": command})
     with Session(engine) as session:
         part = session.get(ElectrostaticPartitioning, part_ids[0])
         completed_grid = session.get(grid_setup, hashes[0])
-    assert claim_followup_kld(registry, str(config), part, completed_grid) is None
+    assert claim_followup_kld(registry, part, completed_grid) is None
     before = snapshot()
     assert before[part_ids[0], hashes[0]]["id"] == completed["id"]
 
@@ -346,7 +347,7 @@ def check_kld_population(address, config, wave_function_id):
         response = requests.post(f"{address}/populate/{table}", json={"records": [record]}, timeout=10)
         response.raise_for_status()
     before = snapshot()
-    assert claim_followup_kld(registry, str(config), part, variant_grid) is None
+    assert claim_followup_kld(registry, part, variant_grid) is None
     assert snapshot() == before
 
 

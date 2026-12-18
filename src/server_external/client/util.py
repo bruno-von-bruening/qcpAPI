@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from . import *
+from util.config import resolve_worker_entries
 from util.environment import get_python_from_conda_env
 
 def get_camcasp_path():
@@ -39,23 +40,28 @@ def configured_command(entry):
         script = python.with_name(script.name)
     if not script.is_file():
         raise FileNotFoundError(f"Cannot find {script} for Conda environment {entry.python_env}")
-    return str(python), str(script)
+    return str(python), str(script.absolute())
+
+
+def worker_commands(config, tags):
+    # Resolve each registered producer once, including the shared density dispatcher.
+    producers = {tag: "qcp_dens" if tag in DENSITY_OPERATIONS else tag for tag in tags}
+    entries = resolve_worker_entries(config, set(producers.values()))
+    commands = {name: configured_command(entry) for name, entry in entries.items()}
+    resolved = {tag: commands[name] for tag, name in producers.items()}
+
+    # Comparisons use the bundled script with the density environment's Python.
+    if "esp_comparison" in resolved:
+        script = Path(__file__).with_name("compare_esp.py")
+        if not script.is_file():
+            raise FileNotFoundError(script)
+        resolved["esp_comparison"] = (commands["qcp_dens"][0], str(script))
+    return resolved
 
 
 @val_call
 def get_python_exc_and_script(config_file:file, tag)->Tuple[file,file]:
-    # Density operations share one registry entry.
-    entries = load_worker_config(config_file).environment
-    if tag not in DENSITY_OPERATIONS:
-        return configured_command(entries[tag])
-
-    # Probe the dispatcher itself for all commands it supplies.
-    python, dispatcher = configured_command(entries["qcp_dens"])
-    if tag in DENSITY_COMMANDS:
-        return python, dispatcher
-
-    # Comparison is provided by qcp_objects installed in the density worker environment.
-    return python, str(Path(__file__).with_name("compare_esp.py"))
+    return worker_commands(config_file, [tag])[tag]
 
 
 from contextlib import contextmanager

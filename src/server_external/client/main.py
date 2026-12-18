@@ -4,11 +4,12 @@ from tempfile import TemporaryDirectory
 from . import *
 
 from orm_import.database_declaration import grid_setup, KLD
-from util.config import qcAPI_server_config
+from util.config import load_worker_config
+from util.http_util import check_address
 
 from .body import get_next_record, run_job
 from .push_results import process_job_results
-from .util import PROPERTY_WORKERS, cd, get_python_exc_and_script
+from .util import PROPERTY_WORKERS, cd, worker_commands
 from receiver.get_request import get_row
 from run_routines.surfaces.workflow import SURFACE_WORKERS
 from .registry import ChainRegistry
@@ -17,14 +18,14 @@ from util.code_version import populate_code_tag
 from util.job_warnings import capture_job_warnings
 
 
-def claim_followup_kld(registry, config, part, grid):
+def claim_followup_kld(registry, part, grid):
     # Populate the grid and get the exact KLD ID, including on an idempotent retry.
     address = registry.address
     response = requests.post(f"{address}/populate/grid_setup", json={"records": [grid.model_dump(mode="json")]},
                              timeout=30)
     response.raise_for_status()
     inputs = {"partitioning_id": part.id, "grid_id": grid.grid_hash,
-              "code_tag": populate_code_tag(address, get_python_exc_and_script(config, "qcp_dens"))}
+              "code_tag": populate_code_tag(address, registry.commands["qcp_dens"])}
 
     # Apply normal population rules, including reuse across producer versions.
     response = requests.post(f"{address}/populate/KLD",
@@ -44,7 +45,7 @@ def claim_followup_kld(registry, config, part, grid):
                            for_production=False)
 
 
-def claim_surface_kld(registry, config, surface_id, reference):
+def claim_surface_kld(registry, surface_id, reference):
     # Use only successful ESP quadratures and stockholder fits for the same wave function.
     if reference is None:
         response = get_row(registry.address, DNS_ESP_SRF.__name__, ids="all",
@@ -55,7 +56,7 @@ def claim_surface_kld(registry, config, surface_id, reference):
     if not references:
         return
     # The server pairs each grid with eligible stockholder fits on its wave function.
-    tag = populate_code_tag(registry.address, get_python_exc_and_script(config, "qcp_dens"))
+    tag = populate_code_tag(registry.address, registry.commands["qcp_dens"])
     by_grid = {row.grid_id: row for row in references if row.eval_type == "grid"}
     for grid_id, row in by_grid.items():
         sampled = registry.staging / f"density-{grid_id}.npz"
@@ -75,15 +76,15 @@ def claim_surface_kld(registry, config, surface_id, reference):
                 yield job
 
 
-def claim_surface_jobs(registry, config, stages, surface_id, reference):
+def claim_surface_jobs(registry, stages, surface_id, reference):
     # Populate one stage at a time so comparisons see the committed input maps.
     for model in stages:
         if model is KLD:
-            yield from claim_surface_kld(registry, config, surface_id, reference)
+            yield from claim_surface_kld(registry, surface_id, reference)
             continue
 
         worker, = PROPERTY_WORKERS[model]
-        tag = populate_code_tag(registry.address, get_python_exc_and_script(config, worker))
+        tag = populate_code_tag(registry.address, registry.commands[worker])
         response = requests.post(f"{registry.address}/populate/{model.__name__}", params={"ids": surface_id},
                                  json={"code_tag": tag}, timeout=30)
         response.raise_for_status()
@@ -156,7 +157,20 @@ def main(
     elif len(chain) > 1 and chain != [ElectrostaticPartitioning, KLD]:
         raise ValueError("Choose surface stages in dependency order or 'part kld'.")
 
-    address = qcAPI_server_config(config_file).address
+    # Load the local worker configuration and its imports before contacting the server.
+    config = load_worker_config(config_file)
+    tags = []
+    for model in chain:
+        workers = PROPERTY_WORKERS.get(model, ())
+        if model is ElectrostaticPartitioning and method:
+            workers = ("camcasp",) if method.upper() == "GDMA" else ("horton",)
+        tags.extend(workers)
+    commands = worker_commands(config, tags)
+
+    # Contact the server only after all requested stages have local commands.
+    address = config.address
+    check_address(address)
+
     meta_info = dict(
         server_address=address,
         target_dir=os.path.realpath(target_dir or os.getcwd()),
@@ -181,7 +195,7 @@ def main(
             if first is not None:
                 yield first
             reference = lead if isinstance(lead, DNS_ESP_SRF) else None
-            yield from claim_surface_jobs(registry, config_file, chain[1:], surface_id, reference)
+            yield from claim_surface_jobs(registry, chain[1:], surface_id, reference)
 
         for job in jobs():
             for entry in job.sub_entries.values():
@@ -211,7 +225,8 @@ def main(
             if data is None and not (join_maps and record_id is not None):
                 return False
             with TemporaryDirectory(dir=meta_info["target_dir"]) as staging:
-                registry = ChainRegistry(address, Path(staging), join_kld=KLD in property_chain[1:], join_maps=join_maps)
+                registry = ChainRegistry(address, Path(staging), commands=commands,
+                                         join_kld=KLD in property_chain[1:], join_maps=join_maps)
                 if join_maps:
                     first, data = data, None
                     with mp.Pool(1) as pool:
@@ -250,7 +265,7 @@ def main(
                     # Give the follow-up its own worker and warning collection.
                     client_warnings.clear()
                     registry.register(grid)
-                    data = claim_followup_kld(registry, config_file, part, grid)
+                    data = claim_followup_kld(registry, part, grid)
             return True
         except KeyboardInterrupt:
             if data is not None:

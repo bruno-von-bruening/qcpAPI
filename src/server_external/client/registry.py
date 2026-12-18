@@ -10,9 +10,10 @@ from util.sql_util import get_primary_key
 
 
 class ChainRegistry:
-    def __init__(self, address, staging: Path, *, join_kld=False, join_maps=False):
+    def __init__(self, address, staging: Path, *, commands=None, join_kld=False, join_maps=False):
         self.address = address
         self.staging = staging
+        self.commands = commands if commands is not None else {}
         self.records = {}
         self.completed_ids = {}
         self.files = {}

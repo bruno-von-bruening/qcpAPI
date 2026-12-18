@@ -10,6 +10,39 @@ from server_external.client import util as client_util
 from util import dependency_envo
 
 
+def test_client_rejects_missing_config_import_before_contacting_server(tmp_path, monkeypatch):
+    from qcpAPI.bin import client
+    import requests
+
+    # A missing local import must abort startup even in normal production mode.
+    missing = tmp_path / "env_setup.yaml"
+    config = tmp_path / "client.yaml"
+    config.write_text(yaml.safe_dump({"imports": str(missing), "host": "localhost", "port": 8000}))
+    monkeypatch.setattr(requests.Session, "request", lambda *a, **kw: pytest.fail("Unexpected server request"))
+
+    with pytest.raises(Exception) as error:
+        client.main(["-c", str(config), "-p", "wfn"])
+    assert str(missing) in str(error.value)
+
+
+@pytest.mark.parametrize("properties", [["isosurf"], ["part", "kld"]])
+def test_client_resolves_every_stage_before_contacting_server(tmp_path, monkeypatch, properties):
+    from qcpAPI.bin import client
+    import requests
+
+    # The missing density dispatcher is either the lead or a follow-up worker.
+    config = tmp_path / "client.yaml"
+    dispatcher = tmp_path / "qcp_dens"
+    workers = {"qcp_dens": {"python_env": "local", "script": str(dispatcher)},
+               "horton": {"python_env": "local", "script": sys.executable}}
+    config.write_text(yaml.safe_dump({"environment": workers, "host": "localhost", "port": 8000}))
+    monkeypatch.setattr(client_util, "get_python_from_conda_env", lambda env: sys.executable)
+    monkeypatch.setattr(requests.Session, "request", lambda *a, **kw: pytest.fail("Unexpected server request"))
+
+    with pytest.raises(FileNotFoundError, match=str(dispatcher)):
+        client.main(["-c", str(config), "--method", "MBIS", "-p", *properties])
+
+
 def test_audit_checks_local_executables_against_reference(tmp_path, monkeypatch):
     # Use real version output while resolving the test environment to the current interpreter.
     monkeypatch.setattr(client_util, "get_python_from_conda_env", lambda env: sys.executable)
@@ -93,3 +126,13 @@ def test_generated_worker_recipes_use_registered_git_pins(monkeypatch):
         _, remote, revision, commit, _ = worker_recipe(recipes, name, entry)
         assert commit.startswith(revision)
         assert generator["worker_pin"](name, entry) == f"git+{remote}@{revision}"
+
+
+@pytest.mark.parametrize("workers", [{}, {"density_esp": {"python_env": "legacy", "script": "legacy"}}])
+def test_density_command_uses_shipped_dispatcher_for_missing_entry(tmp_path, monkeypatch, workers):
+    # Older configs may declare an empty environment or individual density commands.
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"environment": workers}))
+    monkeypatch.setattr(client_util, "configured_command", lambda entry: (entry.python_env, entry.script[0]))
+
+    assert client_util.get_python_exc_and_script(str(config), "density_esp") == ("qcp_dens", "qcp_dens")

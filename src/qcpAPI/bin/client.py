@@ -4,7 +4,7 @@ from . import *
 from server_external.client.main import main as main_internal
 
 from util.util import check_dir_exists
-from .wrapper import add_client_args, process_client_args
+from .wrapper import add_client_args
 
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
@@ -58,7 +58,6 @@ def main(argv=None):
     )
     
     args = parser.parse_args(argv)
-    address, config_file=process_client_args(args, require_config=True)
 
     target_dir=args.target_dir
     do_test=args.test
@@ -82,7 +81,7 @@ def main(argv=None):
         prop_chain = ['part', 'kld']
 
     main_internal(
-        config_file, 
+        args.config,
         num_threads, memory,
         max_iter, delay, target_dir=target_dir, do_test=do_test,
         property_chain=prop_chain, method=method, record_id=args.record_id, keep_workdir=args.keep_workdir
