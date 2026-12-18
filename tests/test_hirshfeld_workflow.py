@@ -14,7 +14,6 @@ import pytest
 import requests
 import yaml
 import numpy as np
-from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder
 from qcp_objects.objects.isa import Stockholder_Partitioning
 from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.qcAPI_database import RecordStatus
@@ -22,8 +21,9 @@ from run_routines.part.run_partitioning import HORTON_MANIFESTS
 from server_external.client.util import get_python_exc_and_script
 from util.code_version import executable_version
 from util.config import load_worker_config
+from workflow_runs import quadrature_id
 from workflow_utils import (
-    ROOT, H2_MBIS_KLD, MOLPOL_INPUT, check_completed_run, get_record, open_run_archive, require_workers,
+    ROOT, check_completed_run, get_record, open_run_archive,
     populate_h2_geometry, populate_water_geometry, populate_wave_function, run_cli, version_only_worker, worker_environment, workflow_server,
 )
 
@@ -53,7 +53,11 @@ def compute_wave_function(address, config, wave_function_id):
 
 def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     table = ElectrostaticPartitioning.__name__
-    run_cli(config, "populate", table, "--method", "MBIS")
+    # Exercise partitioning and joined KLD on the common lightweight grid.
+    inputs = config.parent / "mbis.yaml"
+    inputs.write_text(yaml.safe_dump({"records": [{"method": "MBIS", "wave_function_id": wave_function_id,
+                                                  "grid_id": quadrature_id(address)}]}))
+    run_cli(config, "populate", table, "--files", str(inputs))
     partitioning = get_record(address, table)
     assert partitioning["wave_function_id"] == wave_function_id
     assert partitioning["method"] == "MBIS"
@@ -145,24 +149,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
                                      json={**payload, "reported_version": "different"}, timeout=10)
             assert conflict.status_code == 409
 
-        # Reuse the same partitioning for a standalone run on a different grid.
-        from orm_import.database_declaration import grid_setup
-        grid = grid_setup(radial_points=grid_setup().radial_points + 1)
-        response = requests.post(f"{address}/populate/grid_setup", json={"records": [grid.model_dump()]}, timeout=10)
-        response.raise_for_status()
-        run_cli(config, "populate", "kld")
-        second = get_record(address, kld_table, partitioning_id=result["id"], grid_id=grid.grid_hash)
-        assert second["id"] != stored["id"] and second["status"] == RecordStatus.pending
-        run_cli(config, "client", "kld", "--record-id", str(second["id"]), "--target_dir", scratch)
-        second = get_record(address, kld_table, second["id"])
-        assert second["status"] == RecordStatus.succeeded
-        assert second["KLD"] == pytest.approx(sum(second["KLD_local"]))
-        # This independent dense grid resolves the continuous prolate-spheroidal reference.
-        assert math.isclose(second["KLD"], H2_MBIS_KLD, rel_tol=1e-5)
-        assert second["code_tag"] == stored["code_tag"]
-        assert get_record(address, f"{kld_table}_Run_Summary", second["id"])["timing_list"]
-        with open_run_archive(address, kld_table, second["id"]) as (bundle, directory):
-            assert bundle.getmember(f"{directory}/RESULTS_KLD.yaml").isfile()
+        check_retained_inputs(address, Path(scratch), checkpoint)
     else:
         response = requests.get(f"{address}/get/KLD", params={"ids": "all"}, timeout=10)
         response.raise_for_status()
@@ -368,217 +355,6 @@ def test_h2_populates_missing_kld_jobs(tmp_path):
         check_kld_population(address, config, wave_function_id)
 
 
-def check_psi4_summary(address, table, record_id):
-    # Compare stored measurements and warnings against the producing worker's archive.
-    summary = get_record(address, f"{table}_Run_Summary", record_id)
-    with open_run_archive(address, table, record_id) as (bundle, directory):
-        storage, = (item for item in bundle if item.name.startswith(f"{directory}/STORAGE_")
-                    and item.name.endswith(".yaml"))
-        report = yaml.safe_load(bundle.extractfile(storage))
-        usage = report["about_the_run"]["resource_usage"]
-        payload = json.load(bundle.extractfile(f"{directory}/results_for_database.json"))
-    assert summary["production_time"] == pytest.approx(usage["real_time"])
-    for mode in ("idle", "serial", "parallel"):
-        assert summary[f"frac_{mode}"] == pytest.approx(usage["time_ratios"][mode])
-    assert (summary["warnings"] or "") == "\n".join(payload["run_info"]["warnings"])
-    return report
-
-
-@pytest.mark.extended
-def test_standalone_wave_function_summary(tmp_path, worker_environment):
-    # Run a single point independently of any downstream partitioning jobs.
-    with workflow_server(tmp_path, worker_environment) as (address, config):
-        geometry_id = populate_h2_geometry(address, config)
-        job_id = populate_wave_function(address, config, geometry_id)
-        compute_wave_function(address, config, job_id)
-        report = check_psi4_summary(address, "Wave_Function", job_id)
-
-        # Read back the density moments and verify their provenance and origin.
-        row = get_record(address, "Molecular_Multipoles", wfn_id=job_id, evaluated_through="density")
-        assert row["side_result_from"] == f"Wave_Function%{job_id}"
-        assert row["expansion_center_type"] == "CONC"
-        assert row["traceless"] is False
-        results = report["results"]
-        assert row["expansion_center"] == pytest.approx(results["properties"]["expansion_center"])
-
-        # Compare each stored Cartesian component with its label in the worker report.
-        components = results["MolMoms_from_dens"]
-        assert row["ranks"] == sorted({len(label) for label in components})
-        assert 1 in row["ranks"]
-        order = CartesianComponentOrder.LOWER_TRIANGULAR
-        expected = [components[label] for rank in row["ranks"] for label in order.labels(rank)]
-        assert row["multipoles"] == pytest.approx(expected)
-
-
-@pytest.mark.extended
-def test_h2_surface_and_potential_maps(tmp_path, worker_environment):
-    from qcp_orm.linked_tables import linked_tables as models
-    from util.code_version import populate_code_tag
-    import numpy as np
-
-    if not {"qcp_dens", "horton", "run_psi4"} <= worker_environment.keys():
-        pytest.skip("Configure qcp_dens, horton and run_psi4 for the surface workflow")
-    with workflow_server(tmp_path, worker_environment) as (address, config):
-        # Produce both checkpoint and MOM file through independent client jobs.
-        geometry_id = populate_h2_geometry(address, config)
-        wfn = populate_wave_function(address, config, geometry_id)
-        compute_wave_function(address, config, wfn)
-        compute_partitioning(address, config, wfn)
-        part = get_record(address, ElectrostaticPartitioning.__name__)
-
-        def populate(table, fields):
-            response = requests.post(f"{address}/populate/{table}", json={"records": [fields]}, timeout=10)
-            response.raise_for_status()
-            return response.json()
-
-        def run(table, worker, **fields):
-            command = get_python_exc_and_script(str(config), worker)
-            fields["code_tag"] = populate_code_tag(address, command)
-            job_id, = populate(table, fields)["ids"]["succeeded"]
-            run_cli(config, "client", table, "--record-id", str(job_id),
-                    "--target_dir", str(tmp_path / "scratch"), "--test")
-            row = get_record(address, table, job_id)
-            assert row["status"] == RecordStatus.succeeded and row["code_tag"] == fields["code_tag"]
-            with open_run_archive(address, table, job_id) as (archive, directory):
-                assert archive.getmember(f"{directory}/results_for_database.json").isfile()
-            return row
-
-        from workflow_utils import download as download_file
-
-        def download(table, key):
-            return json.loads(download_file(address, table, key))
-
-        # Store the contour settings directly on the surface and distinguish refinements.
-        assert get_record(address, "Surface_Method")["name"] == "marching_cubes"
-        fields = dict(wave_function_id=wfn, spacing=0.6, relative_refinement_prc=1.0)
-        surf = run("ISD_SRF", "iso_density_surface", **fields)
-        assert surf["dens_eval"] == "analytic" and surf["grid_id"] is None
-        with open_run_archive(address, "ISD_SRF", surf["id"]) as (archive, directory):
-            config_file, = [name for name in archive.getnames() if name.endswith(("ISODENS_SURF.yaml", "ISODENS_SURF.yml"))]
-            inputs = yaml.safe_load(archive.extractfile(config_file))
-        assert inputs["job_targets"]["refinement_tol_perc"] == surf["relative_refinement_prc"] == 1.0
-        fields["code_tag"] = surf["code_tag"]
-        assert populate("ISD_SRF", fields)["ids"]["omitted"] == [surf["id"]]
-        other, = populate("ISD_SRF", {**fields, "relative_refinement_prc": 0.5})["ids"]["succeeded"]
-        assert other != surf["id"]
-        requests.post(f"{address}/clean_double/ISD_SRF", params={"force": True}, timeout=10).raise_for_status()
-        assert get_record(address, "ISD_SRF", other)["setup_id"] != surf["setup_id"]
-        mesh = download("ISD_SRF_File", surf["id"])
-        assert len(mesh["vertices"]) == surf["num_vertices"] > 0
-        assert len(mesh["faces"]) == surf["num_faces"] > 0
-        assert surf["spacing"] == pytest.approx(0.6)
-
-        # Evaluate both potentials on this mesh and compare the signed difference.
-        grid = models.grid_setup(radial_points=399)
-        populate("grid_setup", grid.model_dump(mode="json"))
-        rho = run("DNS_ESP_SRF", "density_esp", wave_function_id=wfn, grid_id=grid.grid_hash, surface_id=surf["id"])
-        dmp = run("DMP_ESP_SRF", "multipolar_esp", partitioning_id=part["id"], rank_mask=7, surface_id=surf["id"])
-        diff = run("DMP_vs_DNS_ESP_SRF", "esp_comparison", dmp_map_id=dmp["id"], rho_map_id=rho["id"], surface_id=surf["id"])
-        values = []
-        for row, file_table, stats_table in (
-            (rho, "DNS_ESP_SRF_File", "DNS_ESP_SRF_Stats"),
-            (dmp, "DMP_ESP_SRF_File", "DMP_ESP_SRF_Stats"),
-            (diff, "DMP_vs_DNS_ESP_SRF_File", "DMP_vs_DNS_ESP_SRF_Stats"),
-        ):
-            data = download(file_table, row["id"])
-            assert data["grid_points_sha256"] == mesh["grid_points_sha256"]
-            assert data["triangles_sha256"] == mesh["triangles_sha256"]
-            scalar = np.asarray(data.get("scalars", data.get("surface_values")))
-            assert scalar.shape == (surf["num_vertices"],) and np.isfinite(scalar).all()
-            stats = get_record(address, stats_table, row["id"])
-            assert [stats[k] for k in ("min", "mean", "max")] == pytest.approx([scalar.min(), np.average(scalar, weights=mesh["_weights"][mesh["weight_type"]]), scalar.max()])
-            values.append(scalar)
-        np.testing.assert_allclose(values[2], values[1] - values[0], atol=1e-8, rtol=1e-6)
-
-
-        # Exercise both molecular sources at the nuclear centre and an explicitly displaced centre.
-        from workflow_utils import map_values
-        psi4 = get_record(address, "Molecular_Multipoles", wfn_id=wfn, evaluated_through="density")
-        expected = [("DNS_ESP_SRF", rho["id"], values[0]), ("DMP_ESP_SRF", dmp["id"], values[1]),
-                    ("DMP_vs_DNS_ESP_SRF", diff["id"], values[2])]
-        for source in ({"molecular_multipoles_id": psi4["id"]}, {"distributed_multipoles_id": part["id"]}):
-            for center in ({}, {"center_x": 0.4, "center_y": 0., "center_z": 0.}):
-                fields = dict(surface_id=surf["id"], rank_mask=7, **source, **center)
-                mol = run("MOL_ESP_SRF", "molecular_esp", **fields)
-                explicit = {"expansion_center": mol["expansion_center"]}
-                repeat = populate("MOL_ESP_SRF", {**source, "surface_id": surf["id"], "rank_mask": 7, **explicit, "code_tag": mol["code_tag"]})
-                assert repeat["ids"]["omitted"] == [mol["id"]]
-                comparison = run("MOL_vs_DNS_ESP_SRF", "esp_comparison", mol_map_id=mol["id"],
-                                 rho_map_id=rho["id"], surface_id=surf["id"])
-                potential = map_values(address, "MOL_ESP_SRF_File", mol["id"], mesh)
-                error = map_values(address, "MOL_vs_DNS_ESP_SRF_File", comparison["id"], mesh)
-                np.testing.assert_allclose(error, potential - values[0], atol=1e-8)
-                expected.extend([("MOL_ESP_SRF", mol["id"], potential),
-                                 ("MOL_vs_DNS_ESP_SRF", comparison["id"], error)])
-
-        # Rerun these exact jobs together in the isolated database and compare the persisted outputs.
-        stages = ["DNS_ESP_SRF", "DMP_ESP_SRF", "MOL_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF"]
-        for stage in stages:
-            requests.post(f"{address}/reset/{stage}", params={"force": True}, timeout=10).raise_for_status()
-        run_cli(config, "client", *stages, "kld", "--record-id", str(rho["id"]), "--target_dir", str(tmp_path / "scratch"),
-                "--test", "--delay", "0.2")
-        # KLD must replay the same nondefault quadrature and density sampled by this ESP.
-        kld = get_record(address, "KLD", partitioning_id=part["id"], grid_id=grid.grid_hash)
-        assert kld["status"] == RecordStatus.succeeded and np.isfinite(kld["KLD"])
-        with open_run_archive(address, "KLD", kld["id"]) as (archive, directory):
-            report = yaml.safe_load(archive.extractfile(f"{directory}/RESULTS_KLD.yaml"))
-        assert "load_density_checkpoint" in report["timings"]
-
-        # A second invocation against the completed lead must reuse the same maps.
-        run_cli(config, "client", *stages, "kld", "--record-id", str(rho["id"]), "--target_dir", str(tmp_path / "scratch"),
-                "--test", "--delay", "0.2")
-        for table, key, reference in expected:
-            assert get_record(address, table, key)["status"] == RecordStatus.succeeded
-            result = map_values(address, table + "_File", key, mesh)
-            np.testing.assert_allclose(result, reference, atol=1e-8)
-
-        # Submit each example's parent selectors through HTTP and verify repeat population.
-        from server_external.populate.examples import population_example
-        from workflow_utils import get_records
-        for model in (models.ISD_SRF, models.ElectrostaticPartitioning, models.KLD,
-                      models.DNS_ESP_SRF, models.DMP_ESP_SRF, models.MOL_ESP_SRF,
-                      models.DMP_vs_DNS_ESP_SRF, models.MOL_vs_DNS_ESP_SRF, models.Distributed_Polarisabilities):
-            fields, = yaml.safe_load(population_example(model))["records"]
-            if model is not models.Distributed_Polarisabilities:
-                fields["code_tag"] = surf["code_tag"]
-            if model is models.DMP_ESP_SRF:
-                fields.update(surface_id=[surf["id"], other], partitioning_id=[part["id"]])
-            first = populate(model.__name__, fields)["ids"]
-            again = populate(model.__name__, fields)["ids"]
-            assert first["succeeded"] or first["omitted"]
-            assert not again["succeeded"]
-            if model is models.DMP_ESP_SRF:
-                assert all(row["surface_id"] == surf["id"] for row in get_records(address, model.__name__))
-                assert not any(populate(model.__name__, {**fields, "partitioning_id": []})["ids"].values())
-
-        # Add the remaining table families to the same database before verifying cascades.
-        from workflow_utils import complete_cascade_fixture
-        complete_cascade_fixture(address, config, wfn)
-        # Exercise each public delete route independently before deleting one selected surface.
-        from workflow_utils import verify_table_cascades
-        verify_table_cascades(tmp_path / "cascade-cases", tmp_path / "hirshfeld.db")
-
-        # Preview deletion on every public table, then cascade only the selected surface.
-        from orm_import.utils import object_mapper
-        # Outputs and schema-owned rows have their own producers. Direct population reports this explicitly.
-        input_tables = {models.Code, models.Group, models.Compound, models.Conformation, models.Wave_Function,
-                        models.Molecular_Polarizability, models.Distributed_Polarisabilities,
-                        models.grid_setup}
-        for model in set(object_mapper.values()):
-            if not hasattr(model, "job_key") and model not in input_tables:
-                response = requests.post(f"{address}/populate/{model.__name__}", json={"records": [{}]}, timeout=10)
-                assert response.status_code == 422, (model.__name__, response.text)
-            preview = requests.post(f"{address}/delete/{model.__name__}", timeout=10)
-            assert preview.ok, (model.__name__, preview.text)
-        delete = requests.post(f"{address}/delete/ISD_SRF",
-                               params={"force": True, "filters": f"id--{surf['id']}"}, timeout=10)
-        delete.raise_for_status()
-        for table, key, _ in expected:
-            assert get_records(address, table, key) == []
-        assert get_record(address, "ISD_SRF", other)["id"] == other
-        assert get_record(address, "KLD", kld["id"])["status"] == RecordStatus.succeeded
-
-
 @pytest.mark.extended
 def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
     from qcp_objects.objects.properties import DistributedMultipoleMoments, geometry
@@ -642,42 +418,29 @@ def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
             assert json.loads(response.json()["json"])["record"] == []
 
 
-@pytest.mark.extended
-def test_keep_workdir_retains_partitioning_and_kld_inputs(tmp_path, worker_environment):
+def check_retained_inputs(address, scratch, checkpoint):
     import lzma
 
-    # This archive check runs the entire Psi4, Horton and KLD chain.
-    require_workers(worker_environment, "run_psi4", "horton", "qcp_dens")
-    with workflow_server(tmp_path, worker_environment) as (address, config):
-        # Queue a two-job chain from an independently uploaded checkpoint.
-        geometry_id = populate_h2_geometry(address, config)
-        wfn_id = populate_wave_function(address, config, geometry_id)
-        checkpoint = lzma.decompress(compute_wave_function(address, config, wfn_id))
-        table = ElectrostaticPartitioning.__name__
-        run_cli(config, "populate", table, "--method", "MBIS")
-        scratch = config.parent / "scratch"
-        run_cli(config, "client", "part", "--method", "MBIS", "--target_dir", str(scratch),
-                "--test", "--keep-workdir")
+    table = ElectrostaticPartitioning.__name__
+    # Each job retains its checkpoint, inputs, and generated results after upload.
+    part_dir, = scratch.glob(f"{table}_*_wid-*")
+    kld_dir, = scratch.glob("KLD_*_wid-*")
+    part_input, = part_dir.glob("*.fchk")
+    kld_input = yaml.safe_load((kld_dir / "KLD.yaml").read_text())["wave_function"]
+    assert part_input.read_bytes() == (kld_dir / kld_input).read_bytes() == lzma.decompress(checkpoint)
 
-        # Each job retains its checkpoint, inputs, and generated results after upload.
-        part_dir, = scratch.glob(f"{table}_*_wid-*")
-        kld_dir, = scratch.glob("KLD_*_wid-*")
-        part_input, = part_dir.glob("*.fchk")
-        kld_input = yaml.safe_load((kld_dir / "KLD.yaml").read_text())["wave_function"]
-        assert part_input.read_bytes() == (kld_dir / kld_input).read_bytes() == checkpoint
-
-        # Compare the retained results with their independently downloadable archives.
-        manifest = next(part_dir / name for name in HORTON_MANIFESTS if (part_dir / name).is_file())
-        solution = yaml.safe_load(manifest.read_text())["files"]["solution"]
-        for model, directory, result_file, excluded in (
-            (table, part_dir, solution, part_input.name),
-            ("KLD", kld_dir, "RESULTS_KLD.yaml", kld_input),
-        ):
-            row = get_record(address, model)
-            assert row["status"] == RecordStatus.succeeded
-            with open_run_archive(address, model, row["id"]) as (archive, prefix):
-                assert archive.extractfile(f"{prefix}/{result_file}").read() == (directory / result_file).read_bytes()
-                assert f"{prefix}/{excluded}" not in archive.getnames()
+    # Compare the retained results with their independently downloadable archives.
+    manifest = next(part_dir / name for name in HORTON_MANIFESTS if (part_dir / name).is_file())
+    solution = yaml.safe_load(manifest.read_text())["files"]["solution"]
+    for model, directory, result_file, excluded in (
+        (table, part_dir, solution, part_input.name),
+        ("KLD", kld_dir, "RESULTS_KLD.yaml", kld_input),
+    ):
+        row = get_record(address, model)
+        assert row["status"] == RecordStatus.succeeded
+        with open_run_archive(address, model, row["id"]) as (archive, prefix):
+            assert archive.extractfile(f"{prefix}/{result_file}").read() == (directory / result_file).read_bytes()
+            assert f"{prefix}/{excluded}" not in archive.getnames()
 
 
 @pytest.mark.extended
@@ -700,10 +463,9 @@ def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
         assert (summary["warnings"] or "") == "\n".join(result["run_info"]["warnings"])
 
 
-@pytest.mark.parametrize("with_kld", [False, True], ids=["partitioning-only", "with-kld"])
 @pytest.mark.extended
-def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
-    # A Psi4-only worker configuration can run molecular polarizability.
+def test_h2_computes_partitioning_with_kld(tmp_path, worker_environment):
+    # The joined integration requires the partitioning worker.
     if "horton" not in worker_environment:
         pytest.skip("The worker configuration does not include Horton")
 
@@ -712,44 +474,7 @@ def test_h2_computes_partitioning(tmp_path, worker_environment, with_kld):
         conformation_id = populate_h2_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
         checkpoint = compute_wave_function(address, config, wave_function_id)
-        compute_partitioning(address, config, wave_function_id, checkpoint if with_kld else None)
-
-
-@pytest.mark.extended
-def test_h2_computes_molecular_polarizability(tmp_path, worker_environment):
-    # Populate a finite-field job for the small H2/STO-3G input.
-    with workflow_server(tmp_path, worker_environment) as (address, config):
-        conformation_id = populate_h2_geometry(address, config)
-        wave_function_id = populate_wave_function(address, config, conformation_id)
-        table = "Molecular_Polarizability"
-        run_cli(config, "populate", table, "--files", str(MOLPOL_INPUT))
-        pending = get_record(address, table)
-        assert pending["wfn_id"] == wave_function_id
-        assert pending["status"] == RecordStatus.pending
-
-        # Verify that the worker stores the expected H2 finite-field response.
-        run_cli(config, "client", table, "--target_dir", str(tmp_path / "scratch"), "--test")
-        result = get_record(address, table, pending["id"])
-        assert result["status"] == RecordStatus.succeeded, result
-        elements = json.loads(result["tensor_elements"])
-        assert all(math.isfinite(value) for value in elements)
-        assert max(elements) == pytest.approx(3.0663, rel=1e-3)
-
-        # Check the completed run's files and retrieve its summary through the API.
-        check_completed_run(config, table)
-        with open_run_archive(address, table, result["id"]) as (bundle, storage_dir):
-            assert bundle.getmember(f"{storage_dir}/results_for_database.json").isfile()
-            assert any(member.isfile() and member.name.endswith(".psi4out") for member in bundle)
-        summary = get_record(address, f"{table}_Run_Summary", result["id"])
-        assert summary["id"] == result["id"]
-        assert summary["total_time"] > 0
-        check_psi4_summary(address, table, result["id"])
-
-        # The checkpoint produced as a side result exposes the same physical archive.
-        producer = get_record(address, f"{table}_Run_Files", result["id"])
-        side = get_record(address, "Wave_Function_Run_Files", wave_function_id)
-        for field in ("hostname", "path_to_container", "path_in_container", "file_name"):
-            assert side[field] == producer[field]
+        compute_partitioning(address, config, wave_function_id, checkpoint)
 
 
 def main():

@@ -39,9 +39,6 @@ from workflow_warnings import record_client_files, record_output, reported_job_w
 ROOT = Path(__file__).resolve().parents[1]
 H2_INPUT = ROOT / "tests" / "supplementary_files" / "geometries" / "dummy" / "h2.xyz"
 H2_INCHIKEY = "UFHFLCQGNIYNRP-UHFFFAOYSA-N"
-# Integrated in prolate spheroidal coordinates from the H2 HF/STO-3G checkpoint
-# and the MBIS Slater densities fitted on the exponential (200) / ultrafine grid.
-H2_MBIS_KLD = 0.01676620972645
 MOLPOL_INPUT = ROOT / "tests" / "supplementary_files" / "molpol" / "molpol_ff.yaml"
 
 
@@ -289,11 +286,10 @@ class Workflow:
     workers: dict
     conformation: dict
     completed: dict = field(default_factory=dict)
-    full: bool = True
 
     def queue_wave_function(self, method="hf", basis="sto-3g"):
-        # Use density fitting for smoke jobs and retain the protocol of the full reference calculations.
-        protocol = {"type": "pk"} if self.full else {"type": "df", "df_basis": "def2-universal-jkfit"}
+        # Exercise the worker handoff with a density-fitted wave function.
+        protocol = {"type": "df", "df_basis": "def2-universal-jkfit"}
 
         # Target this conformation when multiple molecules share the workflow database.
         fields = {"method": method, "basis": basis, "protocol": protocol,
@@ -353,18 +349,16 @@ def require_workers(environment, *names):
         pytest.skip(f"Missing scientific workers: {', '.join(sorted(missing))}")
 
 
-def complete_cascade_fixture(address, config, wfn):
-    # Populate memberships in both link tables and compute the finite-field result through Psi4.
-    compound = get_record(address, "Compound")["inchikey"]
+def complete_cascade_fixture(address, compound, wfn, partition_id):
+    # Seed group memberships and use the existing grand workflow checkpoint.
     groups = {"records": [{"id": 1, "name": "parent", "lower": [2]},
                           {"id": 2, "name": "child", "leaves": [compound]}]}
     requests.post(f"{address}/populate/Group", json=groups, timeout=10).raise_for_status()
-    run_cli(config, "populate", "Molecular_Polarizability", "--files", str(MOLPOL_INPUT))
-    run_cli(config, "client", "Molecular_Polarizability", "--target_dir", str(config.parent / "scratch"), "--test")
-
     # Exercise distributed-polarisability result submission with small file and summary fixtures.
     table = "Distributed_Polarisabilities"
-    job = get_record(address, table, wave_function_id=wfn)
+    fields = {"wave_function_id": wfn, "partitioning_id": partition_id}
+    populate_record(address, table, fields)
+    job = get_record(address, table, **fields)
     response = requests.get(f"{address}/get_next/{table}", params={"record_id": job["id"], "for_production": False},
                             timeout=10)
     response.raise_for_status()

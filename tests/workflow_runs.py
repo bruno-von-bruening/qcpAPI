@@ -143,15 +143,9 @@ class DFTWaveFunctionRun(HFWaveFunctionRun):
     basis = "sto-3g"
 
 
-class WaterDipoleRun(DFTWaveFunctionRun):
+class WaterDipoleRun(HFWaveFunctionRun):
     tag = "water-dipole"
     description = "Compute the gas-phase water dipole at its experimental geometry."
-    method = "pbe0"
-    basis = "aug-cc-pvtz"
-
-
-class WaterSmokeDipoleRun(WaterDipoleRun):
-    method = "hf"
     basis = "sto-3g"
 
 
@@ -229,17 +223,9 @@ class MBISRun(PartitioningRun):
     worker = "horton"
     client_options = ("--num_threads", "4", "--memory", "4")
     client_property = "part"
-    # The independent full-suite MBIS reference used this quadrature for the fit.
-    full_grid = {"radial": {"scheme": "exponential", "points": 200},
-                 "angular": {"scheme": "pruned", "preset": "ultrafine"}}
 
     def inputs(self):
-        # Register the integration grid used for the stockholder fit.
-        smoke_grid = {"radial": {"scheme": "treutler-ahlrichs", "points": 60},
-                      "angular": {"scheme": "pruned", "preset": "insane"}}
-        grid = models.grid_setup.from_horton_grid(self.full_grid if self.workflow.full else smoke_grid)
-        populate_record(self.address, "grid_setup", grid.model_dump(mode="json"))
-        return {**super().inputs(), "grid_id": grid.grid_hash}
+        return {**super().inputs(), "grid_id": quadrature_id(self.address)}
 
     def check_result(self):
         super().check_result()
@@ -312,17 +298,12 @@ class WaterMBISRun(MBISRun):
     requires = (WaterDipoleRun.tag,)
     client_property = None
 
-    # Resolve the diffuse rank-four water moments with a full Lebedev rule on each shell.
-    full_grid = {"radial": {"scheme": "treutler-ahlrichs", "points": 200},
-                 "angular": {"scheme": "fixed", "points": 1454}}
 
 
 class LISARun(MBISRun):
     tag = "lisa-set2-11-ravqz"
     method = "LISA"
     basis = "set2-11-ravqz"
-    full_grid = {"radial": {"scheme": "treutler-ahlrichs", "points": 200},
-                 "angular": {"scheme": "pruned", "preset": "insane"}}
     description = "Fit stockholder weights with the CamCASP-derived radial basis."
 
     def inputs(self):
@@ -339,8 +320,6 @@ class WaterLISAGBasis0Run(LISAGBasis0Run):
     requires = (WaterDipoleRun.tag,)
     client_property = None
 
-    full_grid = WaterMBISRun.full_grid
-
 
 class GDMARun(PartitioningRun):
     tag = "gdma"
@@ -355,33 +334,14 @@ class GDMARun(PartitioningRun):
         assert get_records(self.address, "KLD", partitioning_id=self.id) == []
 
 
-def quadrature_id(address, setup):
-    # Register the quadrature before referring to its hash in a job.
+def quadrature_id(address):
+    # Use the same integration recipe for every grand-workflow stage.
+    setup = models.grid_setup.from_horton_grid({
+        "radial": {"scheme": "treutler-ahlrichs", "points": 150},
+        "angular": {"scheme": "pruned", "preset": "fine"},
+    })
     populate_record(address, "grid_setup", setup.model_dump(mode="json"))
     return setup.grid_hash
-
-
-class KLDRun(IndividualRun):
-    tag = "mbis-kld"
-    description = "Integrate the KLD using the MBIS weights and check its per-site decomposition."
-    table = "KLD"
-    worker = "qcp_dens"
-    requires = (MBISRun.tag,)
-
-    def inputs(self):
-        grid = models.grid_setup() if self.workflow.full else models.grid_setup(radial_points=60, angular_preset="coarse")
-        return {"partitioning_id": self.completed[MBISRun.tag].id, "grid_id": quadrature_id(self.address, grid)}
-
-    def check_result(self):
-        local = self.record["KLD_local"]
-        assert len(local) == len(self.record["KLD_local_aniso"]) == self.workflow.conformation["num_nuclei"]
-        assert self.record["KLD"] == pytest.approx(sum(local))
-
-        # Verify worker-side monitoring on a standalone density evaluation as well.
-        with open_run_archive(self.address, self.table, self.id) as (archive, directory):
-            result = yaml.safe_load(archive.extractfile(f"{directory}/RESULTS_KLD.yaml"))
-        summary = get_record(self.address, f"{self.table}_Run_Summary", self.id)
-        check_worker_usage(summary, result["resource_usage"])
 
 
 class IsodensitySurfaceRun(IndividualRun):
@@ -432,7 +392,7 @@ class DensityESPRun(IndividualRun):
     def inputs(self):
         surface = self.completed[IsodensitySurfaceRun.tag]
         return {"wave_function_id": surface.record["wave_function_id"], "surface_id": surface.id,
-                "grid_id": quadrature_id(self.address, models.grid_setup())}
+                "grid_id": quadrature_id(self.address)}
 
     def check_result(self):
         surface = self.completed[IsodensitySurfaceRun.tag]

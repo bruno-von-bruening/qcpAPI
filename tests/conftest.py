@@ -1,9 +1,12 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from workflow_warnings import capture_python_warnings
 
+
+_timing_phases = pytest.StashKey[dict]()
 
 collect_ignore = ["grand_test", "scratch"]
 
@@ -31,3 +34,26 @@ def pytest_runtest_protocol(item, nextitem):
         with capture_python_warnings():
             return (yield)
     return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if item.path != Path(__file__).with_name("test_grand_workflow.py"):
+        return report
+
+    # Keep pytest's measured durations, including failed and skipped phases.
+    phases = item.stash.setdefault(_timing_phases, {})
+    phases[report.when] = report
+    if report.when == "teardown":
+        path = item.path.with_name("grand_test") / "timings.yml"
+        if path.is_file():
+            # Append a complete mapping entry so completed timings are readable during the run.
+            seconds = {name: round(phase.duration, 6) for name, phase in phases.items()}
+            seconds["total"] = round(sum(phase.duration for phase in phases.values()), 6)
+            outcomes = {phase.outcome for phase in phases.values()}
+            outcome = "failed" if "failed" in outcomes else "skipped" if "skipped" in outcomes else "passed"
+            entry = {item.nodeid: {"outcome": outcome, "seconds": seconds}}
+            with path.open("a") as stream:
+                stream.write(yaml.safe_dump(entry, sort_keys=False))
+    return report

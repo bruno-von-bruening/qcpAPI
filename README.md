@@ -305,24 +305,53 @@ Append `kld` to a chain containing `esprho` to evaluate each compatible stockhol
 density ESP integration grid. A newly computed ESP passes its sampled density directly to KLD.
 When resuming from a completed density ESP record, the client uses its stored grid ID.
 
-The full suite uses the PBE0/aug-cc-pVTZ water reference and checks its rank-four
-moments on 200 Treutler–Ahlrichs shells with 1,454 Lebedev points per shell.
-It adds distributed water multipoles, alternative basis sets and independent
+Both suites use a small HF/STO-3G water checkpoint. The full suite checks the
+site moments against the worker files and their reconstruction from database rows. The grand workflow uses 150 Treutler–Ahlrichs shells and the pruned `fine`
+angular preset for MBIS, LISA, density ESP and KLD in both smoke and full runs.
+The full suite adds distributed water multipoles, alternative basis sets and independent
 end-to-end runs, including failed jobs and retained worker directories. Workflow
 tests use `install/env_setup.yml` by default. To use a different worker registry,
 set `QCPAPI_WORKER_CONFIG`. The macOS workflow runs the essential suite with its
 Psi4-only registry when the pushed tip commit contains `[run-tests]`.
 
+### Grand workflow coverage
+
+The grand workflow builds a shared database of scientific results. Exercise different
+inputs at the stage where they change the result, such as wave-function methods or
+partitioning settings. When several completed parents are interchangeable for a
+downstream operation, select one parent by ID and carry that case forward.
+
+Test parent-dependent choices at the population boundary. For example, the ranks
+actually stored in a distributed multipole set determine the cumulative cutoffs
+available to both distributed and molecular ESP maps. `tests/test_surface_rank_population.py`
+checks which rows are queued for each parent and that an unavailable rank is rejected.
+Grid catalog and grid-selection tests use their own temporary databases, so candidate
+grids from those tests never become inputs to the grand workflow. Register every named
+grid, then run the numerical workflow only on the shared test grid. Test the alternative
+molecular ESP sources and centers during population and compute one displaced-center case
+on the grand workflow mesh. Replay the comparison from its stored inputs and run destructive
+cascade checks on a private copy of the populated database.
+
+For the end-to-end ESP check, compute one density reference on one mesh and one GDMA
+potential through rank five on that mesh. Compute their signed difference once and
+verify it against trial minus reference at every vertex. Additional parent settings
+merit a downstream calculation when they exercise different behavior in that calculation.
+
+### Grand workflow results
+
 Running `pytest tests/test_grand_workflow.py` replaces `tests/grand_test/`.
-Open `grand.db` there for all scientific jobs, including the standalone HF and PBE
-archives in `Wave_Function_Run_Files`. The grid population test reads the trial
-and packaged grid dictionaries from the configured qcp_dens Python interpreter
-and registers them in `grid_setup`. Equivalent recipes share a grid hash.
-When a calculation produces another job's
+Open `grand.db` there for the scientific jobs, including the standalone HF and PBE
+archives in `Wave_Function_Run_Files`. When a calculation produces another job's
 result, both `Run_Files` rows point to the producing calculation's stored archive.
-The population and producer-conflict tests
-use separate databases alongside it. All uploaded files remain in `storage/`.
+The population and producer-conflict tests use separate databases alongside it.
+All uploaded files remain in `storage/`.
+
 `ALL_WARNINGS.txt` groups pytest, client and worker warnings by test and command.
+`timings.yml` maps each completed pytest test ID to its outcome and seconds spent
+in setup, call and teardown, plus their total. Use these totals to identify slow
+tests. A job's `Run_Summary.production_time` measures worker production within
+the larger `total_time` interval. Their difference includes per-job overhead and
+does not measure idle time separately.
 Pass `--inspect` to also keep the clients' working files in `scratch/` until the next run.
 
 For LISA, pass `--method LISA --basis gbasis0` to use HORTON-Part's built-in
