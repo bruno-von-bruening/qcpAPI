@@ -68,7 +68,12 @@ def density_map(record, command, registry, settings, directory):
     path = directory / "density.json.xz"
     if load_json_or_yaml(str(mesh))["length_units"].upper() != "BOHR":
         raise ValueError("qcp_dens ESP requires surface coordinates in bohr")
-    options = ["--wfn", checkpoint, "--surf", mesh, "-o", path]
+    # Use the exact kernel recipe stored with the row, including an explicitly disabled switch.
+    if record.settings is None:
+        raise ValueError("Historical density ESP settings are unknown; queue a job with an explicit recipe")
+    config = directory / "ESP.yml"
+    config.write_text(yaml.safe_dump({"job": "ESP", "job_targets": {"range_separation": record.settings["range_sep"]}}))
+    options = ["-c", config, "--wfn", checkpoint, "--surf", mesh, "-o", path]
 
     # The ESP default already uses the standard grid. Supply an explicit cache for other recipes.
     if registry.join_kld or settings.grid_hash != grid_setup().grid_hash:

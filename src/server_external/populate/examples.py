@@ -91,6 +91,8 @@ records:
   - wave_function_id: inherit_all
     surface_id: inherit_all
     grid_id: inherit_all
+    # settings: {range_sep: {switch: becke, iterations: 3, radius_bohr: 0.2}}
+    # Use settings: {range_sep: null} for unswitched integration.
 """,
             tables.DMP_ESP_SRF: """# Use a surface and partitioning from the same wave function.
 records:

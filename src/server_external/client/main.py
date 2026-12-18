@@ -8,7 +8,7 @@ from util.http_util import check_address
 
 from .body import get_next_record, run_job
 from .push_results import process_job_results
-from .util import PROPERTY_WORKERS, cd, worker_commands
+from .util import DENSITY_COMMANDS, PROPERTY_WORKERS, cd, worker_commands
 from receiver.get_request import get_row
 from run_routines.surfaces.workflow import SURFACE_WORKERS
 from .registry import ChainRegistry, registry_directory
@@ -105,9 +105,10 @@ def main_single(
     do_test: bool, registry: ChainRegistry, pool=None,
 ) -> tuple[Tracker, job_results | None]:
 
-    # Horton and KLD enter a systemd memory scope only for an explicit limit.
+    # Workers using systemd memory scopes inherit a cap only when the client supplies one.
     horton = isinstance(data.record, ElectrostaticPartitioning) and data.record.method in ("LISA", "MBIS")
-    if meta_info.get("memory_GB") is None and not horton and not isinstance(data.record, KLD):
+    density_worker = any(worker in DENSITY_COMMANDS for worker in PROPERTY_WORKERS.get(type(data.record), ()))
+    if meta_info.get("memory_GB") is None and not (horton or density_worker or isinstance(data.record, KLD)):
         meta_info = {**meta_info, "memory_GB": 4}
     tracker = Tracker(
         record_type=type(data.record),

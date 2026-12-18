@@ -301,6 +301,13 @@ file under `results_supp/` named in `results.yml`. The schema upgrade from `avr`
 preserves historical values. Recompute older maps to obtain area-weighted summaries. Both comparison run routines compute
 the signed trial potential minus the density potential in kJ/mol and summarize those differences.
 
+Each grid-based `DNS_ESP_SRF` row stores its resolved kernel settings. The default
+uses a three-iteration Becke switch with an outer radius of 0.2 bohr.
+To override it, include `settings: {range_sep: {iterations: 2, radius_bohr: 0.3}}`
+in a population record, or use `settings: {range_sep: null}` for unswitched
+integration. The evaluator reads this recipe from the row. Changing the switch,
+integration grid, or evaluation method changes its SHA-256 `eval_hash`.
+
 Append `kld` to a chain containing `esprho` to evaluate each compatible stockholder partition on the
 density ESP integration grid. A newly computed ESP passes its sampled density directly to KLD.
 When resuming from a completed density ESP record, the client uses its stored grid ID.

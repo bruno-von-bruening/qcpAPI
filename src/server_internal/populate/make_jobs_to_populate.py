@@ -293,7 +293,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
                     if model.__name__ == "ISD_SRF":
                         allowed.update(("iso_density", "algorithm", "spacing", "relative_refinement_prc"))
                     if model.__name__ == "DNS_ESP_SRF":
-                        allowed.add("wave_function_id")
+                        allowed.update(("wave_function_id", "grid_id", "eval_type", "settings"))
                     if model.__name__ in ("DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
                         allowed.add("surface_id")
                     if extras := values.keys() - allowed:

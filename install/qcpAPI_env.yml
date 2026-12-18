@@ -22,5 +22,5 @@ dependencies:
     - setuptools
     - ..
     - git+ssh://git@github.com/bruno-von-bruening/qcp_global_utils.git@a317cd67f
-    - git+ssh://git@github.com/bruno-von-bruening/qcp_objects.git@dcad879af
-    - git+ssh://git@github.com/bruno-von-bruening/qcp_orm.git@3a02e8d80
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_objects.git@a47f92f96
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_orm.git@24d153661

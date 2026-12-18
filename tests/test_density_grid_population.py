@@ -52,6 +52,14 @@ def test_cli_populate_density_esp_with_selected_grid(workflow, tmp_path):
     reference = get_record(workflow.address, "DNS_ESP_SRF", **selection)
     assert reference["status"] == RecordStatus.pending
 
+    # Reuse an explicitly equivalent switch and keep an unswitched job on the same grid.
+    assert reference["settings"]["range_sep"]["iterations"] == 3
+    for profile in (reference["settings"]["range_sep"], None):
+        inputs.write_text(yaml.safe_dump({"records": [{**selection, "settings": {"range_sep": profile}}]}))
+        run_cli(workflow.config, "populate", "DNS_ESP_SRF", "--files", str(inputs))
+    variants = get_records(workflow.address, "DNS_ESP_SRF", **selection)
+    assert len(variants) == len({row["eval_hash"] for row in variants}) == 2
+
     # Verify selection without launching a density calculation.
     assert not get_records(workflow.address, "DNS_ESP_SRF", surface_id=surface_id, grid_id=grids[1].grid_hash)
 

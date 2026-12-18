@@ -151,6 +151,8 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
             command = (*command, DENSITY_COMMANDS[worker], "--execute")
             if tracker.num_threads is not None:
                 command += ("--threads", str(tracker.num_threads))
+            if tracker.memory_GB is not None:
+                command += ("--memory-limit", str(int(tracker.memory_GB * 1024**3)))
         settings = results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
