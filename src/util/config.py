@@ -1,3 +1,6 @@
+from pathlib import Path
+import sysconfig
+
 from pydantic import ConfigDict, Field
 
 from . import *
@@ -238,6 +241,14 @@ def import_config(config: Union[dict,file]):
         return config
     except Exception as ex: my_exception(f"Problem in importing:", ex)
 
+def reference_config():
+    # Use the checkout during development and the installed data file in a wheel.
+    source = Path(__file__).resolve().parents[2] / "install" / "env_setup.yml"
+    if source.is_file():
+        return source
+    return Path(sysconfig.get_path("data")) / "share" / "qcpAPI" / "env_setup.yml"
+
+
 @val_call
 def load_config_generic(config_file:file, config_model):
     # Read the file
@@ -248,6 +259,10 @@ def load_config_generic(config_file:file, config_model):
     # Check for import
     try:
         config=import_config(config)
+
+        # Use the shipped workers unless the config or its imports specify them.
+        if "environment" not in config:
+            config["environment"] = load_json_or_yaml(str(reference_config()))["environment"]
     except Exception as ex: my_exception(f"Error while importing:", ex)
     
     # Check database keys
@@ -266,6 +281,17 @@ def load_server_config(config_file:file) -> qcAPI_server_config:
 def load_worker_config(config_file:file) -> qcAPI_worker_config:
     """ """
     return load_config_generic(config_file, qcAPI_worker_config)
+
+def resolve_worker_entries(config_file, names):
+    # Prefer manual entries and fill requested gaps from the shipped registry.
+    config = config_file if isinstance(config_file, qcAPI_worker_config) else load_worker_config(str(config_file))
+    entries = config.environment
+    if any(name not in entries for name in names):
+        defaults = load_worker_config(str(reference_config())).environment
+        entries = {**defaults, **entries}
+
+    return {name: entries[name] for name in names}
+
 
 @validate_call
 def make_dummy_config_file() -> file:

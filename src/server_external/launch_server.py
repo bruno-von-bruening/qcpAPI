@@ -48,29 +48,11 @@ import os
 from orm_import.result_provenance import register_server_version, server_version_key, upgrade_version_table
 from orm_import.database_declaration import Meta
 
-from util.environment import get_qcpAPI_home
 
 DEFAULT_CONFIG_FILE="auto_config.yaml"
 def make_auto_config_file(host:str|None, port:int|None, **kwargs):
 
-    def find_setup():
-        # Prefer a configured checkout, then use the shipped executable registry.
-        from util.dependency_envo import reference_config
-        path = get_qcpAPI_home(verbose=False)
-        if path:
-            setup = os.path.join(path, 'install', 'env_setup.yml')
-            if os.path.isfile(setup):
-                return setup
-
-        # Make the fallback visible when writing the generated config.
-        fallback = str(reference_config())
-        warn(
-            f"Generating config with fallback imports path {fallback!r}. "
-            "Set QCPAPI_HOME to the qcpAPI checkout containing install/env_setup.yml "
-            "and regenerate, or edit the imports field in the generated config."
-        )
-        return fallback
-
+    # Set defaults for this server directory.
     if not 'storage_info' in kwargs:
         kwargs['storage_info']=qcAPI_storage_info(
             storage_root_directory=f"{os.getcwd()}/storage",
@@ -81,10 +63,12 @@ def make_auto_config_file(host:str|None, port:int|None, **kwargs):
         host=host,
         port=port,
         **kwargs,
-        imports=find_setup(),
     )
+    # Show how to import a manual configuration.
     with open(DEFAULT_CONFIG_FILE, 'w') as f:
-        yaml.safe_dump(config.model_dump(), f)
+        yaml.safe_dump(config.model_dump(exclude_unset=True), f)
+        f.write("\n# To import additional settings manually, uncomment and edit this path.\n")
+        f.write("# imports: /path/to/config.yml\n")
     return DEFAULT_CONFIG_FILE
 
 def make_app_functions(app, SessionDep, storage_info):

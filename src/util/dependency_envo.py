@@ -1,30 +1,21 @@
 """Compare the configured Code executables with their reference versions."""
 
-from pathlib import Path
-import sysconfig
 from warnings import warn
 
 from server_external.client.util import DENSITY_OPERATIONS, PROPERTY_WORKERS, configured_command
 from util.code_version import executable_version
-from util.config import load_worker_config
-
-
-def reference_config():
-    # Use the checkout during development and the installed data file in a wheel.
-    source = Path(__file__).resolve().parents[2] / "install" / "env_setup.yml"
-    if source.is_file():
-        return source
-    return Path(sysconfig.get_path("data")) / "share" / "qcpAPI" / "env_setup.yml"
+from util.config import load_worker_config, reference_config, resolve_worker_entries
 
 
 def check_dependencies(config_file, reference=None, *, model=None):
     """Check configured producers for one property, or all entries for the standalone audit."""
-    entries = load_worker_config(str(config_file)).environment
-    if model is not None:
+    if model is None:
+        entries = load_worker_config(str(config_file)).environment
+    else:
         # Surface operations use the qcp_dens environment.
         workers = PROPERTY_WORKERS.get(model, ())
         names = {"qcp_dens" if name in DENSITY_OPERATIONS else name for name in workers}
-        entries = {name: entry for name, entry in entries.items() if name in names}
+        entries = resolve_worker_entries(config_file, names)
 
     if not entries:
         return []
