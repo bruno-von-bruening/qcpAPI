@@ -52,7 +52,9 @@ def worker_commands(config, tags):
 
     # Comparisons use the bundled script with the density environment's Python.
     if "esp_comparison" in resolved:
-        script = Path(__file__).with_name("compare_esp.py")
+        from run_routines.surfaces import run_espcmp
+
+        script = Path(run_espcmp.__file__).resolve()
         if not script.is_file():
             raise FileNotFoundError(script)
         resolved["esp_comparison"] = (commands["qcp_dens"][0], str(script))

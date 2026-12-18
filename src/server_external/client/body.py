@@ -6,7 +6,6 @@ from run_routines.part.run_partitioning_camcasp import exc_partitioning_camcasp
 from run_routines.surfaces.run_isodens_surf import run_isodens_surf
 from run_routines.surfaces.run_esp_surf import run_esp_surf
 from run_routines.surfaces.run_dmp_esp_surf import run_dmp_esp
-from run_routines.surfaces.run_espcmp import run_espcmp
 from run_routines.dispol.run_dispol import run_dispol
 # sys.path.insert(1, os.environ['SCR'])
 # import modules.mod_objects as m_obj

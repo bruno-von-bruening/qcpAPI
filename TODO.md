@@ -30,6 +30,7 @@ Implement merging of file information
   - [x] Do move auto_config to config when edit is chosen (and no file already exists)
 - General
   - [x] Remove the dirty tag when checking verison of run_psi4!
+- [ ] Migrate the local ESP comparison script to a direct qcp_dens command once a release provides it.
 
 
 

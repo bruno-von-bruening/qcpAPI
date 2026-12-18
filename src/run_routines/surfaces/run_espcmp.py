@@ -1,88 +1,50 @@
-from . import *
+"""Expose the qcp_objects map comparison CLI and its producer version."""
+import argparse
+from importlib.util import find_spec
+from pathlib import Path
+import sys
 
-@validate_call
-def setup_environment(tracker: Tracker,record_id:str|int, worker_id:str, dmp_map_file:file, rho_map_file:file):
-    """ """
-    
-    # Generate jobname and switch to designated work directory
-    jobname=make_jobname(record_id, worker_id, job_tag='ESPCMP')
-    work_dir=make_dir(jobname)
-    os.chdir(work_dir)
 
-    ln_dmp_map_file=temporary_file(dmp_map_file)
-    ln_rho_map_file=temporary_file(rho_map_file)
+def compare_esp(surface, trial, reference, output, statistics=None):
+    from qcp_global_utils.environment.file_handling import load_json_or_yaml
+    from qcp_objects.objects.grids import interaction_map, TriangulatedSurface
 
-    return jobname, work_dir, ln_dmp_map_file, ln_rho_map_file
+    # Resolve both compact maps against the same mesh.
+    mesh = TriangulatedSurface(surface)
 
-@validate_call
-def execution(python_exc:file, python_script:file, dmp_map_file:file, rho_map_file:file):
-    cmd=f"{python_exc} {python_script} --trial {dmp_map_file} --ref {rho_map_file}"
-    stdout, stderr = run_shell_command(cmd)
-    return stdout, stderr
+    def read_map(path):
+        data = load_json_or_yaml(path)
+        if "vertices" in data:
+            mapped = interaction_map(data)
+            mesh._verify_hashes(mapped.model_dump(include={"grid_points_sha256", "triangles_sha256", "weights_sha256"}))
+            return mapped
+        return interaction_map.from_values_file(path, mesh)
 
-@validate_call
-def recover_output(
-    tracker: Tracker, results_file:file='results.yaml'
-) -> Tuple[Tracker, dict]:
-    
-    with open(results_file, 'r') as rd:
-        results=yaml.safe_load(rd)
-    map_file=results['files']['map']
-    stats=results['results']['statistical_indicators']
+    # Subtraction also computes the weighted statistics.
+    difference = read_map(trial).sub(read_map(reference))
+    difference.to_values_file(output)
+    if statistics is not None:
+        Path(statistics).write_text(difference.statistics.model_dump_json())
 
-    # Convert file to file_path
-    hostname=os.uname()[1]
-    path_to_container=os.path.relpath(os.path.realpath(os.path.dirname(map_file)), os.environ['HOME'])
-    path_in_container=os.path.relpath(os.path.realpath(os.path.dirname(map_file)), os.path.join(os.environ['HOME'],path_to_container))
-    file_name=os.path.basename(map_file)
-    #map_file=dict(hostname=hostname, path_to_container=path_to_container, path_in_container=path_in_container, file_name=file_name)
 
-    run_data=dict(
-        files={
-            DMP_vs_DNS_ESP_SRF_File.__name__:os.path.realpath(map_file)},
-        sub_entries={
-            DMP_vs_DNS_ESP_SRF_Stats.__name__: stats,
-        }
-    )
-    working_dir=os.getcwd()
-    files_to_store=get_relevant_files(working_dir,run_data)
-    run_data.update(dict(
-        working_dir=working_dir,
-        files_to_store=files_to_store,
-    ))
-    return tracker, run_data
+if __name__ == "__main__":
+    # Report the package imported by this worker's interpreter.
+    if sys.argv[1:] == ["--version"]:
+        from qcp_objects import __version__
 
-# Validate call does not work for objects that are called with multiprocessing functions
-#@validate_call
-def run_espcmp(python:file, script:file, dmp_map_file:file, rho_map_file:file, 
-               record: dict, worker_id:str, 
-               num_threads:int=1, target_dir:directory|None=None, do_test:bool=False
-):
-    tracker=Tracker()
+        print("qcp_objects", __version__)
+    elif "--surface" in sys.argv:
+        parser = argparse.ArgumentParser()
+        for flag in ("--surface", "--trial", "--ref", "-o"):
+            parser.add_argument(flag, required=True)
+        parser.add_argument("--statistics")
+        args = parser.parse_args()
+        compare_esp(args.surface, args.trial, args.ref, args.o, args.statistics)
+    elif find_spec("qcp_objects.cli") is not None:
+        from qcp_objects.cli import main
 
-    # make directory
-    # copy the things into directory (maybe as link)
-    # Execute the script
-    # recover the results
-    record_id=record['id']
-    try:
-        try:
-            jobname, work_dir, ln_dmp_map_file, ln_rho_map_file = setup_environment(tracker, record_id, worker_id, dmp_map_file=dmp_map_file, rho_map_file=rho_map_file)
-        except Exception as ex: raise Exception(f"Failed to prepare data: {ex}")
+        raise SystemExit(main(["ESP", *sys.argv[1:]]))
+    else:
+        from qcp_objects.exe.compare_esp import main_par
 
-        try:
-            stdout, stderr = execution(python, script, dmp_map_file=ln_dmp_map_file.file, rho_map_file=ln_rho_map_file.file)
-        except Exception as ex: raise Exception(f"Failed to execute function: {ex}")
-
-        try:
-            tracker, run_data=recover_output(tracker)
-        except Exception as ex: raise Exception(f"Failed to recover results: {ex}")
-
-        converged=RecordStatus.succeeded
-    except Exception as ex:
-        tracker.add_error(ex)
-        converged=RecordStatus.failed
-        run_data=None        
-
-    record.update({'status':converged, 'run_data':run_data, **tracker.model_dump() })
-    return record
+        main_par()

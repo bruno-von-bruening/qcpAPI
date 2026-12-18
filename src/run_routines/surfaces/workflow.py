@@ -6,7 +6,6 @@ from shlex import join
 
 import yaml
 from qcp_global_utils.environment.file_handling import load_json_or_yaml
-from qcp_objects.objects.grids import TriangulatedSurface, statistical_indicators
 from qcp_global_utils.shell_processes.execution import run_shell_command
 
 from orm_import.database_declaration import (
@@ -144,10 +143,12 @@ def difference_map(record, command, registry, settings, directory):
     reference = registry.surface_input(DNS_ESP_SRF_File, record.rho_map_id, directory)
     mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
     path = directory / "difference.json.xz"
-    run_command(command, ["--trial", trial, "--ref", reference, "--surface", mesh, "-o", path])
-    # The difference routine owns statistics of the signed per-vertex errors.
-    weights = TriangulatedSurface(str(mesh)).get_weights()
-    fields = statistical_indicators(values=load_json_or_yaml(str(path))["scalars"], weights=weights).model_dump()
+    statistics = directory / "difference_statistics.json"
+    run_command(command, ["--surface", mesh, "--trial", trial, "--ref", reference,
+                          "-o", path, "--statistics", statistics])
+
+    # Read statistics computed with the verified surface in the density environment.
+    fields = load_json_or_yaml(str(statistics))
     return map_result(record, path, output, stats, fields)
 
 
