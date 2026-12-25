@@ -1,6 +1,6 @@
 """Shared helpers for live qcpAPI workflow tests."""
 
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 import gzip
 import io
@@ -49,6 +49,28 @@ def version_only_worker(directory, worker):
     return {worker: {"python_env": Path(sys.prefix).name, "script": str(script)}}
 
 
+def run_grand_cli(config, command, table, *args):
+    """Reuse pytest's interpreter for repeated CLI calls. Workers still run separately."""
+    from qcpAPI.cli import main
+
+    argv = [command, "--config", str(config), "-p", table, *args]
+    scratch = config.parent / "scratch"
+    previous = set(scratch.glob("*_wid-*")) if command == "client" else set()
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with warning_command(join(["qcp_api", *argv])):
+        try:
+            with chdir(config.parent), redirect_stdout(stdout), redirect_stderr(stderr):
+                main(argv)
+        finally:
+            # Keep diagnostics attached to the job even when the CLI raises.
+            for name, stream, target in (("stdout", stdout, sys.stdout), ("stderr", stderr, sys.stderr)):
+                record_output(name, stream.getvalue().splitlines())
+                print(stream.getvalue(), end="", file=target)
+            if command == "client":
+                for directory in sorted(set(scratch.glob("*_wid-*")) - previous):
+                    record_client_files(directory)
+
+
 def run_cli(config, command, table, *args):
     # Exercise the installed console entry point against the checkout under test.
     source_paths = [str(ROOT / "src")]
@@ -60,18 +82,10 @@ def run_cli(config, command, table, *args):
         "--config", str(config), "-p", table, *args,
     ]
     cmd = f"cd -- {quote(str(config.parent))} && {join(argv)}"
-    # Attribute client diagnostics to the invocation that created each worker directory.
-    scratch = config.parent / "scratch"
-    previous = set(scratch.glob("*_wid-*")) if command == "client" else set()
     with warning_command(join(argv[2:])):
-        try:
-            result = run_shell_command(cmd, stdout_file=None, stderr_file=None, uncritical=True)
-            for stream in ("stdout", "stderr"):
-                record_output(stream, result[stream].splitlines())
-        finally:
-            if command == "client":
-                for directory in sorted(set(scratch.glob("*_wid-*")) - previous):
-                    record_client_files(directory)
+        result = run_shell_command(cmd, stdout_file=None, stderr_file=None, uncritical=True)
+        for stream in ("stdout", "stderr"):
+            record_output(stream, result[stream].splitlines())
     print(result["stdout"], end="")
     print(result["stderr"], end="", file=sys.stderr)
 

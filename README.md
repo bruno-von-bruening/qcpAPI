@@ -430,8 +430,8 @@ unit and frame errors, and compares stored multipoles with the worker’s labell
 Cartesian components to verify their order. It also runs a shared H₂ workflow using STO-3G wave functions, a
 finite-field polarizability calculation, Horton MBIS and LISA partitioning,
 CamCASP GDMA and BS-ISA, and density, KLD and ESP workers. Surface and map jobs share a
-coarse mesh with spacing 0.6. The grand workflow uses 150 Treutler–Ahlrichs
-radial shells, the `fine` pruned Lebedev preset, four threads and a 4 GiB
+coarse mesh with spacing 0.6. The grand workflow uses 80 Treutler–Ahlrichs
+radial shells, 194 Lebedev points per shell, four threads and a 4 GiB
 memory limit for each of the Horton and KLD workers. LISA uses `global-cvxopt_custom`. The joined `part` client
 keeps Horton's sampled density and passes it to qcp_dens for KLD on the same grid.
 The registry holds the density checkpoint for the joined run. The partitioning
@@ -579,8 +579,8 @@ density ESP integration grid. A newly computed ESP passes its sampled density di
 When resuming from a completed density ESP record, the client uses its stored grid ID.
 
 Both suites use a small HF/STO-3G water checkpoint. The full suite checks the
-site moments against the worker files and their reconstruction from database rows. The grand workflow uses 150 Treutler–Ahlrichs shells and the pruned `fine`
-angular preset for MBIS, LISA, density ESP and KLD in both smoke and full runs.
+site moments against the worker files and their reconstruction from database rows.
+MBIS, LISA, density ESP and KLD share an 80 × 194 test grid in both suites.
 The full suite adds distributed water multipoles, alternative basis sets and independent
 end-to-end runs, including failed jobs and retained worker directories. Workflow
 tests use `install/env_setup.yml` by default. To use a different worker registry,
@@ -613,6 +613,9 @@ merit a downstream calculation when they exercise different behavior in that cal
 ### Grand workflow results
 
 Running `pytest tests/test_grand_workflow.py` replaces `tests/grand_test/`.
+Repeated workflow commands call the CLI entry point in the pytest process.
+Scientific workers still run in separate processes. The standalone workflow
+tests also exercise the installed console script.
 Open `grand.db` there for the scientific jobs, including the standalone HF and PBE
 archives in `Wave_Function_Run_Files`. When a calculation produces another job's
 result, both `Run_Files` rows point to the producing calculation's stored archive.

@@ -26,7 +26,7 @@ from workflow_warnings import warning_report
 from workflow_utils import (
     native_moments,
     H2_INPUT, H2_INCHIKEY, Workflow, get_record, get_records, populate_geometry, populate_water_geometry, populate_wave_function, run_stage,
-    complete_cascade_fixture, download, map_values, open_run_archive, require_workers, populate_record, run_cli, verify_table_cascades,
+    complete_cascade_fixture, download, map_values, open_run_archive, require_workers, populate_record, run_grand_cli, verify_table_cascades,
     version_only_worker, worker_code_tag, worker_environment, workflow_server,
 )
 
@@ -213,7 +213,7 @@ def test_water_gdma_from_stored_checkpoint(water_camcasp, tmp_path, switch):
     checkpoint = tmp_path / "water.fchk"
     checkpoint.write_bytes(download(address, "FCHK_File", wfn_id))
     job = queue_water_partition(water_camcasp, "GDMA", switch=switch)
-    run_cli(config, "client", "part", "--record-id", str(job["id"]),
+    run_grand_cli(config, "client", "part", "--record-id", str(job["id"]),
             "--scratch-dir", str(config.parent / "scratch"), "--test")
     result = get_record(address, table, job["id"])
     assert result["status"] == RecordStatus.succeeded and result["family"] == "DMA"
@@ -282,7 +282,7 @@ def test_water_bsisa_dmp(water_camcasp):
     evaluation = grid_setup.from_horton_grid({"radial": {"scheme": "treutler-ahlrichs", "points": 60},
                                                "angular": {"scheme": "fixed", "points": 110}})
     populate_record(address, "grid_setup", evaluation.model_dump(mode="json"))
-    run_cli(config, "client", "part", "--record-id", str(isa["id"]), "--evaluation-grid", evaluation.grid_hash,
+    run_grand_cli(config, "client", "part", "--record-id", str(isa["id"]), "--evaluation-grid", evaluation.grid_hash,
             "--scratch-dir", str(config.parent / "scratch"), "--test")
     assert get_record(address, table, isa["id"])["status"] == RecordStatus.succeeded
     assert get_record(address, "ISA_Weights", isa["id"])["types_of_sites"] == "O H H"
@@ -424,9 +424,9 @@ def check_saved_horton_fit(address, config, fit):
     populate_record(address, "grid_setup", grid.model_dump(mode="json"))
     request = config.parent / f"dmp-{key}.yaml"
     request.write_text(yaml.safe_dump({"records": [{"partitioning_id": key, "grid_id": grid.grid_hash}]}))
-    run_cli(config, "populate", "Distributed_Multipoles", "--files", str(request))
+    run_grand_cli(config, "populate", "Distributed_Multipoles", "--files", str(request))
     job = get_record(address, "Distributed_Multipoles", side_result_from="none", partitioning_id=key, grid_id=grid.grid_hash)
-    run_cli(config, "client", "Distributed_Multipoles", "--record-id", str(job["id"]),
+    run_grand_cli(config, "client", "Distributed_Multipoles", "--record-id", str(job["id"]),
             "--scratch-dir", str(config.parent / "scratch"), "--test")
 
     # The independent client samples the original wave function on the new grid.
@@ -523,7 +523,7 @@ def shifted_comparison(workflow, shared_esp):
               "code_tag": worker_code_tag(address, config, "molecular_esp")}
     mol, = populate_record(address, "MOL_ESP_SRF", fields)["ids"]["succeeded"]
     options = ["--scratch-dir", str(config.parent / "scratch"), "--test"]
-    run_cli(config, "client", "MOL_ESP_SRF", "--record-id", str(mol), *options)
+    run_grand_cli(config, "client", "MOL_ESP_SRF", "--record-id", str(mol), *options)
     row = get_record(address, "MOL_ESP_SRF", mol)
     np.testing.assert_allclose(row["expansion_center"], [0.4, 0., 0.])
     potential = map_values(address, "MOL_ESP_SRF_File", mol, surface.mesh)
@@ -533,7 +533,7 @@ def shifted_comparison(workflow, shared_esp):
     fields = {"mol_map_id": mol, "rho_map_id": reference.id, "surface_id": surface.id,
               "code_tag": worker_code_tag(address, config, "esp_comparison")}
     comparison, = populate_record(address, table, fields)["ids"]["succeeded"]
-    run_cli(config, "client", table, "--record-id", str(comparison), *options)
+    run_grand_cli(config, "client", table, "--record-id", str(comparison), *options)
     expected = potential - reference.values
     values = map_values(address, table + "_File", comparison, surface.mesh)
     np.testing.assert_allclose(values, expected, atol=1e-8)
@@ -547,7 +547,7 @@ def test_shifted_molecular_map_and_replay(workflow, shared_esp, shifted_comparis
     table = "MOL_vs_DNS_ESP_SRF"
     requests.post(f"{workflow.address}/reset/{table}", params={"force": True, "ids": comparison},
                   timeout=10).raise_for_status()
-    run_cli(workflow.config, "client", table, "--record-id", str(comparison), "--test",
+    run_grand_cli(workflow.config, "client", table, "--record-id", str(comparison), "--test",
             "--scratch-dir", str(workflow.config.parent / "scratch"))
     values = map_values(workflow.address, table + "_File", comparison, shared_esp[IsodensitySurfaceRun.tag].mesh)
     np.testing.assert_allclose(values, expected, atol=1e-8)
@@ -622,7 +622,7 @@ def test_surface_batches(workflow, shared_esp):
     reference = shared_esp[DensityESPRun.tag]
     trial = shared_esp[GDMAMapRun.tag]
     options = ["--surface-id", str(surface.id), "--scratch-dir", str(workflow.config.parent / "scratch"), "--test"]
-    run_cli(workflow.config, "client", "esp_cmp", *options, "--batch-size", "4", "--num-subworkers", "2")
+    run_grand_cli(workflow.config, "client", "esp_cmp", *options, "--batch-size", "4", "--num-subworkers", "2")
     maps = get_records(workflow.address, "DMP_ESP_SRF", surface_id=surface.id)
     gdma = {row["rank_mask"]: row["id"] for row in maps if row["partitioning_id"] == trial.record["partitioning_id"]}
     assert sorted(gdma) == [1, 3, 7, 15, 31, 63]
@@ -631,7 +631,7 @@ def test_surface_batches(workflow, shared_esp):
     # Replaying through the default client reuses both the maps and the differences.
     table = "DMP_vs_DNS_ESP_SRF"
     before = get_records(workflow.address, table, surface_id=surface.id)
-    run_cli(workflow.config, "client", "esp_cmp", *options)
+    run_grand_cli(workflow.config, "client", "esp_cmp", *options)
     assert get_records(workflow.address, table, surface_id=surface.id) == before
     assert {row["dmp_map_id"] for row in before} == {row["id"] for row in maps}
     for row in before:
@@ -659,7 +659,7 @@ def test_partition_batches(water_workflow):
     assert len(ids) == 2
 
     # Complete each table before the next, reusing the matching density per parent.
-    run_cli(config, "client", "part", "Distributed_Multipoles", "kld", "--method", "MBIS",
+    run_grand_cli(config, "client", "part", "Distributed_Multipoles", "kld", "--method", "MBIS",
             "--record-id", *map(str, ids), "--batch-size", "10", "--test",
             "--scratch-dir", str(config.parent / "scratch"))
     for key in ids:

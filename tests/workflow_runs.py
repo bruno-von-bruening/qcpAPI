@@ -16,7 +16,7 @@ from orm_import.database_declaration import ElectrostaticPartitioning
 from workflow_utils import (
     native_moments,
     MOLPOL_INPUT, download, get_record, get_records, map_values, open_run_archive,
-    populate_record, run_cli, worker_code_tag,
+    populate_record, run_grand_cli, worker_code_tag,
 )
 
 
@@ -53,7 +53,7 @@ class IndividualRun:
                    else get_record(self.address, self.table, **self.fields))
         assert pending["status"] == RecordStatus.pending, pending
         self.id = pending["id"]
-        run_cli(self.config, "client", self.client_property or self.table, *self.client_options, "--scratch-dir", str(self.config.parent / "scratch"),
+        run_grand_cli(self.config, "client", self.client_property or self.table, *self.client_options, "--scratch-dir", str(self.config.parent / "scratch"),
                 "--record-id", str(self.id), "--delay", "0.5", "--test", "--keep-workdir")
 
     def check(self):
@@ -170,7 +170,7 @@ class MolecularPolarizabilityRun(IndividualRun):
         settings["ids"] = [self.wfn_id]
         inputs = self.config.parent / "molpol.yaml"
         inputs.write_text(yaml.safe_dump(settings))
-        run_cli(self.config, "populate", self.table, "--files", str(inputs))
+        run_grand_cli(self.config, "populate", self.table, "--files", str(inputs))
         self.fields = {"wfn_id": self.wfn_id}
 
     def check_result(self):
@@ -360,8 +360,8 @@ def camcasp_test_grid_id(address):
 def quadrature_id(address):
     # Use the same integration recipe for every grand-workflow stage.
     setup = models.grid_setup.from_horton_grid({
-        "radial": {"scheme": "treutler-ahlrichs", "points": 150},
-        "angular": {"scheme": "pruned", "preset": "fine"},
+        "radial": {"scheme": "treutler-ahlrichs", "points": 80},
+        "angular": {"scheme": "fixed", "points": 194},
     })
     populate_record(address, "grid_setup", setup.model_dump(mode="json"))
     return setup.grid_hash

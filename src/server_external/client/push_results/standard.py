@@ -4,7 +4,6 @@ import json
 import os
 from http import HTTPStatus
 
-from qcp_global_utils.shell_processes.execution import run_shell_command
 from sqlmodel import SQLModel
 
 from orm_import.qcAPI_database import RecordStatus
@@ -99,19 +98,12 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
     except Exception as ex:
         lead_text=f"Failure in processing return of job and uploading results to server. Error was: {ex}"
         if do_test:
-            # In case this is a test, then keep the run_directory to be able to perform error tracing:
-            #   1. add the file name to a file that could be used for clean-up
-            #   2. raise the exception and inform the user where run directory is and that it has to be deleted manually
-            run_directory=results.run_data.run_directory
-            def store_path_to_be_deleted():
-                qcAPI_hidden_dir=f"{os.environ['HOME']}/.qcpAPI"
-                if not os.path.isdir(qcAPI_hidden_dir):
-                    os.mkdir(qcAPI_hidden_dir)
-                to_delete_file=os.path.join( qcAPI_hidden_dir, f"files_to_be_deleted.txt")
-                if not os.path.isfile(to_delete_file): run_shell_command(f"touch {to_delete_file}")
-                # Append directory to be deleted to the file keeping track of this
-                run_shell_command( f"sed -i '$ a\{run_directory}' {to_delete_file}" ) # avoided appending with >> since my function does not like it
-            store_path_to_be_deleted()
+            # Keep the failed job for inspection and record its path for cleanup.
+            run_directory = results.run_data.run_directory
+            cleanup_dir = os.path.join(os.environ["HOME"], ".qcpAPI")
+            os.makedirs(cleanup_dir, exist_ok=True)
+            with open(os.path.join(cleanup_dir, "files_to_be_deleted.txt"), "a", encoding="utf-8") as paths:
+                print(run_directory, file=paths)
             raise Exception(f"{lead_text}\n The job run directory {os.path.realpath(results.run_data.run_directory)} was not deleted and could serve for error tracing. Please delete after you finished you anlaysis.") from ex
         else:
             raise Exception(lead_text) from ex
