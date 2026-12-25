@@ -1,16 +1,5 @@
 from . import *
 
-from run_routines.wave_function.run_wfn import compute_wave_function
-from run_routines.part.run_partitioning import exc_partitioning
-from run_routines.surfaces.run_isodens_surf import run_isodens_surf
-from run_routines.surfaces.run_esp_surf import run_esp_surf
-from run_routines.surfaces.run_dmp_esp_surf import run_dmp_esp
-from run_routines.dispol.run_dispol import run_dispol
-# sys.path.insert(1, os.environ['SCR'])
-# import modules.mod_objects as m_obj
-# import modules.mod_utils as m_utl
-
-from contextlib import nullcontext
 from qcp_global_utils.shell_processes.process_resources import monitor_process_resources
 
 from qcpAPI.data_passing import job_results, my_run_data
@@ -20,7 +9,7 @@ from util.util import print_flush
 
 
 from .util import *
-from .prepare_input import *
+
 
 
 @val_call
@@ -190,23 +179,3 @@ def execute_job_script(script, tracker, record):
     for message in messages:
         tracker.add_warning(message)
     return tracker, results
-
-
-@val_call
-def run_job(
-        tracker:Tracker, data:return_data, max_iter, delay, do_test, registry, pool=None
-)->Tuple[Tracker,Union[job_results|None], bool]:
-    """ 
-    Assumes that you already navigated to the appropiate working directory
-    """
-    
-    # Based on the job data provided decide which script to run (returns callable)
-    try:
-        script = prepare_script(tracker, data, max_iter, registry)
-    except Exception as error:
-        return tracker, failed_job_result(tracker, data.record, error), False
-
-    # Joined surface jobs reuse the same subprocess, entering each job directory on execution.
-    with (mp.Pool(1) if pool is None else nullcontext(pool)) as executor:
-        proc = executor.apply_async(execute_job_script, (script, tracker, data.record))
-        return wait_for_job_completion(tracker, data.record, proc, delay)

@@ -42,7 +42,7 @@ def execute(tracker: Tracker, python_exc: file, script_exc: file, linked_file: f
     return tracker
 
 
-def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker_id, num_threads, target_dir, do_test,
+def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker_id, num_threads, scratch_dir, do_test,
         dispatcher=False,
 ):
     """ """
@@ -62,10 +62,10 @@ def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker
         except Exception as ex:
             tracker.add_error(f"Error in execution {ex}")
     
-    # Copy to target_dir
+    # Copy to scratch_dir
     if tracker.no_error:
         try:
-            new_dir=os.path.join(target_dir, os.path.basename(work_dir))
+            new_dir=os.path.join(scratch_dir, os.path.basename(work_dir))
             os.chdir('..')
             assert os.path.isdir(work_dir)
             cmd=f"cp -r {work_dir} {new_dir}"

@@ -122,7 +122,7 @@ def start_server(config_file, host, port):
 
 
 @validate_call
-def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
+def run_test(config_file: str, host, port, qm_method, qm_basis, scratch_dir):
     #server_config=load_server_config(config_file)
     # Start the server (return subprocess object)
     server, address=start_server(config_file,host, port)
@@ -189,7 +189,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         comp_file=os.path.realpath(comp_file)
         conf_file=os.path.realpath(conf_file)
         # Work inside test dir and delete the dir in case it exists
-        def make_dirs(test_dir, target_dir):
+        def make_dirs(test_dir, scratch_dir):
             def make_rm_dir(the_dir):
                 if isdir(the_dir):
                     p=sp.Popen(f"rm {the_dir} -r ", shell=True)
@@ -197,8 +197,8 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
                 os.mkdir(the_dir)
             make_rm_dir(test_dir)
             os.chdir(test_dir)
-            make_rm_dir(target_dir)
-        make_dirs(test_dir, target_dir)
+            make_rm_dir(scratch_dir)
+        make_dirs(test_dir, scratch_dir)
 
         python="python" #/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
         tag='populate_compound'
@@ -224,7 +224,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # Run the wfn calculation
             python=python # same as before
-            cmd=f"{python} {client_script} {address} --num_threads 4 --target_dir {target_dir} --property wfn --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --num_threads 4 --scratch-dir {scratch_dir} --property wfn --config {config_file} --test"
             stdout, stderr=run_process(cmd, limit_time=True, time_limit=30, tag=tag)
 
         method='BSISA'
@@ -238,7 +238,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property part --method {method} --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property part --method {method} --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=10, tag=tag)
 
         
@@ -253,7 +253,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property part --method {method} --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property part --method {method} --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=10, tag=tag)
 
         
@@ -268,7 +268,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property part --method LISA --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property part --method LISA --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=10, tag=tag)
         
         tag='populate_mbis'
@@ -282,7 +282,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property part --method MBIS --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property part --method MBIS --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=10, tag=tag)
 
         tag='populate_grid'
@@ -296,7 +296,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property isodensity_surface --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property isodensity_surface --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=10, tag=tag)
 
 
@@ -311,7 +311,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property {prop} --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property {prop} --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=20, tag=tag)
         
     
@@ -326,7 +326,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property {prop} --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property {prop} --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=30, tag=tag)
         
         prop='compare_esp'
@@ -340,7 +340,7 @@ def run_test(config_file: str, host, port, qm_method, qm_basis, target_dir):
         if fl[tag]:
             # python="/home/bruno/0_Software/miniconda3/envs/qcAPI/bin/python"
             python=python
-            cmd=f"{python} {client_script} {address} --property {prop} --target_dir {target_dir} --config {config_file} --test"
+            cmd=f"{python} {client_script} {address} --property {prop} --scratch-dir {scratch_dir} --config {config_file} --test"
             stdout, stderr = run_process(cmd, limit_time=True, time_limit=30, tag=tag)
         
         kill_process(server)
@@ -356,7 +356,7 @@ if __name__=="__main__":
 
     # Hardcoded parameters
     test_dir='tmp_test_full_run/'
-    target_dir='test_copy_files_target/'
+    scratch_dir='test_copy_files_target/'
     #address='{address}'
     host='0.0.0.0'
     port=8001
@@ -383,7 +383,7 @@ if __name__=="__main__":
     qm_method='hf'
     qm_basis='sto-3g'
     
-    run_test(os.path.realpath(config_file), host, port, qm_method, qm_basis, target_dir)
+    run_test(os.path.realpath(config_file), host, port, qm_method, qm_basis, scratch_dir)
 
 
 

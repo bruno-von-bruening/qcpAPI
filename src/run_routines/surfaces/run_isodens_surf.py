@@ -6,7 +6,7 @@ from qcp_global_utils.shell_processes.execution import run_shell_command
 
 
 @validate_call
-def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, num_threads, target_dir, do_test):
+def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, num_threads, scratch_dir, do_test):
     """ Calculate Grid by python routine """
     tracker=Tracker()
 

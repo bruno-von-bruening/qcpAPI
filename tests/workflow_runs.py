@@ -53,7 +53,7 @@ class IndividualRun:
                    else get_record(self.address, self.table, **self.fields))
         assert pending["status"] == RecordStatus.pending, pending
         self.id = pending["id"]
-        run_cli(self.config, "client", self.client_property or self.table, *self.client_options, "--target_dir", str(self.config.parent / "scratch"),
+        run_cli(self.config, "client", self.client_property or self.table, *self.client_options, "--scratch-dir", str(self.config.parent / "scratch"),
                 "--record-id", str(self.id), "--delay", "0.5", "--test", "--keep-workdir")
 
     def check(self):

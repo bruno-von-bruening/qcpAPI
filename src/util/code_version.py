@@ -65,6 +65,13 @@ def register_code_version(executable, tracker, record, expected=None):
     if isinstance(expected, Code) and tag and tag != expected.tag:
         raise ValueError(f"Job requires {tag}, supplied code is {expected.tag}")
     code = expected if isinstance(expected, Code) else Code(code=name, tag=tag, reported_version=version)
+    # The claim can already contain the registered producer. Validate it locally.
+    claimed = getattr(tracker, "claimed_producer", None)
+    if claimed is not None:
+        if claimed != (code.tag, name, version):
+            raise ValueError(f"Worker {name} {version} does not match claimed producer {claimed}")
+        return code
+
     response = requests.post(f"{tracker.server_address}/populate/Code",
                              json=code.model_dump(mode="json"), timeout=30)
     response.raise_for_status()

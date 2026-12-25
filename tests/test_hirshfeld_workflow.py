@@ -31,7 +31,7 @@ from workflow_utils import (
 
 def compute_wave_function(address, config, wave_function_id):
     scratch = str(config.parent / "scratch")
-    run_cli(config, "client", "Wave_Function", "--target_dir", scratch, "--test")
+    run_cli(config, "client", "Wave_Function", "--scratch-dir", scratch, "--test")
 
     wave_function = get_record(address, "Wave_Function", wave_function_id)
     assert wave_function["status"] == RecordStatus.succeeded, wave_function
@@ -66,7 +66,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     scratch = str(config.parent / "scratch")
     property_tag = "part" if checkpoint is not None else "part_nokld"
     retained = ("--keep-workdir",) if checkpoint is not None else ()
-    run_cli(config, "client", property_tag, "--method", "MBIS", "--target_dir", scratch, "--test", *retained)
+    run_cli(config, "client", property_tag, "--method", "MBIS", "--scratch-dir", scratch, "--test", *retained)
     result = get_record(address, table, partitioning["id"])
     assert result["status"] == RecordStatus.succeeded, result
     if "KLD" in ElectrostaticPartitioning.model_fields:
@@ -316,14 +316,14 @@ def check_kld_population(address, config, wave_function_id):
     assert sub_entries["grid_setup"]["grid_hash"] == job["record"]["grid_id"]
 
     # An exact retry cannot claim the completed job or consume another pending one.
-    from server_external.client.main import claim_followup_kld
+    from server_external.client.workflow import stockholder_jobs
     from server_external.client.registry import ChainRegistry
     command = get_python_exc_and_script(str(config), "qcp_dens")
     registry = ChainRegistry(address, config.parent / "scratch", commands={"qcp_dens": command})
     with Session(engine) as session:
         part = session.get(ElectrostaticPartitioning, part_ids[0])
         completed_grid = session.get(grid_setup, hashes[0])
-    assert claim_followup_kld(registry, part, completed_grid) is None
+    assert not list(stockholder_jobs(address, registry.commands, {part.id: (registry, completed_grid, [KLD])}, KLD, 1))
     before = snapshot()
     assert before[part_ids[0], hashes[0]]["id"] == completed["id"]
 
@@ -335,7 +335,7 @@ def check_kld_population(address, config, wave_function_id):
         response = requests.post(f"{address}/populate/{table}", json={"records": [record]}, timeout=10)
         response.raise_for_status()
     before = snapshot()
-    assert claim_followup_kld(registry, part, variant_grid) is None
+    assert not list(stockholder_jobs(address, registry.commands, {part.id: (registry, variant_grid, [KLD])}, KLD, 1))
     assert snapshot() == before
 
 
@@ -388,7 +388,7 @@ def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
         geometry_id = populate_h2_geometry(address, config)
         job_id = populate_wave_function(address, config, geometry_id, basis="nonexistent-basis")
         with pytest.raises(pytest.fail.Exception, match="client Wave_Function failed with exit code"):
-            run_cli(config, "client", "Wave_Function", "--target_dir", str(tmp_path / "scratch"), "--test")
+            run_cli(config, "client", "Wave_Function", "--scratch-dir", str(tmp_path / "scratch"), "--test")
 
         # The client reports the failure after the server stores the diagnostic archive.
         record = get_record(address, "Wave_Function", job_id)

@@ -393,7 +393,7 @@ The script will then create entries for the tables associated to the property an
 
 ### Spawning workers
 ```bash
-  qcp_api spawn_workers --config <config_file> --target_dir <working_directory> --property <property> --num_processes <num_processes>
+  qcp_api spawn_workers --config <config_file> --scratch-dir <scratch_directory> --property <property> --num_processes <num_processes>
 ```
 Since the worker is spawned
 
@@ -481,6 +481,50 @@ exist, the client can generate the mesh and all its eligible maps in one invocat
 ```bash
 qcp_api CLIENT --config config.yaml --record-id 1 -p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF
 ```
+
+For completed meshes with existing density references, fill in missing
+distributed ESP maps and signed differences across all available cumulative
+rank selections. Each mesh uses moments from its own wave function.
+
+```bash
+qcp_api client -c config.yaml -p esp_cmp --surface-id 219 220 --batch-size 10 --num-subworkers 2
+```
+
+Use `--surface-id all` for all completed meshes. Include `esprho` in the
+longer chain above to generate missing density maps too.
+
+### Client batching
+
+Batching applies to any supported calculation. For example, one client
+can run up to ten queued MBIS fits at a time and evaluate KLD for each
+successful fit.
+
+```bash
+qcp_api client -c config.yaml -p part --method MBIS --batch-size 10
+qcp_api client -c config.yaml -p wfn --batch-size 10 --num-subworkers 2
+```
+
+Use `--scratch-dir PATH` to select an existing local directory for job files,
+cached inputs and pending uploads. The client defaults to the current directory.
+Use `--keep-workdir` to retain each job’s working directory after upload.
+
+The default batch size is 1, with direct result delivery. For sizes 2 through
+100 the client claims a block from one table, fetches missing files together,
+and prepares every input before dispatch. One subprocess runs the jobs
+sequentially by default. Threads and memory are per subprocess.
+Use `--record-id ID [ID ...]` to select jobs in the first table.
+
+Each completed result is staged on disk. The client uploads the block in
+one request, and the server commits each result separately. Acknowledged
+results leave the upload queue. The job registry keeps dependencies for
+the next stage until the group finishes.
+
+After an interrupted upload, stop the original client and run
+`qcp_api client -c config.yaml --resume-batch PATH` using the printed queue
+directory. This submits saved results and releases unfinished reservations.
+Rerun the original command to continue processing pending work.
+
+### Surface map sources
 
 Each follow-up uses the same surface and stores its own file, statistics and run summary. Each stage
 also runs independently by selecting its table and pending record ID. For a molecular map, supply

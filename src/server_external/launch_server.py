@@ -39,6 +39,7 @@ from orm_import.qcAPI_database import (
 
 from server_internal.populate.populate import populate_functions
 from server_internal.get.get import get_functions
+from server_internal.job_batch import add_job_batches
 from server_internal.fill.fill import  add_upload_functions
 from server_internal.operations import operation_functions
 from server_internal.get.info import info_functions
@@ -78,6 +79,7 @@ def make_app_functions(app, SessionDep, storage_info):
     populate=populate_functions(app, SessionDep)
 
     add_upload_functions(app, SessionDep, storage_info)
+    add_job_batches(app, SessionDep, storage_info)
 
     operation_functions(app, SessionDep, storage_info)
 

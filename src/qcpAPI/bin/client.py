@@ -14,15 +14,20 @@ def main(argv=None):
     epilog=None
     parser = argparse.ArgumentParser(description=description, prog=prog, epilog=epilog, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser=add_client_args(parser, require_config=True)
-    parser.add_argument(
-        "--property", "-p", dest="property_chain", nargs="+", required=True,
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--resume-batch", help="Submit the completed results in an interrupted upload queue")
+    action.add_argument("--property", "-p", dest="property_chain", nargs="+",
         help="One property or a chain. Use part for automatic stockholder follow-ups, part_nokld for the native fit alone. For surface maps, e.g. "
              "-p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF. Append kld to use the ESP integration grid.",
     )
     parser.add_argument("--evaluation-grid", help="Use lisa_default or a registered qcp_dens grid hash for follow-ups")
-    parser.add_argument("--record-id", help="Claim only this pending job")
+    parser.add_argument("--record-id", "--surface-id", nargs="+", dest="record_ids",
+                        help="Select IDs in the first table. For esp_cmp use mesh IDs or all completed meshes")
+    parser.add_argument("--batch-size", type=int, default=1, help="Maximum jobs per claim and upload (default 1)")
+    parser.add_argument("--num-subworkers", "--subworkers", type=int, default=1,
+                        help="Local processes per batch. Threads and memory are per process")
     parser.add_argument("--keep-workdir", action="store_true",
-                        help="Keep each worker's directory under --target_dir after upload")
+                        help="Keep each worker's directory under --scratch-dir after upload")
     adar=parser.add_argument
 
     adar(
@@ -32,7 +37,8 @@ def main(argv=None):
         "--memory", "-mem", type=float, help="Memory per worker in GiB. Horton and KLD enforce an explicit limit."
     )
     adar(
-        '--target_dir', type=str, help='where to save file', default=os.getcwd()
+        "--scratch-dir", "--scratch_dir", default=os.getcwd(),
+        help="Local directory for job files, cached inputs and pending uploads (default current directory)"
     )
     adar(
         '--test', action='store_true', help='Raise terminating error if error encountered during production'
@@ -60,7 +66,21 @@ def main(argv=None):
     
     args = parser.parse_args(argv)
 
-    target_dir=args.target_dir
+    # A retry submits saved files without rerunning scientific workers.
+    if args.resume_batch:
+        from server_external.client.push_results.batch import UploadQueue
+        from util.config import load_worker_config
+        return UploadQueue(args.resume_batch).flush(load_worker_config(args.config).address)
+
+    if not 1 <= args.num_subworkers <= args.batch_size <= 100:
+        parser.error("Expected 1 <= --num-subworkers <= --batch-size <= 100")
+    if args.property_chain == ["esp_cmp"]:
+        args.property_chain = ["isosurf", "espdmp", "espcmp"]
+        if not args.record_ids:
+            parser.error("Select --record-id ID [ID ...] or --record-id all")
+    if args.record_ids and "all" in args.record_ids and args.record_ids != ["all"]:
+        parser.error("Use explicit IDs or all")
+
     do_test=args.test
     num_threads=args.num_threads
     memory=args.memory
@@ -71,7 +91,7 @@ def main(argv=None):
     method      = args.method
     basis       = args.basis
 
-    check_dir_exists(target_dir)
+    check_dir_exists(args.scratch_dir)
 
     prop_chain = args.property_chain
     automatic = prop_chain == ["part"]
@@ -85,8 +105,9 @@ def main(argv=None):
     main_internal(
         args.config,
         num_threads, memory,
-        max_iter, delay, target_dir=target_dir, do_test=do_test,
-        property_chain=prop_chain, automatic=automatic, evaluation_grid=args.evaluation_grid, method=method, record_id=args.record_id, keep_workdir=args.keep_workdir
+        max_iter, delay, scratch_dir=args.scratch_dir, do_test=do_test,
+        record_ids=args.record_ids, batch_size=args.batch_size, num_subworkers=args.num_subworkers,
+        property_chain=prop_chain, automatic=automatic, evaluation_grid=args.evaluation_grid, method=method, keep_workdir=args.keep_workdir
     )
 if __name__ == "__main__":
     main()

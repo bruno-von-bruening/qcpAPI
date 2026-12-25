@@ -36,27 +36,17 @@ def check_address(address:str, negate=False,
         address=f"http://{address}"
 
 
-    # check_server_responsiveness(address,negate=negate)
+    # Retry only timeouts. Successful uploads need a single availability check.
     for i in range(repeats):
         try:
             check_server_responsiveness(address, timeout, negate=negate)
-            timeout_error=False
-        except requests.exceptions.Timeout:
-            timeout_error=True
-            if i+1>=repeats:
-               break 
-            else:
-                time.sleep(wait)
-        except Exception as ex:
-            raise ex
-    if timeout_error:
-        error=\
-        f"Server under {address} can be reached but does not respond (possibly due to large workload)" + \
-        f"(after {repeats} repeats with wait={wait} [s] and timeout_tollerance={timeout})\n" + \
-        f"Hence, terminating!"
-        raise Exception(error)
-
-    return address 
+            return address
+        except requests.exceptions.Timeout as exc:
+            if i + 1 == repeats:
+                raise TimeoutError(f"Server at {address} did not respond after {repeats} repeats "
+                                   f"with a timeout of {timeout} seconds") from exc
+            time.sleep(wait)
+    raise ValueError("repeats must be positive")
 
 pdtc_address=Annotated[ str, BeforeValidator(check_address)]
 from functools import partial

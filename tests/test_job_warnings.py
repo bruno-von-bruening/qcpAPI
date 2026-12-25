@@ -48,8 +48,9 @@ def test_raised_worker_error_retains_warnings_and_directory(tmp_path):
     # A worker can emit warnings and leave files before a calculation raises.
     record = Wave_Function(method="hf", basis="sto-3g", conformation_id="test")
     tracker = Tracker(record_type=Wave_Function, worker_id="test", main_record_id=record.id,
-                      server_address="http://localhost", target_dir=str(tmp_path))
+                      server_address="http://localhost", scratch_dir=str(tmp_path))
     directory = Path(tracker.working_dir)
+    assert directory.parent == tmp_path
     directory.mkdir()
 
     def failing_calculation():

@@ -1,10 +1,16 @@
 from pathlib import Path
+from tempfile import mkdtemp
+from shutil import copyfileobj
+import tarfile
+from .surface_batch import surface_files
+from .body import failed_job_result
 from util.code_version import register_code_version
+from util.run_utils import ClientSettings
 
 from . import *
 from .registry import ChainRegistry
 
-from .util import DENSITY_COMMANDS, PROPERTY_WORKERS
+from .util import DENSITY_COMMANDS, PROPERTY_WORKERS, cd
 
 from run_routines.surfaces.workflow import SURFACE_WORKERS, run_surface_job
 from run_routines.wave_function.run_wfn import compute_wave_function
@@ -151,7 +157,12 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         worker, = PROPERTY_WORKERS[type(results.record)]
         command = registry.commands[worker]
         producer = results.sub_entries[Code.__name__]
-        register_code_version(command, tracker, results.record, expected=producer)
+        # A batch verifies its executable once, then checks each claim against that producer.
+        if registry.producer_tags:
+            if producer.tag != registry.producer_tags[worker] or results.record.code_tag != producer.tag:
+                raise ValueError(f"Unexpected producer for {worker}")
+        else:
+            register_code_version(command, tracker, results.record, expected=producer)
 
         # The density dispatcher executes each surface command immediately.
         if worker in DENSITY_COMMANDS:
@@ -196,3 +207,69 @@ def prepare_dispol_script(
     the_script=run_dispol
     script=partial(the_script, python_exc, script_exc, address, wfn_entry, fchk_file_id, partitioning_entry, part_weights)
     return script
+
+
+def prepare(job, registry, settings: ClientSettings, max_iter):
+    # Apply worker defaults to this tracker only. Sibling jobs share settings.
+    record = job.record
+    horton = isinstance(record, ElectrostaticPartitioning) and record.method in ("LISA", "MBIS")
+    density_worker = any(worker in DENSITY_COMMANDS for worker in PROPERTY_WORKERS.get(type(record), ()))
+    tracker = Tracker(record_type=type(record), worker_id=job.worker_id, main_record_id=record.id,
+                      **settings.model_dump())
+    if tracker.memory_GB is None and not (horton or density_worker or isinstance(record, (KLD, Distributed_Multipoles))):
+        tracker.memory_GB = 4
+
+    # Associate the tracker with the claimed producer before preparing inputs.
+    producer = job.sub_entries.get("Code")
+    if producer and record.code_tag:
+        tracker.claimed_producer = producer.tag, producer.code, producer.reported_version
+    Path(tracker.working_dir).mkdir()
+    with cd(tracker.working_dir):
+        try:
+            for entry in job.sub_entries.values():
+                registry.register(entry)
+            if registry.join_maps and type(record) in SURFACE_WORKERS:
+                for model, key in surface_files(record):
+                    registry.surface_input(model, key, registry.staging)
+            script = prepare_script(tracker, job, max_iter, registry)
+        except Exception as error:
+            return tracker, None, failed_job_result(tracker, record, error)
+    return tracker, script, None
+
+
+def prefetch(jobs, registries):
+    """Fetch missing inputs once and share each file across its consumers."""
+    needed = {}
+    for job in jobs:
+        registry = registries[job.worker_id]
+        if type(job.record) in SURFACE_WORKERS:
+            keys = surface_files(job.record)
+        elif "FCHK_File" in job.sub_entries:
+            keys = [(FCHK_File, job.sub_entries["FCHK_File"].id)]
+        else:
+            continue
+        for model, key in keys:
+            cached = registry.staging / model.__name__ / str(key)
+            if (model, key) in registry.files or (model, key) in registry.downloads or any(cached.glob("input.*")):
+                continue
+            needed.setdefault((model, key), []).append(registry)
+    if not needed:
+        return
+
+    # Stream to the registry without extracting server-supplied paths.
+    keys = [(model.__name__, key) for model, key in needed]
+    owner = registries[jobs[0].worker_id]
+    directory = Path(mkdtemp(dir=owner.staging))
+    with requests.post(f"{owner.address}/job_batch/inputs", json=keys, stream=True, timeout=300) as response:
+        response.raise_for_status()
+        with tarfile.open(fileobj=response.raw, mode="r|") as archive:
+            for index, (member, (key, consumers)) in enumerate(zip(archive, needed.items(), strict=True)):
+                if not member.isfile() or member.name.split(".")[0] != str(index) or "/" in member.name:
+                    raise ValueError("Invalid batch input")
+                path = directory / member.name
+                with archive.extractfile(member) as source, path.open("xb") as target:
+                    copyfileobj(source, target)
+
+                # Each consumer links the same download into its own workspace.
+                for consumer in consumers:
+                    consumer.downloads[key] = path

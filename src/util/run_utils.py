@@ -25,12 +25,15 @@ def process_status(self, code=False):
     else:
         return ret[0]
 
-class Tracker_data(myBaseModel):
-    messages    : my_list=[]
-    warnings    : my_list=[]
-    errors      : my_list=[]
-    time_start  : float|None=None
-    time_end    : float|None=None
+class ClientSettings(myBaseModel):
+    """Execution settings shared by every job in a client run."""
+
+    server_address: str
+    scratch_dir: pdtc_directory
+    config_file: pdtc_file | None = None
+    num_threads: int | None = Field(default=None, gt=0)
+    memory_GB: float | None = None
+    test: bool = False
 
 
 @validate_call
@@ -41,19 +44,22 @@ def make_jobname(id: int|str, worker_id: str, job_tag: str=None):
         jobname='_'.join([job_tag, jobname])
     return jobname
 
-class Tracker_data(Tracker_data):
-    worker_id: str # Should be inherited maybe
-    main_record_id: str|int
-    job_name: str # Should be inherited maybe
-    server_address: str
-    num_threads: int | None = Field(default=None, gt=0, description="Number of threads to be used in the calculation")
-    memory_GB: float|None=None
-    target_dir: str|None=None
-    test: bool=False
-    config_file: pdtc_file|None=None
+
+class Tracker_data(ClientSettings):
+    # Each tracker owns the diagnostics and paths for a single job.
+    messages    : my_list=[]
+    warnings    : my_list=[]
+    errors      : my_list=[]
+    time_start  : float|None=None
+    time_end    : float|None=None
+
+    worker_id: str
+    main_record_id: str | int
+    job_name: str
     working_dir: str
     archive_exclusions: list[str] = Field(default_factory=list)
     record_type: SQLModelMetaclass
+    claimed_producer: tuple[str, str, str] | None = Field(default=None, exclude=True)
 
     def __init__(self,*args,**kwargs):
 
@@ -74,7 +80,7 @@ class Tracker_data(Tracker_data):
 
         super().__init__(*args,**kwargs)
         self.job_name=f"{self.record_type.__name__}_{self.main_record_id}_wid-{self.worker_id}"
-        self.working_dir=os.path.join(self.target_dir, self.job_name)
+        self.working_dir=os.path.join(self.scratch_dir, self.job_name)
 
 
 

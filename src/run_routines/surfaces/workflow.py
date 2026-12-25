@@ -86,7 +86,7 @@ def density_map(record, command, registry, settings, directory):
         threads = int(command[command.index("--threads") + 1]) if "--threads" in command else None
         setup.write_text(json.dumps({"grid": settings.to_horton_grid(), "threads": threads}))
         sampled = directory / "density_grid.npz"
-        kld_output = [registry.staging / f"density-{record.grid_id}.npz"] if registry.join_kld else []
+        kld_output = [registry.staging / f"density-{record.id}.npz"] if registry.join_kld else []
         run_command([command[0], str(Path(__file__).with_name("sample_grid.py"))],
                     [checkpoint, setup, sampled, *kld_output])
         options.extend(["--read-grid", sampled])

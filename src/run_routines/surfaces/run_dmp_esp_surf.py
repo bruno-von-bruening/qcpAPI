@@ -94,7 +94,7 @@ def retrieve(tracker:Tracker, results_file:file='results.yaml'):
 def run_dmp_esp(
         python:str, script:str, moment_file:str, grid_file:str, #ranks:str,
         record:dict, worker_id:str, 
-        num_threads: int = 1, target_dir:str=None,
+        num_threads: int = 1, scratch_dir:str=None,
         do_test:bool=False,
 )-> dict:
     """"""

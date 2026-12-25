@@ -17,10 +17,10 @@ def make_working_directory(job_name, worker_id):
 
 #@val_call
 def run_dispol(
-    python_exc, script_path, serv_url, wfn_entry, fchk_file_id, partitioning_entry, part_weights, record, worker_id, num_threads=1, max_iter=150, target_dir=None, do_test=False
+    python_exc, script_path, serv_url, wfn_entry, fchk_file_id, partitioning_entry, part_weights, record, worker_id, num_threads=1, max_iter=150, scratch_dir=None, do_test=False
 ):
     
-    #if not target_dir is None: os.chdir(target_dir)
+    #if not scratch_dir is None: os.chdir(scratch_dir)
     #if not os.dir.
 
     # Get the fchk_file

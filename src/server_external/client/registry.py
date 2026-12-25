@@ -12,10 +12,10 @@ from util.sql_util import get_primary_key
 
 
 @contextmanager
-def registry_directory(target_dir, worker_id=None):
+def registry_directory(scratch_dir, worker_id=None):
     # A resumed chain can start before its first new worker is assigned.
     name = f"worker-{UUID(str(worker_id))}" if worker_id is not None else f"resumed-chain-{uuid4()}"
-    directory = Path(target_dir) / "worker_registries" / name
+    directory = Path(scratch_dir) / "worker_registries" / name
     directory.mkdir(mode=0o700, parents=True)
 
     # Remove only this chain's files when the client leaves the context.
@@ -26,13 +26,19 @@ def registry_directory(target_dir, worker_id=None):
 
 
 class ChainRegistry:
+    """Cache records and files shared by dependent jobs in one batch."""
+
     def __init__(self, address, staging: Path, *, commands=None, join_kld=False, join_maps=False):
         self.address = address
         self.staging = staging
         self.commands = commands if commands is not None else {}
         self.records = {}
+        self.producer_tags = {}
         self.completed_ids = {}
+
+        # Checkpoints move between jobs. Prefetched downloads stay in place.
         self.files = {}
+        self.downloads = {}
         self.join_maps = join_maps
         self.join_kld = join_kld
         self.keep_density = join_kld
@@ -51,6 +57,7 @@ class ChainRegistry:
         return self.records[model, self.completed_ids[model]]
 
     def resolve(self, model, record_id):
+        # Prefer records supplied with the claim to avoid a server round trip.
         key = (model, record_id)
         if key not in self.records:
             response = get_row(self.address, model.__name__, ids=record_id)
@@ -63,13 +70,22 @@ class ChainRegistry:
             self.register(record)
         return self.records[key]
 
+    def download(self, model, key, destination):
+        # Give each consumer its own link to a prefetched file.
+        source = self.downloads.get((model, key))
+        if source is None:
+            return Path(get_file(self.address, model.__name__, key, drop_name=str(destination)))
+        path = destination.with_name(destination.name + "".join(source.suffixes))
+        path.hardlink_to(source)
+        return path
+
     def checkpoint(self, wave_function_id, directory: Path):
+        """Reuse the extracted checkpoint across successive jobs on this wave function."""
         record = self.resolve(FCHK_File, wave_function_id)
         key = (FCHK_File, record.id)
         path = self.files.get(key)
         if path is None or not path.is_file():
-            path = Path(get_file(self.address, FCHK_File.__name__, record.id,
-                                 drop_name=str(directory / "partition_input")))
+            path = self.download(FCHK_File, record.id, directory / "partition_input")
             if path.suffix in {".gz", ".xz"}:
                 opener = lzma.open if path.suffix == ".xz" else gzip.open
                 extracted = path.with_suffix("")
@@ -93,7 +109,7 @@ class ChainRegistry:
         if model is FCHK_File:
             path = self.checkpoint(key, target)
         else:
-            path = Path(get_file(self.address, model.__name__, key, drop_name=str(target / model.__name__)))
+            path = self.download(model, key, target / model.__name__)
         if self.join_maps:
             return path.rename(target / ("input" + "".join(path.suffixes)))
         return path

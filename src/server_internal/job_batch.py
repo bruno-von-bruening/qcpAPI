@@ -1,0 +1,230 @@
+"""Claim queued calculations together and commit each uploaded result independently."""
+
+import json
+import time
+import tarfile
+from pathlib import Path
+from fastapi.responses import StreamingResponse
+from uuid import UUID
+
+from fastapi import HTTPException, Query, Request, UploadFile
+from sqlmodel import select
+
+from orm_import.database_declaration import (
+    Code, FCHK_File, MOM_File, ISD_SRF_File, DNS_ESP_SRF_File, DMP_ESP_SRF_File, MOL_ESP_SRF_File,
+    Molecular_Multipoles, Wave_Function, Molecular_Polarizability, ElectrostaticPartitioning, Distributed_Multipoles, KLD,
+    ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF,
+)
+from orm_import.qcAPI_database import RecordStatus, Worker
+from orm_import.utils import get_object_for_tag
+from server_internal.fill.fill import upload_file_ext, wrapper_gen_fill
+from server_internal.get.get_ext import create_worker, make_production_data, return_data
+from util.trackers import track_http_request
+
+
+SURFACES = (
+    ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF,
+)
+STAGES = {model.__name__: model for model in (
+    *SURFACES, Wave_Function, Molecular_Polarizability, ElectrostaticPartitioning, Distributed_Multipoles, KLD,
+)}
+
+
+def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host):
+    # Lock before selection so two clients cannot claim the same pending row.
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    query = select(model).where(model.status == RecordStatus.pending)
+    if ids is not None:
+        query = query.where(model.id.in_(ids))
+    if surfaces is not None:
+        surface = model.id if model is ISD_SRF else model.surface_id
+        query = query.where(surface.in_(surfaces)).order_by(surface)
+    if code_tag:
+        query = query.where(model.code_tag == code_tag)
+    if method:
+        query = query.where(model.method == method)
+    query = query.order_by(model.timestamp, model.id)
+
+    # One transaction reserves the block. Each row has its own worker ID.
+    jobs = []
+    for row in session.exec(query.limit(limit)).all():
+        # Keep the association on the existing worker even when a heartbeat changes its timestamp.
+        name = model.__name__
+        worker = create_worker(session, f"{host}/{name}/{row.id}", row)
+        data = return_data(worker_id=str(worker), record=row, record_type=name)
+        make_production_data(data)
+        # Supply related objects with the claim, including sources used by potential maps.
+        if row.code_tag:
+            data.sub_entries["Code"] = session.get(Code, row.code_tag)
+        if isinstance(row, (ISD_SRF, DNS_ESP_SRF)):
+            checkpoint = session.get(FCHK_File, row.wave_function_id)
+            if checkpoint:
+                data.sub_entries["FCHK_File"] = checkpoint
+        if isinstance(row, (MOL_ESP_SRF, DMP_ESP_SRF)):
+            if row.distributed_multipoles_id is not None:
+                source = session.get(Distributed_Multipoles, row.distributed_multipoles_id)
+                data.sub_entries["Distributed_Multipoles"] = source
+            elif isinstance(row, MOL_ESP_SRF):
+                source = session.get(Molecular_Multipoles, row.molecular_multipoles_id)
+                wfn = session.get(Wave_Function, source.wfn_id)
+                for obj in (source, wfn, wfn.conformation, wfn.conformation.compound):
+                    data.sub_entries[type(obj).__name__] = obj
+        jobs.append(data.model_dump())
+    session.commit()
+    return jobs
+
+
+def submit_one(session, storage, version, item, files):
+    # Validate ownership before touching any stored outputs.
+    name, key = item["model"], item["id"]
+    model = STAGES[name]
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    row = session.get(model, key)
+    worker = session.get(Worker, UUID(item["worker_id"]))
+    data = item.get("data")
+    if row is None:
+        raise ValueError(f"Unknown {name} row {key}")
+    if worker is None and (row.status == (data["main_record"]["status"] if data else RecordStatus.pending)):
+        # A previous request may have committed before its response reached the client.
+        session.rollback()
+        return
+    if (worker is None or not worker.hostname.endswith(f"/{name}/{key}")
+            or row.status != RecordStatus.running or row.timestamp != item["timestamp"]):
+        raise ValueError(f"Expired claim for {name} row {key}")
+
+    # Return unstarted jobs after interruption. Never release a different worker's claim.
+    if data is None:
+        row.status = RecordStatus.pending
+        session.delete(worker)
+        session.commit()
+        return
+
+    # Verify the job identity and restrict each producer to its own output types.
+    entry, children = data["main_record"], data["sub_entries"]
+    success = entry["status"] == RecordStatus.succeeded
+    summary = name + "_Run_Summary"
+    if (entry["id"] != key or entry["status"] not in (RecordStatus.failed, RecordStatus.succeeded)
+            or children[summary]["id"] != key):
+        raise ValueError(f"Invalid result for {name} row {key}")
+    stored = row.model_dump(mode="json")
+    identity = {Wave_Function: ("method", "basis", "conformation_id", "protocol_hash", "code_tag"),
+                Molecular_Polarizability: ("wfn_id", "approach", "specs_hash", "code_tag")}
+    fields = identity[model] if model in identity else model.job_key()
+    for field in fields:
+        if entry[field] != stored[field]:
+            raise ValueError(f"Changed job field {field}")
+
+    # The checkpoint from a response calculation belongs to the wave function.
+    output_id = key
+    allowed = {summary}
+    output = None
+    if model in SURFACES and success:
+        output = name + "_File"
+        if model is not ISD_SRF:
+            allowed.add(name + "_Stats")
+            if children[name + "_Stats"]["id"] != key:
+                raise ValueError("Invalid surface statistics")
+    elif model is ElectrostaticPartitioning:
+        allowed.update(("Distributed_Multipoles", "ISA_Weights"))
+        if success:
+            output = "MOM_File"
+    elif model in (Wave_Function, Molecular_Polarizability):
+        allowed.add("Molecular_Multipoles")
+        if model is Molecular_Polarizability:
+            allowed.update(("Wave_Function", "Molecular_Polarizability"))
+            output_id = row.wfn_id
+        if success and len(files) == 2:
+            output = "FCHK_File"
+    if set(children) - allowed or len(files) != 1 + int(output is not None):
+        raise ValueError(f"Unexpected outputs for {name} row {key}")
+
+    # Files and the standard result handler share the same transaction.
+    session.merge(upload_file_ext(storage, files[0], get_object_for_tag(name + "_Run_Files"), key))
+    if output:
+        session.merge(upload_file_ext(storage, files[1], get_object_for_tag(output), output_id))
+    wrapper_gen_fill(entry, session, item["worker_id"], name, track_http_request(), version, sub_entries=children)
+
+
+def stream_inputs(paths):
+    # Stream regular files in request order. No client path is used on the server.
+    for index, path in enumerate(paths):
+        with path.open("rb") as source:
+            info = tarfile.TarInfo(str(index) + "".join(path.suffixes))
+            info.size = path.stat().st_size
+            yield info.tobuf()
+            while chunk := source.read(1024 * 1024):
+                yield chunk
+            # Tar members end on block boundaries. Two empty blocks end the stream.
+            yield bytes(-info.size % tarfile.BLOCKSIZE)
+    yield bytes(2 * tarfile.BLOCKSIZE)
+
+
+def add_job_batches(app, SessionDep, storage):
+    @app.post("/job_batch/inputs")
+    def inputs(session: SessionDep, keys: list[tuple[str, str | int]]):
+        # A comparison consumes at most three files per job.
+        models = {cls.__name__: cls for cls in (FCHK_File, MOM_File, ISD_SRF_File, DNS_ESP_SRF_File,
+                                               DMP_ESP_SRF_File, MOL_ESP_SRF_File)}
+        if not 1 <= len(keys) <= 300 or any(name not in models for name, _ in keys):
+            raise HTTPException(422, "Invalid input selection")
+        paths = []
+        for name, key in keys:
+            row = session.get(models[name], key)
+            if row is None:
+                raise HTTPException(404, f"Missing {name} row {key}")
+            paths.append(Path(row.get_realpath(check=True)))
+        return StreamingResponse(stream_inputs(paths), media_type="application/x-tar")
+
+    @app.get("/job_batch/surfaces")
+    def surfaces(session: SessionDep, after: int = 0, limit: int = Query(10, ge=1, le=100),
+                 ids: list[int] | None = Query(None), pending: bool = False):
+        # Keyset pagination stays bounded even when every surface is already complete.
+        status = RecordStatus.pending if pending else RecordStatus.succeeded
+        query = select(ISD_SRF.id).where(ISD_SRF.status == status, ISD_SRF.id > after)
+        if ids:
+            query = query.where(ISD_SRF.id.in_(ids))
+        return session.exec(query.order_by(ISD_SRF.id).limit(limit)).all()
+
+    @app.post("/job_batch/claim/{name}")
+    def claim(name: str, selection: dict, session: SessionDep, request: Request,
+              code_tag: str | None = None, method: str | None = None, limit: int = Query(10, ge=1, le=100)):
+        model = STAGES.get(name)
+        ids, surfaces = selection.get("ids"), selection.get("surfaces")
+        if (model is None or set(selection) - {"ids", "surfaces"}
+                or (surfaces is not None and model not in SURFACES)
+                or (method and model is not ElectrostaticPartitioning)
+                or any(group is not None and (not isinstance(group, list) or not 1 <= len(group) <= 100)
+                       for group in (ids, surfaces))):
+            raise HTTPException(422, "Invalid batch selection")
+        return claim_jobs(session, model, ids, surfaces, code_tag, method, limit, request.client.host)
+
+    @app.post("/job_batch/heartbeat")
+    def heartbeat(session: SessionDep, ids: list[UUID]):
+        # A queued job is still owned while its siblings occupy the subprocesses.
+        workers = session.exec(select(Worker).where(Worker.id.in_(ids))).all()
+        for worker in workers:
+            worker.timestamp = time.time()
+        session.commit()
+        return len(workers)
+
+    @app.post("/job_batch/submit")
+    def submit(session: SessionDep, request: Request, manifest: UploadFile, files: list[UploadFile] = None):
+        # Parse one multipart request, then acknowledge each job independently.
+        items = json.load(manifest.file)
+        files = files or []
+        if not 1 <= len(items) <= 100 or sum(item["count"] for item in items) != len(files):
+            raise HTTPException(422, "Invalid batch size")
+
+        # Each manifest entry consumes its files even if its database write fails.
+        errors = {}
+        for item in items:
+            count = item["count"]
+            if count not in (0, 1, 2):
+                raise HTTPException(422, "Invalid file count")
+            try:
+                submit_one(session, storage, request.app.state.version_key, item, files[:count])
+            except Exception as exc:
+                session.rollback()
+                errors[item["worker_id"]] = str(exc)
+            files = files[count:]
+        return {"errors": errors}

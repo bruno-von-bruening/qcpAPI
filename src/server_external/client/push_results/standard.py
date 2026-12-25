@@ -3,7 +3,6 @@
 import json
 import os
 from http import HTTPStatus
-from typing import List
 
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from sqlmodel import SQLModel
@@ -43,13 +42,8 @@ def check_record_convereged(tracker,entry:SQLModel) -> bool:
         return True
 
 
-def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_id:str, do_test=False, delete_local=True):
-    """
-    1. Process the results of the job to universal form for upload
-    2. push them to the server
-
-    delete_local: if True, then delete files after upload
-    """
+def prepare_standard_results(tracker, results):
+    """Finalize the archived diagnostics and the database payload before any transfer."""
     record=results.record
     the_model=type(record)
 
@@ -63,17 +57,9 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
         )
         results.sub_entries[run_data_model.__name__] = run_data
 
-    # The entry should correspond to a SQLModel class
-    # the_model=get_object_for_tag(UNIQUE_NAME)
-
     results.inherit_id_to_subentries()
 
-
-    # Keep failed test runs available locally as well as in server storage.
-    failed_test = do_test and record.status != RecordStatus.succeeded
-
-    # Leave the worker directory before submitting results and cleaning up.
-    os.chdir('..')
+    # Snapshot the worker output before packing its directory.
     try:
         out_fi=os.path.join( results.run_data.run_directory, 'results_for_database.json' )
         with open(out_fi, 'w') as wr:
@@ -81,26 +67,29 @@ def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_
         results.run_data.run_files_to_store.update({f"dumped_results": out_fi})
     except Exception as ex:
         raise Exception(f"Could not prepare results_for_database.json for upload: {ex}") from ex
+    # Serialize the same validated subentries for individual and grouped uploads.
+    def serialize(value):
+        if isinstance(value, list):
+            return [serialize(item) for item in value]
+        if isinstance(value, dict):
+            return {key: serialize(item) for key, item in value.items()}
+        if isinstance(value, SQLModel):
+            if hasattr(value, "validated"):
+                value = value.validated()
+            return value.model_dump(mode="json")
+        return value
+
+    return dict(main_record=record.model_dump(mode="json"), sub_entries=serialize(results.sub_entries))
+
+
+def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_id:str, do_test=False, delete_local=True):
+    # Keep failed test runs available locally as well as in server storage.
+    record = results.record
+    the_model = type(record)
+    failed_test = do_test and record.status != RecordStatus.succeeded
+    os.chdir('..')
+    data = prepare_standard_results(tracker, results)
     try:
-        # Serialize the lead record and its related entries for the fill endpoint.
-        def drop_them(v:dict|List[dict]|SQLModel|List[SQLModel]):
-            if isinstance(v,list):
-                return [ drop_them(vi) for vi in v ]
-            elif isinstance(v,dict):
-                return { k: drop_them(vi) for k,vi in v.items() }
-            elif issubclass(type(v), SQLModel):
-                if hasattr(v, 'validated'):
-                    return v.validated().model_dump()
-                else:
-                    return v.model_dump()
-            else:
-                return v
-        data=dict(
-            main_record=record.model_dump(mode="json"),
-            sub_entries= dict( (k, drop_them(v))
-                          for k,v in results.sub_entries.items()
-            ),
-        )
         response = push_results_generic(
             tracker, record, f"{serv_adr}/fill/{the_model.__name__}/{worker_id}", data,
             run_directory=results.run_data.run_directory, files_for_entries=results.files_for_entries,
