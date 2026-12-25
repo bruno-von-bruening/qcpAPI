@@ -84,7 +84,7 @@ def main():
     # Use a project's own exporter and the environment declared by its recipe.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path)
-    parser.add_argument("--exporter", type=Path, default=Path("bin/qcp_export_envo.py"))
+    parser.add_argument("--exporter", type=Path)
     args = parser.parse_args()
     recipe = args.recipe
     if recipe is None:
@@ -115,7 +115,12 @@ def main():
             return 1
 
     print(f"\n== [LOC] Refresh dependency pins in {recipe} ({name}) ==", flush=True)
-    if args.exporter.is_file():
+    if args.exporter is None:
+        # Resolve this checkout even when the exporter runs in a temporary directory.
+        source = str(Path("src").resolve())
+        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (source, os.getenv("PYTHONPATH"))))
+        command = [sys.executable, "-m", "qcpAPI", "export"]
+    elif args.exporter.is_file():
         command = [sys.executable, args.exporter.resolve()]
     else:
         # Some packages expose the exporter as a console script.

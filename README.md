@@ -375,7 +375,7 @@ Activate the environment named in `install/qcpAPI_env.yml` before committing
 When the installed `qcp_global_utils` provides the shared Git hooks, pre-commit
 checks checkout imports and pre-push validates the local Conda recipe through
 those helpers.
-Before a commit, the refresh hook runs the project's `qcp_export_envo.py`
+Before a commit, the refresh hook runs the project's `qcp_api export`
 in the environment named by its Conda recipe. It applies the exported Git pins
 to the recipe. For qcpAPI it then runs `install/env_setup.py generate` to
 refresh the registry and worker recipes. After a successful refresh the hook
@@ -434,7 +434,7 @@ environment named by the pushed recipe. A worker version mismatch or dirty build
 blocks the push. The hook then runs the exporter's read-only check:
 
 ```bash
-python bin/qcp_export_envo.py --check -f install/qcpAPI_env.yml
+qcp_api export --check -f install/qcpAPI_env.yml
 ```
 
 This verifies the running Conda environment and compares the three custom pip

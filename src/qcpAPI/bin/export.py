@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+"""Export the qcpAPI environment or verify local dependency pins."""
 
 import argparse
 from contextlib import redirect_stdout
@@ -25,8 +25,6 @@ DEPENDENCIES=[
     'qcp_global_utils',
     'qcp_objects',
     'qcp_orm',
-    # 'run_camcasp',
-    # 'run_psi4',
 ]
 
 
@@ -104,20 +102,18 @@ def check_environment(path, names):
     return int(failed)
 
 
-def main():
-    # Keep export and installation options delegated to the shared package exporter.
-    if "--check" not in sys.argv[1:]:
-        if any(flag in sys.argv[1:] for flag in ("--help", "-h")):
-            print("Read-only check: --check -f RECIPE verifies the active environment and installed dependency pins.")
-        return main_parser(MAIN_PKG, DEPENDENCIES)
+def main(argv=None):
+    # Delegate recipe exports to the shared parser.
+    args = sys.argv[1:] if argv is None else argv
+    if "--check" not in args:
+        if "--help" in args or "-h" in args:
+            print("Use --check -f RECIPE to verify the active environment and installed dependency pins.")
+        return main_parser(MAIN_PKG, DEPENDENCIES, argv=args, command="qcp_api export")
 
-    # Check mode accepts only a recipe and never invokes an updater.
-    parser = argparse.ArgumentParser(description="Check installed qcpAPI dependencies against a Conda recipe.")
+    # Check mode never invokes the exporter or modifies the recipe.
+    parser = argparse.ArgumentParser(prog="qcp_api export", description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("-f", "--env-file", required=True, type=Path)
-    args = parser.parse_args()
-    return check_environment(args.env_file, DEPENDENCIES)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    options = parser.parse_args(args)
+    if check_environment(options.env_file, DEPENDENCIES):
+        parser.exit(1)

@@ -32,7 +32,7 @@ check_tree() {
 
     # Reject worker mismatches and dirty builds before any remote clones or installs.
     PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}" run_check "worker versions" "${runner[@]}" -W error::UserWarning:util.code_version install/env_setup.py check
-    PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" run_check "installed qcpAPI dependencies" "${runner[@]}" "$root/bin/qcp_export_envo.py" --check -f install/qcpAPI_env.yml
+    PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}" run_check "installed qcpAPI dependencies" "${runner[@]}" -m qcpAPI export --check -f install/qcpAPI_env.yml
 
     # Test the committed qcpAPI installation in a fresh test_<recipe name> environment.
     QCPAPI_PRE_PUSH_CHECKPOINT="${1:-}" run_check "pytest with scientific test workers" "${runner[@]}" -I -c '

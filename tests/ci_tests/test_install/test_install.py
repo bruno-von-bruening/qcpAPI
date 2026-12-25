@@ -3,18 +3,16 @@
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_global_utils.environment.file_handling import load_json_or_yaml
 
-import os,sys
+import os
 HOME=os.path.realpath('../../../')
 
-# add the $HOME/bin/qcp_export_env.py file to path
 
 def main(conda_env_file=None,install=True):
 
     if not conda_env_file:
         conda_env_file=os.path.join(HOME, 'install', 'qcpAPI_env.yml')
 
-    sys.path.insert(1,os.path.join(HOME, 'bin'))
-    from qcp_export_envo import MAIN_PKG, DEPENDENCIES
+    from qcpAPI.bin.export import MAIN_PKG, DEPENDENCIES
     from qcp_versioning.package_docu import main as main_install
 
 
@@ -55,8 +53,3 @@ if __name__ == '__main__':
     parser.add_argument( '-f', '--file', type=str, help="Path to the conda environment file to be exported and installed (if not provided, default is the install/qcpAPI_env.yml file).")
     args=parser.parse_args()
     main(conda_env_file=args.file, install=not args.no_install)
-
-# run_shell_command( f"qcp_export_env.py -f {install_file} -t" )
-
-
-

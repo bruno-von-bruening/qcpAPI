@@ -8,6 +8,7 @@ from . import __version__
 
 
 COMMANDS = {
+    "EXPORT": ("export", "Export or check the qcpAPI Conda environment"),
     "RUN": ("run_server", "Start the QCP API server"),
     "POPULATE": ("populate", "Populate the database with tables"),
     "SPAWN_WORKERS": ("spawn_workers", "Spawn multiple workers for outstanding jobs"),

@@ -10,11 +10,9 @@ import yaml
 
 
 @pytest.fixture
-def exporter(monkeypatch):
-    # Import the CLI from the checkout whose hook is being tested.
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "bin"))
-    import qcp_export_envo
-    return qcp_export_envo
+def exporter():
+    from qcpAPI.bin import export
+    return export
 
 
 def test_local_dependency_checkout(exporter, tmp_path, monkeypatch):
@@ -73,3 +71,19 @@ def test_read_only_recipe_check(exporter, tmp_path, monkeypatch, capsys):
     assert exporter.check_environment(recipe, ["qcp_orm"]) == 1
     assert "requires Conda environment" in capsys.readouterr().err
     assert recipe.read_text() == contents
+
+
+def test_export_cli(exporter, monkeypatch, tmp_path):
+    from qcpAPI.cli import main
+
+    # Forward the subcommand arguments and keep check failures visible to hooks.
+    calls = []
+    monkeypatch.setattr(exporter, "main_parser", lambda *args, **kwargs: calls.append(kwargs))
+    recipe = str(tmp_path / "recipe.yml")
+    main(["export", "-f", recipe])
+    assert calls == [{"argv": ["-f", recipe], "command": "qcp_api export"}]
+    monkeypatch.setattr(exporter, "check_environment", lambda path, names: 1)
+    with pytest.raises(SystemExit) as exc:
+        main(["export", "--check", "-f", recipe])
+    assert exc.value.code == 1
+    assert len(calls) == 1
