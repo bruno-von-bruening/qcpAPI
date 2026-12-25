@@ -5,7 +5,51 @@ import json
 import numpy as np
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import select
+from sqlmodel import select, func
+
+from util.camcasp import camcasp_settings, default_camcasp_grid, partition_method
+
+
+def eligible_grids(session, camcasp=False, method=None):
+    # Seed each worker's default independently, including mixed databases.
+    from orm_import.database_declaration import grid_setup
+    condition = grid_setup.radial_transform == "euler_maclaurin"
+    grids = session.exec(select(grid_setup).where(condition if camcasp else ~condition)).all()
+    if not grids:
+        grids = [default_camcasp_grid(method) if camcasp else grid_setup()]
+        session.add(grids[0])
+        session.flush()
+    return grids
+
+
+def camcasp_inputs(session, values, method):
+    from orm_import.database_declaration import grid_setup
+
+    # Resolve smoothing before hashing, so omitted and explicit defaults coincide.
+    values = values.copy()
+    settings = camcasp_settings(method, values.get("settings", {}), values.pop("basis", None))
+    if method == "GDMA":
+        if "grid_id" in values:
+            settings.check_grid(values["grid_id"])
+        if settings.switch == 0:
+            return dict(values, method=method, settings=settings.model_dump(), grid_id=None)
+
+    # Only numerical calculations create or resolve a grid.
+    if values.get("grid_id") is None:
+        grid = default_camcasp_grid(method, becke_order=getattr(settings, "becke_smoothing", 3))
+        if session.get(grid_setup, grid.grid_hash) is None:
+            session.add(grid)
+            session.flush()
+    else:
+        grid = session.get(grid_setup, values["grid_id"])
+        if grid is None or grid.radial_transform != "euler_maclaurin":
+            raise ValueError("Select a CamCASP grid")
+    if method == "GDMA":
+        if "becke_smoothing" in settings.model_fields_set and settings.becke_smoothing != grid.becke_order:
+            raise ValueError("Conflicting DMA and grid smoothing")
+        settings.becke_smoothing = grid.becke_order
+    return dict(values, method=method, settings=settings.model_dump(), grid_id=grid.grid_hash)
+
 
 
 def selected_rank_mask(values, available, model):
@@ -36,6 +80,18 @@ def surface_job_inputs(session, model, values):
         DNS_ESP_SRF, DMP_ESP_SRF, Distributed_Multipoles, ElectrostaticPartitioning,
         ISD_SRF, MOL_ESP_SRF, Molecular_Multipoles,
     )
+    if model is ElectrostaticPartitioning:
+        method = partition_method(values.get("method", ""))
+        if method in {"GDMA", "BSISA"}:
+            return camcasp_inputs(session, values, method)
+
+    # Reject incompatible scalar selectors as well as filtering automatic crossings.
+    if values.get("grid_id") and model.__name__ in {"ElectrostaticPartitioning", "KLD", "DNS_ESP_SRF"}:
+        from orm_import.database_declaration import grid_setup
+        grid = session.get(grid_setup, values["grid_id"])
+        if grid is not None and grid.radial_transform == "euler_maclaurin":
+            raise ValueError("This worker cannot use a CamCASP grid")
+
     # Record Horton's requested lmax in the job identity before checking for duplicates.
     if model is ElectrostaticPartitioning and str(values.get("method", "")).upper() in {"MBIS", "LISA"}:
         settings = values.get("settings", {})
@@ -108,31 +164,34 @@ def surface_job_inputs(session, model, values):
     return values
 
 
-def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None):
+def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None,
+                     cross_grids=True):
     """Generate jobs from the eligible parents, inside the population transaction."""
     from orm_import.database_declaration import (
         DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, FCHK_File, ISD_SRF,
-        KLD, Distributed_Polarisabilities, ElectrostaticPartitioning, ISA_Weights, DNS_ESP_SRF, Wave_Function, grid_setup,
+        KLD, Distributed_Polarisabilities, ElectrostaticPartitioning, ISA_Weights, DNS_ESP_SRF, Wave_Function,
         MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Distributed_Multipoles,
     )
-
-    def settings(model):
-        rows = session.exec(select(model)).all()
-        if not rows:
-            rows = [model()]
-            session.add(rows[0])
-            session.flush()
-        return rows
 
     # Partitionings and surfaces use completed wave functions with a stored checkpoint.
     if model in (ElectrostaticPartitioning, ISD_SRF):
         query = select(Wave_Function.id).join(FCHK_File).where(Wave_Function.status == 1)
         if ids != "all":
             query = query.where(Wave_Function.id.in_(ids))
+        # Only BS-ISA needs an automatic atomic auxiliary basis.
+        if model is ElectrostaticPartitioning and partition_method(method or "") == "BSISA":
+            query = query.where(Wave_Function.basis.in_((
+                "cc-pvdz", "aug-cc-pvdz", "cc-pvtz", "aug-cc-pvtz", "d-aug-cc-pvtz", "aug-cc-pvqz",
+            )))
         wfns = session.exec(query).all()
         if model is ElectrostaticPartitioning:
             if not method:
                 raise ValueError("Provide a partitioning method")
+            method = partition_method(method)
+            if method in {"GDMA", "BSISA"} and cross_grids:
+                return [dict(wave_function_id=wfn, method=method, basis=basis,
+                             grid_id=grid.grid_hash, code_tag=code_tag)
+                        for grid in eligible_grids(session, camcasp=True, method=method) for wfn in wfns]
             return [{"wave_function_id": wfn, "method": method, "settings": {"basis": basis} if basis is not None else {}, "code_tag": code_tag}
                     for wfn in wfns]
         return [{"wave_function_id": wfn, "code_tag": code_tag}
@@ -154,14 +213,14 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         partitions = session.exec(select(ISA_Weights.id).join(ElectrostaticPartitioning).where(
             ElectrostaticPartitioning.family == family, ElectrostaticPartitioning.status == 1)).all()
         return [{"partitioning_id": part, "grid_id": grid.grid_hash, "code_tag": code_tag}
-                for grid in settings(grid_setup) for part in partitions]
+                for grid in eligible_grids(session) for part in partitions]
     if model is DNS_ESP_SRF:
         query = select(ISD_SRF).where(ISD_SRF.status == 1)
         if ids != "all":
             query = query.where(ISD_SRF.id.in_(ids))
         surfaces = session.exec(query).all()
         return [{"wave_function_id": surf.wave_function_id, "surface_id": surf.id,
-                 "grid_id": grid.grid_hash, "code_tag": code_tag} for grid in settings(grid_setup) for surf in surfaces]
+                 "grid_id": grid.grid_hash, "code_tag": code_tag} for grid in eligible_grids(session) for surf in surfaces]
 
     # DMP maps pair parents on the same wave function. Differences pair maps on the same mesh.
     if model is Distributed_Polarisabilities:
@@ -219,6 +278,16 @@ def expand_parent_inputs(session, model, records):
             yield record
             continue
 
+        # Expand wave functions alone for DMA0 and for a method-specific default grid.
+        cross_grids = True
+        method = partition_method(record.get("method", "")) if model.__name__ == "ElectrostaticPartitioning" else None
+        if method in {"GDMA", "BSISA"}:
+            if method == "GDMA" and "grid_id" in record:
+                camcasp_settings(method, record.get("settings", {})).check_grid(record["grid_id"])
+            cross_grids = record.get("grid_id") is not None
+            if not cross_grids:
+                selectors.pop("grid_id", None)
+
         # Intersect each selector independently with the compatible, completed parents.
         allowed = {}
         for key, value in selectors.items():
@@ -230,7 +299,8 @@ def expand_parent_inputs(session, model, records):
                     raise ValueError(f"{key} expects inherit_all or a list of parent IDs")
                 allowed[key] = set(values)
         options = {key: value for key, value in record.items() if key not in selectors}
-        candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"))
+        candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"),
+                                      cross_grids=cross_grids)
         if model.__name__ == "Distributed_Polarisabilities" and options:
             raise ValueError(f"Unexpected distributed polarisability inputs: {sorted(options)}")
         for candidate in candidates:
@@ -241,6 +311,9 @@ def expand_parent_inputs(session, model, records):
 def job_already_present(session, model, row, key, force):
     # Prefer the requested version even when a different version was stored first.
     identity = {name: getattr(row, name) for name in key}
+    if getattr(row, "method", None) in {"GDMA", "BSISA"} and "settings" in identity:
+        del identity["settings"]
+        identity["settings_hash"] = row.settings_hash
     match = session.exec(select(model).filter_by(**identity)).one_or_none()
     if match is not None or force:
         return match, False

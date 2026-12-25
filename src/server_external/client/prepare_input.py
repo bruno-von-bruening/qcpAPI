@@ -10,7 +10,7 @@ from run_routines.surfaces.workflow import SURFACE_WORKERS, run_surface_job
 from run_routines.wave_function.run_wfn import compute_wave_function
 from run_routines.pol.run_pol import compute_polarizability_psi4
 from run_routines.part.run_partitioning import exc_partitioning
-from run_routines.part.run_partitioning_camcasp import run_gdma
+from run_routines.part.run_partitioning_camcasp import run_camcasp
 from util.sql_util import is_record_type
 
 from qcp_objects.objects.properties import geometry
@@ -68,10 +68,13 @@ def prepare_molpol_script(command, record:SQLModel, code:Code, conformation, com
 
 def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
     checkpoint = registry.checkpoint(record.wave_function_id, Path(tracker.working_dir))
-    if record.method == "GDMA":
+    if record.method in {"GDMA", "BSISA"}:
         command = registry.commands["camcasp"]
         wfn = registry.resolve(Wave_Function, record.wave_function_id)
-        return partial(run_gdma, *command, checkpoint=checkpoint, basis=wfn.basis)
+        grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
+        if record.method == "BSISA" and grid is None:
+            grid = grid_setup.from_camcasp_grid()
+        return partial(run_camcasp, *command, checkpoint=checkpoint, wfn=wfn, grid=grid)
     python, horton_script = registry.commands["horton"]
     grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
     return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid,

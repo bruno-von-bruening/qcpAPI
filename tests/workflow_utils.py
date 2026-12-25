@@ -95,6 +95,13 @@ def get_records(address, table, record_id="all", **filters):
     return json.loads(response.json()["json"])["record"]
 
 
+def native_moments(address, partitioning_id):
+    # Independent evaluations share the fit but have a calculation ID.
+    rows = get_records(address, "Distributed_Multipoles", partitioning_id=partitioning_id)
+    native, = (row for row in rows if row["side_result_from"] == f"ElectrostaticPartitioning%{partitioning_id}")
+    return native
+
+
 def get_record(address, table, record_id="all", **filters):
     # Require exactly one match for a single-row assertion.
     records = get_records(address, table, record_id, **filters)

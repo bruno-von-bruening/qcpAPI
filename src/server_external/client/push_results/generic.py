@@ -1,12 +1,14 @@
 """Pack, upload, and clean up run files for any calculation."""
 
 from pathlib import Path
+import re
 from shutil import copy2, copytree, rmtree
 from tempfile import TemporaryDirectory, mkdtemp
 
 import requests
 from sqlmodel import SQLModel
 
+from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.utils import get_object_for_tag
 from receiver.get_request import upload_file
@@ -15,6 +17,16 @@ from util.run_utils import Tracker
 from util.sql_util import get_primary_key
 
 from ..util import cd, pack_run_directory
+
+
+_CAMCASP_SCRATCH = re.compile(
+    r"^TMP_|\.(?:movecs|fchk)(?:\.(?:xz|gz|bz2|zst|zstd|lzma|lz4|zip|Z))*$", re.IGNORECASE,
+)
+
+
+def _ignore_camcasp_files(directory, names):
+    # Filter only the archive copy, including scratch directories and compressed checkpoints.
+    return [name for name in names if _CAMCASP_SCRATCH.search(name)]
 
 
 def pack_results_files(
@@ -27,20 +39,25 @@ def pack_results_files(
     key = get_primary_key(record)
     archive_id = "_".join(map(str, key)) if isinstance(key, tuple) else str(key)
 
+    # DMA and DMA0 share the GDMA method. Other workers keep their existing archive policy.
+    ignore = None
+    if isinstance(record, ElectrostaticPartitioning) and record.method in {"GDMA", "BSISA"}:
+        ignore = _ignore_camcasp_files
+
     # Pack the files in a temporary workspace.
     directory = Path(run_directory if run_directory is not None else tracker.working_dir).resolve()
     with TemporaryDirectory(dir=directory.parent) as temporary:
         source = directory
-        if filenames is not None or exclude_files:
+        if filenames is not None or exclude_files or ignore:
             source = Path(temporary) / "run_files"
             source.mkdir()
             candidates = filenames if filenames is not None else (path.name for path in directory.iterdir())
             for filename in candidates:
-                if filename in exclude_files:
+                if filename in exclude_files or (ignore and ignore(directory, Path(filename).parts)):
                     continue
                 entry = directory / filename
                 if entry.is_dir() and not entry.is_symlink():
-                    copytree(entry, source / filename, symlinks=True)
+                    copytree(entry, source / filename, symlinks=True, ignore=ignore)
                 else:
                     copy2(entry, source / filename, follow_symlinks=False)
 

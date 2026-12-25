@@ -163,7 +163,7 @@ def main(
     for model in chain:
         workers = PROPERTY_WORKERS.get(model, ())
         if model is ElectrostaticPartitioning and method:
-            workers = ("camcasp",) if method.upper() == "GDMA" else ("horton",)
+            workers = ("camcasp",) if method.upper() in {"GDMA", "BSISA"} else ("horton",)
         tags.extend(workers)
     commands = worker_commands(config, tags)
 

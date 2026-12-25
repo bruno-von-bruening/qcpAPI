@@ -1,4 +1,6 @@
 
+from shlex import join
+
 from . import *
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_global_utils.environment.file_handling import temporary_file
@@ -39,5 +41,7 @@ def get_fchk_file(host_url, fchk_file_id:str) -> temporary_file:
 
 @val_call
 def run_camcasp(executable:file, script:file,  fchk_file:file, weight_file:file):
-    cmd=f"{executable} {script} --wfn {fchk_file} --part {weight_file} isapol --exc"
+    # Keep native scratch files local to this job.
+    cmd = join(["env", f"CAMCASP_SCRATCH={os.getcwd()}", str(executable), str(script),
+                "--wfn", str(fchk_file), "--part", str(weight_file), "isapol", "--exc"])
     run_shell_command(cmd)

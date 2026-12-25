@@ -80,6 +80,66 @@ Use it to find jobs with the same settings across wavefunctions and grids.
 curl 'http://localhost:8000/get/ElectrostaticPartitioning?ids=all&settings_hash=44136fa355b3678a1146ad16f7e8649e'
 ```
 
+#### CamCASP partitioning
+
+Use the `run_camcasp` worker with `part --settings` support and a qcp_orm schema
+that accepts `radial_transform: euler_maclaurin`. Existing databases with the older
+grid constraint need a schema migration before inserting CamCASP grids.
+
+```yaml
+records:
+  - wave_function_id: inherit_all
+    method: BSISA
+    basis: set2
+    settings: {min_s_exp_h: 0.0, df_weight: 0.0, max_rank: 4}
+  - wave_function_id: inherit_all
+    method: GDMA
+    settings: {switch: 3, becke_smoothing: 3, max_rank: 5}
+  - wave_function_id: inherit_all
+    method: GDMA
+    settings: {switch: 0}
+    grid_id: null
+```
+
+Automatic population selects completed checkpoints. Only BS-ISA requires
+a supported automatic auxiliary basis. Numerical DMA defaults
+to 80 Euler–Maclaurin radial points and 590 Lebedev points. BS-ISA defaults
+to 40 Euler–Maclaurin radial points and 434 Lebedev points. Both use Slater
+radii. For DMA0 (`switch: 0`), omit `grid_id`
+or set it to `null`. DMA0 rejects grid IDs and numerical DMA rejects explicit
+`null`. For BS-ISA and numerical DMA, omit `grid_id` in a record to use the default or use
+`grid_id: inherit_all` to cross all registered CamCASP grids. Supply
+`grid_id` to select an existing CamCASP grid. The worker asks `run_camcasp`
+for a YAML template, applies the stored grid and job settings, and passes
+`partition.yaml` back to the runner for CKS generation and execution.
+Only BS-ISA accepts `aux_basis` and `atom_aux_basis`. GDMA accepts site radii in bohr, for example
+`radii: {H_01: 0.8}`. The BS-ISA `basis` is stored in the canonical settings
+and passed as `isa_basis`. The checkpoint provides the QM basis.
+BS-ISA requires `max_rank: 4`. DMA defaults to rank 5.
+
+To register the default numerical DMA grid explicitly, save this as `native.yaml`.
+
+```yaml
+records:
+  - radial_transform: euler_maclaurin
+    radial_points: 80
+    angular_points: 590
+```
+
+Run `qcp_api populate -p grid_setup --config client.yaml --files native.yaml`.
+Use the returned hash as `grid_id` alongside `method` in the partitioning record.
+
+Use `qcp_api client -p part_nokld --config client.yaml` for partitioning alone.
+BS-ISA stores the analytical `*_ISA.mom` multipoles and fitted atomic weights.
+Set `settings: {compute_on_grid: true}` when populating BS-ISA to also compute
+and select the numerical `*_ISA-GRID.mom` result. DMA stores the punch file and multipoles.
+
+BS-ISA and GDMA use the process-tree measurements and stage timings from
+the runner's `STORAGE_<jobname>.yaml`. The partitioning run summary records
+CPU load, memory, production time and the duration of each stage.
+The worker no longer samples scratch file sizes. The archive excludes
+temporary files, orbital vectors and checkpoint copies.
+
 #### Conformation coordinates
 
 When a geometry is imported as a `Conformation`, the database preserves atom order

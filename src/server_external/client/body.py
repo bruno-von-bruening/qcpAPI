@@ -2,7 +2,6 @@ from . import *
 
 from run_routines.wave_function.run_wfn import compute_wave_function
 from run_routines.part.run_partitioning import exc_partitioning
-from run_routines.part.run_partitioning_camcasp import exc_partitioning_camcasp
 from run_routines.surfaces.run_isodens_surf import run_isodens_surf
 from run_routines.surfaces.run_esp_surf import run_esp_surf
 from run_routines.surfaces.run_dmp_esp_surf import run_dmp_esp

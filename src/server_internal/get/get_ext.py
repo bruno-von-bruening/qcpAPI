@@ -75,6 +75,9 @@ def make_production_data(data:return_data)->return_data:
             if fchk is None:
                 raise ValueError(f"Missing FCHK file for {data.record.wave_function_id}")
             data.sub_entries[FCHK_File.__name__] = fchk
+            data.sub_entries[Wave_Function.__name__] = data.record.wave_function
+            if data.record.grid_setup is not None:
+                data.sub_entries[grid_setup.__name__] = data.record.grid_setup
         # KLD needs all records required to evaluate and identify its grid.
         elif is_record_type(data.record, KLD):
             partitioning = data.record.partitioning

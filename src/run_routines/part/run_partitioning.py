@@ -40,7 +40,7 @@ def read_distributed_moments(moment_file, partitioning_id, site_geometry=None):
                 or not np.allclose(site_geometry.coordinates, moments.atom_coordinates, atol=1e-7, rtol=0)):
             raise ValueError("GDMA site coordinates differ from the checkpoint geometry")
         moments.atom_types = site_geometry.atom_types
-    return Distributed_Multipoles.from_object(moments, id=partitioning_id)
+    return Distributed_Multipoles.from_object(moments, partitioning_id=partitioning_id)
 
 
 def read_horton_manifest(directory: Path):
@@ -89,7 +89,12 @@ def recover_horton_results(partitioning_id: int, manifest=None):
     # Load the distributed moments and the fitted stockholder weights for this run.
     files = (manifest if manifest is not None else read_horton_manifest(Path.cwd()))["files"]
     moment_file = Path(files["moments"]).resolve()
-    moments = read_distributed_moments(moment_file, partitioning_id)
+    # Preserve full Cartesian tensors when Horton exports its AIM distribution.
+    if files.get("aim_moments"):
+        document = yaml.safe_load(Path(files["aim_moments"]).read_text())
+        moments = Distributed_Multipoles.from_object(DistributedMultipoleMoments(**document), partitioning_id=partitioning_id)
+    else:
+        moments = read_distributed_moments(moment_file, partitioning_id)
 
     solution_file = Path(files["solution"])
     solution = yaml.safe_load(solution_file.read_text())

@@ -1,5 +1,24 @@
 from .. import *
 from orm_import.result_provenance import record_result_version
+from sqlmodel import select
+
+
+def store_moments(session, values, parent):
+    # Native moments are owned by the partitioning, even when result IDs diverge.
+    origin = f"ElectrostaticPartitioning%{parent['id']}"
+    previous = session.exec(select(Distributed_Multipoles.id).where(
+        Distributed_Multipoles.partitioning_id == parent["id"],
+        Distributed_Multipoles.side_result_from == origin,
+    )).one_or_none()
+    result = Distributed_Multipoles.model_validate(dict(
+        values, id=previous, side_result_from=origin, status=RecordStatus.succeeded,
+        partitioning_id=parent["id"], wave_function_id=parent["wave_function_id"],
+        code_tag=parent["code_tag"], grid_id=parent.get("grid_id"),
+        timestamp=parent["timestamp"], max_rank=max(values["ranks"]),
+    ))
+    result.to_object()
+    return session.merge(result)
+
 
 @validate_call
 def get_previous_record_wrap(session, object, id: str|int):
@@ -149,10 +168,13 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
     try:
         for result in mapper.values():
             model = result["the_model"]
-            child = model.model_validate(result["entry"])
-            if child.id != entry["id"]:
-                raise ValueError(f"{model.__name__} belongs to a different partitioning")
-            record = session.merge(child)
+            if model is Distributed_Multipoles:
+                record = store_moments(session, result["entry"], entry)
+            else:
+                child = model.model_validate(result["entry"])
+                if child.id != entry["id"]:
+                    raise ValueError(f"{model.__name__} belongs to a different partitioning")
+                record = session.merge(child)
 
             # Partitioning writes its side results through this dedicated path.
             if entry["status"] == RecordStatus.succeeded:
