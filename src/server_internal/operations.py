@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from pydantic import ConfigDict
-from sqlalchemy import and_
+from sqlalchemy import and_, func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import delete
 
@@ -201,11 +201,9 @@ def operation_functions(app, SessionDep, storage_info):
         force: bool=False,
         help: bool=False,
     ):
-        """Reset the selected records to pending. Requires force=true."""
+        """Preview the number of matching records, or reset them to pending with force=true."""
         if help:
             raise HTTPException(HTTPStatus.IM_A_TEAPOT, reset.__doc__)
-        if not force:
-            raise HTTPException(HTTPStatus.BAD_REQUEST, "Reset requires force=true.")
 
         # Restrict the update to the selected IDs and filters.
         try:
@@ -224,8 +222,13 @@ def operation_functions(app, SessionDep, storage_info):
         except (ValueError, KeyError) as error:
             raise HTTPException(HTTPStatus.BAD_REQUEST, str(error)) from error
 
-        # Commit all matched status changes together.
         try:
+            # Count the same selection without loading or changing records.
+            if not force:
+                count = session.exec(select(func.count()).select_from(query.subquery())).one()
+                return {"message": f"Matched {count} {model.__name__} records. Use --force to reset them to pending."}
+
+            # Commit all matched status changes together.
             results = session.exec(query).all()
             for record in results:
                 record.status = RecordStatus.pending

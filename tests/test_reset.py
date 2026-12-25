@@ -1,7 +1,6 @@
 from http import HTTPStatus
 
 from fastapi.testclient import TestClient
-import pytest
 from sqlmodel import Session, create_engine
 
 from orm_import.database_declaration import Code, Compound, Conformation, ElectrostaticPartitioning, Wave_Function
@@ -11,15 +10,7 @@ from server_external.launch_server import app_setup
 from util.config import qcAPI_storage_info
 
 
-def test_reset_requires_force_cli(capsys):
-    # Reject missing confirmation before opening a server connection.
-    with pytest.raises(SystemExit) as error:
-        main(["operations", "reset", "-p", "partitioning", "--filters", "id__1012"])
-    assert error.value.code == 2
-    assert "Reset requires --force." in capsys.readouterr().err
-
-
-def test_reset_requires_force_api(tmp_path):
+def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
     # Seed two jobs to verify that a forced reset respects the filter.
     database = tmp_path / "reset.db"
     app = app_setup(database, qcAPI_storage_info(storage_root_directory=str(tmp_path)))
@@ -36,12 +27,23 @@ def test_reset_requires_force_api(tmp_path):
                                                   code_tag=code.tag, status=RecordStatus.failed))
         session.commit()
 
-        # A rejected request preserves the status. Confirmation resets only the selected row.
+        # Exercise the CLI preview against the same app used for the forced reset.
+        from qcpAPI.bin import server_operations
+        monkeypatch.setattr(server_operations, "process_client_args", lambda args: ("http://testserver", None))
+        monkeypatch.setattr(server_operations, "check_address", lambda address: None)
+        monkeypatch.setattr(server_operations.requests, "post", client.post)
+        main(["operations", "reset", "-p", "partitioning", "--filters", "id__1012"])
+        assert "Matched 1 ElectrostaticPartitioning records" in capsys.readouterr().out
+
+        # Preview with and without filters, then confirm only the selected row.
+        assert "Matched 2 " in client.post("/reset/partitioning").json()["message"]
+        assert "Matched 0 " in client.post("/reset/partitioning", params={"ids": 999}).json()["message"]
         params = {"filters": "id--1012"}
         for options in (params, {**params, "force": False}):
             response = client.post("/reset/partitioning", params=options)
-            assert response.status_code == HTTPStatus.BAD_REQUEST
-            assert response.json() == {"detail": "Reset requires force=true."}
+            assert response.status_code == HTTPStatus.OK
+            assert "Use --force" in response.json()["message"]
+            session.expire_all()
             assert session.get(ElectrostaticPartitioning, 1012).status == RecordStatus.failed
         response = client.post("/reset/partitioning", params={**params, "force": True})
         assert response.status_code == HTTPStatus.OK

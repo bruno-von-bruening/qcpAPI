@@ -124,7 +124,7 @@ def main_core(argv):
         help=f"Mode to be executed",
     )
     add(
-        '--force', action='store_true', help="Confirm the operation. Required for reset."
+        '--force', action='store_true', help="Confirm the operation. Without --force, reset previews the matching count."
     )
     add(
         '--filters', nargs='+', help=f"Filter Table for the given properties"
@@ -135,8 +135,6 @@ def main_core(argv):
     add("--cascade", action=argparse.BooleanOptionalAction, default=True,
         help="Include dependent rows when deleting (default). Preview without --force.")
     args=par.parse_args(argv)
-    if args.MODE == OP_RESET and not args.force:
-        par.error("Reset requires --force.")
     address,config_file=process_client_args(args)
     prop=get_property_args(args)
     mode=args.MODE 
