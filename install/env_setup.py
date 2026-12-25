@@ -28,7 +28,7 @@ from util.dependency_envo import check_dependencies
 RECIPES = {
     "run_psi4": ("run_psi4", "install/run_psi4_env.yml"),
     "horton": ("run_horton", "install/run_horton_env.yaml"),
-    "qcp_dens": ("density_operations", "install/qcp_dens_env.yml"),
+    "qcp_dens": ("qcp_density_operations", "install/qcp_dens_env.yml"),
     "camcasp": ("run_camcasp", "install/run_camcasp_env.yaml"),
 }
 
@@ -112,7 +112,7 @@ def export_environment(name, settings, directory, pin, commit, recipe, content):
 def installed_checkout(name, python_env):
     # pip records the source directory for both ordinary and editable local installs.
     repository, _ = RECIPES[name]
-    distribution = {"horton": "qcp_run_horton", "qcp_dens": "qcp_density_operations"}.get(name, repository)
+    distribution = "qcp_run_horton" if name == "horton" else repository
     python = get_python_from_conda_env(python_env)
     report = json.loads(command_output(python, "-m", "pip", "inspect", "--local"))
     for package in report["installed"]:

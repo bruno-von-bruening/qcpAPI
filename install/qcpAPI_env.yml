@@ -23,4 +23,4 @@ dependencies:
     - ..
     - git+ssh://git@github.com/bruno-von-bruening/qcp_global_utils.git@034ff1a55
     - git+ssh://git@github.com/bruno-von-bruening/qcp_objects.git@a4cd3e847
-    - git+ssh://git@github.com/bruno-von-bruening/qcp_orm.git@e5994f626
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_orm.git@ed4eb9556
