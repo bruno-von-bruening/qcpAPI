@@ -1,6 +1,8 @@
-"""Update empty qcpAPI tables in an offline SQLite database."""
+"""Plan SQLite schema updates and apply supported migrations atomically."""
 
 from contextlib import closing
+import json
+from math import comb
 from pathlib import Path
 import re
 import sqlite3
@@ -8,6 +10,14 @@ from time import time
 
 import qcp_orm
 from qcpAPI import __version__
+from .pre_dmp import PRE_DMP, PRE_ORDERING, SEPARATE_ORDERING, SPLIT_DMP
+
+
+DMP_BACKFILL = {
+    "grid_setup": {},
+    "distributed_multipoles": {},
+    "dmp_esp_srf": {"distributed_multipoles_id": "NULL"},
+}
 
 
 OBSOLETE_TABLES = {"partitioning", "partitioning_run_files", "partitioning_run_summary"}
@@ -69,10 +79,22 @@ def plan_cleanup(connection, existing, current):
         )
     }
     blockers = []
+    migrations = set()
     for table in sorted(outdated | obsolete):
         # Check emptiness inside the same transaction that may drop the table.
         if connection.execute(f"SELECT 1 FROM {quote_identifier(table)} LIMIT 1").fetchone():
-            blockers.append(f"{table} contains rows and requires a data migration")
+            known = [PRE_DMP[table]] if table in PRE_DMP else []
+            if table == "distributed_multipoles":
+                known.extend([SEPARATE_ORDERING, SEPARATE_ORDERING.replace("normalization", "convention"),
+                              PRE_ORDERING, SPLIT_DMP[table], SPLIT_DMP[table].replace("normalization", "convention")])
+            if any(sql_tokens(existing[table]["table", table]) == sql_tokens(sql) for sql in known):
+                if table == "distributed_multipoles" and "legacy_cartesian" in sql_tokens(existing[table]["table", table]) and connection.execute(
+                    "SELECT 1 FROM distributed_multipoles WHERE legacy_cartesian AND upper(representation)='CARTESIAN' LIMIT 1"
+                ).fetchone():
+                    blockers.append("Convert legacy Cartesian scaling before migrating distributed_multipoles")
+                migrations.add(table)
+            else:
+                blockers.append(f"{table} contains rows and requires a data migration")
 
     # Foreign-key checks can miss an obsolete target when its child has no rows.
     for table in sorted(existing.keys() - outdated - obsolete):
@@ -89,7 +111,7 @@ def plan_cleanup(connection, existing, current):
         if table not in obsolete and not replaced and obsolete.intersection(sql_tokens(statement)):
             blockers.append(f"{name} references an obsolete partitioning table")
 
-    return missing, outdated, obsolete, blockers
+    return missing, outdated, obsolete, migrations, blockers
 
 
 def read_meta(connection):
@@ -99,13 +121,170 @@ def read_meta(connection):
     return rows[0] if rows else None
 
 
-def apply_cleanup(connection, existing, current, missing, outdated, obsolete, meta, versions):
-    # Recreate empty tables with their current constraints, indexes and triggers.
+def prepare_moments(connection):
+    # Older rows used lower triangular order except for diagonal-first quadrupoles.
+    table = "temp.saved_distributed_multipoles"
+    rows = connection.execute(f"SELECT id, representation, ranks, site_types, multipoles FROM {table}")
+    for key, representation, ranks, labels, packed in rows:
+        labels = json.loads(labels)
+        if any(str(label).split() != [str(label)] for label in labels):
+            raise ValueError(f"Invalid site label in distributed_multipoles {key}")
+        if representation.upper() == "CARTESIAN":
+            ranks = json.loads(ranks)
+            values = json.loads(packed)
+            width = sum(comb(k + 2, 2) for k in ranks)
+            if any(len(site) != width for site in values):
+                raise ValueError(f"Incomplete Cartesian moments in distributed_multipoles {key}")
+            if 2 in ranks:
+                pos = sum(comb(k + 2, 2) for k in ranks[:ranks.index(2)])
+                for site in values:
+                    site[pos:pos + 6] = [site[pos+i] for i in (0, 3, 1, 4, 5, 2)]
+                packed = json.dumps(values, allow_nan=False)
+        connection.execute(f"UPDATE {table} SET site_types=?, multipoles=? WHERE id=?",
+                           (" ".join(map(str, labels)), packed, key))
+
+    # Keep existing positive keys and move each signed result with all its references.
+    largest = connection.execute(f"SELECT max(id) FROM {table}").fetchone()[0]
+    negative = connection.execute(f"SELECT id FROM {table} WHERE id < 0 ORDER BY id DESC").fetchall()
+    for new_id, (old_id,) in enumerate(negative, start=max(0, largest or 0) + 1):
+        connection.execute(f"UPDATE {table} SET id=? WHERE id=?", (new_id, old_id))
+        for child in ("mol_esp_srf", "dmp_esp_srf"):
+            connection.execute(f"UPDATE {child} SET distributed_multipoles_id=? WHERE distributed_multipoles_id=?",
+                               (new_id, old_id))
+        connection.execute("UPDATE qcpapi_result_provenance SET row_id=? "
+                           "WHERE table_name='distributed_multipoles' AND row_id=?", (str(new_id), str(old_id)))
+
+
+def migrate_convention(row):
+    from qcp_orm.data_models.multipolar_properties import stone_prefactor
+
+    # Earlier Cartesian rows used Stone scaling even in triangular packing.
+    normalization = row.pop("normalization", row.get("convention"))
+    if normalization.lower() != "stone":
+        raise ValueError(f"Unknown normalization for distributed_multipoles {row['id']}")
+    order = row.pop("ordering", None)
+    row["convention"] = "Stone" if order in (None, "stone") else order
+    if row["convention"] == "Stone" or row["multipoles"] is None:
+        return
+
+    # Remove only the rank prefactor. Preserve ordering, traces and site identities.
+    scales = [stone_prefactor(k) for k in json.loads(row["ranks"]) for _ in range(comb(k + 2, 2))]
+    sites = json.loads(row["multipoles"])
+    values = [[x / scale for x, scale in zip(site, scales, strict=True)] for site in sites]
+    row["multipoles"] = json.dumps(values, allow_nan=False)
+
+
+def restore_moments(connection, columns):
+    # Convert the release format before assigning provenance to each moment set.
+    if "legacy_cartesian" in columns:
+        prepare_moments(connection)
+    split = "dmp_calculation_id" in columns
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    table = "temp.saved_distributed_multipoles"
+    if split:
+        connection.execute("CREATE TEMP TABLE job_ids (job INTEGER PRIMARY KEY, result INTEGER UNIQUE)")
+    for saved in cursor.execute(f"SELECT * FROM {table}"):
+        row = dict(saved)
+        if "legacy_cartesian" in row:
+            row.pop("legacy_cartesian")
+            row["ordering"] = "lower_triangular" if row["representation"].upper() == "CARTESIAN" else None
+        migrate_convention(row)
+
+        # Preserve positive result IDs. Both ESP families reference them directly.
+        job = row.pop("dmp_calculation_id", None)
+        if job is None and "side_result_from" not in columns:
+            parent = row.setdefault("partitioning_id", row["id"])
+            wfn, grid, tag, stamp = connection.execute(
+                "SELECT wave_function_id,grid_id,code_tag,timestamp FROM electrostatic_partitioning WHERE id=?",
+                (parent,)).fetchone()
+            row.update(status=1, side_result_from=f"ElectrostaticPartitioning%{parent}", grid_id=grid,
+                       wave_function_id=wfn, code_tag=tag, timestamp=stamp, max_rank=max(json.loads(row["ranks"])))
+        elif job is not None:
+            fields = connection.execute(
+                "SELECT wave_function_id,grid_id,code_tag,timestamp,max_rank,partitioning_id,status "
+                "FROM dmp_calculation WHERE id=?", (job,)).fetchone()
+            wfn, grid, tag, stamp, rank, parent, status = fields
+            if (grid, parent, status) != (row["grid_id"], row["partitioning_id"], 1):
+                raise ValueError(f"Inconsistent source for multipole result {row['id']}")
+            row.update(status=status, side_result_from="none", wave_function_id=wfn,
+                       code_tag=tag, timestamp=stamp, max_rank=rank)
+            connection.execute("INSERT INTO job_ids VALUES (?,?)", (job, row["id"]))
+        keys = ", ".join(map(quote_identifier, row))
+        marks = ", ".join("?" for _ in row)
+        connection.execute(f"INSERT INTO distributed_multipoles ({keys}) VALUES ({marks})", tuple(row.values()))
+    if split:
+        merge_job_history(connection)
+
+
+def merge_job_history(connection):
+    # Keep queued and failed jobs which have no tensor yet.
+    rows = connection.execute("SELECT id,status,timestamp,code_tag,wave_function_id,partitioning_id,grid_id,max_rank "
+                              "FROM dmp_calculation WHERE id NOT IN (SELECT job FROM job_ids)")
+    for key, *fields in rows.fetchall():
+        if fields[0] == 1:
+            raise ValueError(f"Succeeded DMP job {key} has no result")
+        new = connection.execute("""
+            INSERT INTO distributed_multipoles
+            (status,timestamp,code_tag,wave_function_id,partitioning_id,grid_id,max_rank,side_result_from,
+             convention,traceless,length_units,representation,ranks,multipole_decimals,site_length_units)
+            VALUES (?,?,?,?,?,?,?,'none','lower_triangular',1,'BOHR','Cartesian','[]',8,'BOHR')
+        """, fields)
+        connection.execute("INSERT INTO job_ids VALUES (?,?)", (key, new.lastrowid))
+
+    # File paths stay unchanged. Only the owning row and provenance key change.
+    for suffix in ("_run_files", "_run_summary", ""):
+        source, target = "dmp_calculation" + suffix, "distributed_multipoles" + suffix
+        if suffix:
+            names = [name for _, name, *_ in connection.execute(f"PRAGMA table_info({source})") if name != "id"]
+            columns = ", ".join(map(quote_identifier, names))
+            connection.execute(f"INSERT INTO {target} (id,{columns}) SELECT result,{columns} "
+                               f"FROM {source} JOIN job_ids ON job=id")
+        connection.execute("""
+            INSERT OR IGNORE INTO qcpapi_result_provenance (table_name,row_id,version_key)
+            SELECT ?,CAST(result AS TEXT),version_key FROM qcpapi_result_provenance
+            JOIN job_ids ON job=CAST(row_id AS INTEGER) WHERE table_name=?
+        """, (target, source))
+        connection.execute("DELETE FROM qcpapi_result_provenance WHERE table_name=?", (source,))
+        connection.execute(f"DROP TABLE {source}")
+    connection.execute("DROP TABLE temp.job_ids")
+
+
+def restore_rows(connection, table):
+    # Copy all original columns and supply only the new provenance fields.
+    additions = DMP_BACKFILL[table].copy()
+    saved = f"saved_{table}"
+    columns = [row[1] for row in connection.execute(f"PRAGMA temp.table_info({saved})")]
+    if table == "distributed_multipoles":
+        restore_moments(connection, columns)
+        connection.execute(f"DROP TABLE temp.{saved}")
+        return
+    target = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+    if set(columns) | additions.keys() != target or set(columns) & additions.keys():
+        raise ValueError(f"Unexpected target schema for {table}")
+    names = ", ".join(map(quote_identifier, [*columns, *additions]))
+    values = ", ".join([*(f"saved.{quote_identifier(c)}" for c in columns), *additions.values()])
+    connection.execute(f"INSERT INTO {table} ({names}) SELECT {values} FROM temp.{saved} AS saved")
+    connection.execute(f"DROP TABLE temp.{saved}")
+
+
+def apply_cleanup(connection, existing, current, missing, outdated, obsolete, migrations, meta, versions):
+    # Preserve registered data before rebuilding tables inside the same transaction.
+    for table in migrations:
+        connection.execute(f"CREATE TEMP TABLE saved_{table} AS SELECT * FROM {table}")
     for table in sorted(outdated | obsolete):
         connection.execute(f"DROP TABLE {quote_identifier(table)}")
     for table in sorted(missing | outdated):
-        for statement in current[table].values():
-            connection.execute(statement)
+        connection.execute(current[table]["table", table])
+    for table in DMP_BACKFILL:
+        if table in migrations:
+            restore_rows(connection, table)
+
+    # Install triggers after the copy to avoid replaying user-defined side effects.
+    for table in sorted(missing | outdated):
+        for key, statement in current[table].items():
+            if key[0] != "table":
+                connection.execute(statement)
         for key, statement in existing.get(table, {}).items():
             if key[0] != "table" and key not in current[table]:
                 connection.execute(statement)
@@ -131,7 +310,8 @@ def apply_cleanup(connection, existing, current, missing, outdated, obsolete, me
         )
 
 
-def cleanup_database(database: str | Path, *, apply: bool = False) -> list[str]:
+def cleanup_database(database: str | Path, *, apply: bool = False, force: bool = False,
+                     check_apply: bool = False) -> list[str]:
     # Hold a write lock from inspection through commit so row counts cannot change.
     mode = "rw" if apply else "ro"
     current = current_definitions()
@@ -140,8 +320,9 @@ def cleanup_database(database: str | Path, *, apply: bool = False) -> list[str]:
         connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
         existing = definitions(connection)
 
-        # SQLite can rename the ESP mean column in place, including in populated databases.
         renamed = []
+
+        # SQLite can rename the ESP mean column in place, including in populated databases.
         for table in sorted(existing.keys() & current.keys()):
             if not table.endswith("_esp_srf_stats"):
                 continue
@@ -156,20 +337,44 @@ def cleanup_database(database: str | Path, *, apply: bool = False) -> list[str]:
         # Compare the remaining schema changes after accounting for the column rename.
         if renamed and apply:
             existing = definitions(connection)
-        missing, outdated, obsolete, blockers = plan_cleanup(connection, existing, current)
+        # Add the CamCASP index in place when the partitioning table already exists.
+        index = ("index", "uq_camcasp_settings")
+        parent = "electrostatic_partitioning"
+        index_sql = current.get(parent, {}).get(index)
+        add_index = index_sql and parent in existing and index not in existing[parent]
+        if add_index:
+            existing[parent][index] = index_sql
+        missing, outdated, obsolete, migrations, blockers = plan_cleanup(connection, existing, current)
+        # Only the known split schema may be folded into the runnable table.
+        if "dmp_calculation" in existing:
+            for name, sql in SPLIT_DMP.items():
+                if name != "distributed_multipoles" and sql_tokens(existing.get(name, {}).get(("table", name), "")) != sql_tokens(sql):
+                    blockers.append(f"Unrecognized legacy table {name}")
+            if "distributed_multipoles" not in outdated:
+                blockers.append("Missing the previous distributed multipoles layout")
+            else:
+                migrations.add("distributed_multipoles")
+                renamed.append("Merge dmp_calculation jobs, summaries and archive links into distributed_multipoles")
         if blockers:
             raise ValueError("\n".join(blockers))
+        if migrations and (apply or check_apply) and not force:
+            raise ValueError(f"Migrating {', '.join(sorted(migrations))} requires --apply --force")
 
         # Include metadata changes in the preview so the server can skip a no-op restart.
         meta = None if "meta" in missing | outdated else read_meta(connection)
         versions = (__version__, qcp_orm.__version__)
         changes = renamed + [
             f"{label} {', '.join(sorted(tables))}"
-            for label, tables in (("Create", missing), ("Recreate", outdated), ("Remove", obsolete))
+            for label, tables in (("Create", missing), ("Recreate", outdated - migrations),
+                                  ("Migrate with --apply --force", migrations), ("Remove", obsolete))
             if tables
         ]
+        if add_index and parent not in outdated:
+            changes.append("Create index uq_camcasp_settings")
+            if apply:
+                connection.execute(index_sql)
         if meta is None or meta[1:] != versions:
             changes.append(f"Record qcpAPI {versions[0]} and qcp_orm {versions[1]} in Meta")
         if apply:
-            apply_cleanup(connection, existing, current, missing, outdated, obsolete, meta, versions)
+            apply_cleanup(connection, existing, current, missing, outdated, obsolete, migrations, meta, versions)
     return changes

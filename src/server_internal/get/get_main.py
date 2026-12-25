@@ -59,7 +59,7 @@ def get_object(
         primary_keys = {tab.__name__: get_primary_key_name(tab) for tab in [object_table, *the_link_tabs]}
 
         # Get id mapper for the linked objects
-        tree=get_connections(session,object_table)
+        tree = get_connections(session, object_table) if the_link_tabs else {}
         for c in the_link_tabs:
             if not c.__name__ in tree.keys(): raise Exception(f"Could not map object {c.__name__} from object {object_table.__name__}") 
         paths=dict([ (c.__name__,tree[c.__name__]) for c in the_link_tabs])

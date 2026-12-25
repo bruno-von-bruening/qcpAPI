@@ -212,7 +212,9 @@ from util.util import print_flush
 @val_call
 def get_links(table:sqlmodel_cl_meta, object_map:dict):
     # Follow the ORM relationships even when the target class and SQL table have different names.
-    return [tag_to_object(link.mapper.class_.__name__, object_map) for link in inspect(table).relationships]
+    # Native moments and the full result collection both point to the same table.
+    return list(dict.fromkeys(tag_to_object(link.mapper.class_.__name__, object_map)
+                              for link in inspect(table).relationships))
 
 #@val_cal
 #def make_connector(table:sqlmodel_cl_meta):

@@ -46,7 +46,7 @@ _API_TAGS = {
 # Class names, SQL names and canonical API tags are registered automatically.
 _MODEL_ALIASES = {
     Wave_Function: ("wfn",),
-    KLD: ("KLD_calculation", "KLD_CLC"),
+    KLD: ("KLD_calculation", "KLD_CLC", "kld_calc"),
     ElectrostaticPartitioning: ("part",),
     ElectrostaticPartitioning_Run_Files: ("partitioning_run_files",),
     ElectrostaticPartitioning_Run_Summary: ("partitioning_run_summary",),

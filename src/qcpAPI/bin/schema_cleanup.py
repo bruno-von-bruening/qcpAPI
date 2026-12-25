@@ -7,10 +7,10 @@ import sqlite3
 from orm_import.schema_cleanup import cleanup_database
 
 
-def update_file(parser, database, apply):
+def update_file(parser, database, apply, *, force=False):
     # A preview uses a read-only connection. Applying rechecks the plan under a write lock.
     try:
-        for change in cleanup_database(database, apply=apply):
+        for change in cleanup_database(database, apply=apply, force=force):
             print(change)
     except (sqlite3.Error, ValueError) as error:
         parser.exit(1, f"Schema cleanup blocked. {error}\n")

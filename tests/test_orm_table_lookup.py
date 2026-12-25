@@ -39,7 +39,10 @@ def test_mapped_relationships_across_the_schema():
             assert all(get_object_for_tag(alias) is model for alias in aliases)
             assert mapping[model.__tablename__] is model
             assert get_object_for_tag(model.__tablename__) is model
-            assert get_links(model, mapping) == [rel.mapper.class_ for rel in inspect(model).relationships]
+            # Native moments and moment_sets share a target. Visit each table once in declaration order.
+            targets = [rel.mapper.class_ for rel in inspect(model).relationships]
+            links = get_links(model, mapping)
+            assert links == sorted(set(targets), key=targets.index)
         assert tables.ElectrostaticPartitioning_Run_Files in get_links(tables.ElectrostaticPartitioning, mapping)
 
         # A schema that defines run summaries must expose their SQL and ORM names through the API.

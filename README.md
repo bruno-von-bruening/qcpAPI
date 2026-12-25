@@ -167,15 +167,34 @@ qcp_api schema_update --file path/to/database.db --apply
 ```
 
 The command creates missing tables, recreates empty tables with outdated
-definitions, and removes the empty legacy `partitioning` tables. It blocks
-the update when a table it would replace or remove contains rows. After
+definitions, and removes the empty legacy `partitioning` tables. After
 verifying the schema, it records the installed qcpAPI and qcp_orm versions in
 `Meta`.
+
+When the preview lists a data migration, use both flags with the updated ORM.
+
+```bash
+qcp_api schema_update --file path/to/database.db --apply --force
+```
+
+The migration preserves native moment and ESP map IDs and records each
+partitioning as the producer of its native moments. It copies the wave function,
+grid and code tag, and updates the grid constraints for CamCASP. Intermediate
+databases with separate evaluation jobs are merged once. Their run summaries
+and archive references move to the corresponding result IDs. Unsupported changes
+to populated tables remain blocked even with both flags. The update rolls back
+if validation fails.
+
+For databases with signed result IDs, migration assigns positive IDs to
+reevaluations and updates ESP references and provenance. Older Cartesian
+quadrupoles are reordered to lower triangular order. Rows explicitly marked
+with historical Cartesian scaling require conversion before migration.
 
 With a running server, use its configuration instead. The server previews its
 own database, shuts down before applying changes, and starts again afterward.
 Check the server log for the update result. If the schema and `Meta` are
-already current, the server keeps running.
+already current, the server keeps running. Add `--force` alongside `--apply`
+when the preview requires it.
 
 ```bash
 qcp_api schema_update -c config.yaml

@@ -21,6 +21,6 @@ dependencies:
     - rdkit
     - setuptools
     - ..
-    - git+ssh://git@github.com/bruno-von-bruening/qcp_global_utils.git@a317cd67f
-    - git+ssh://git@github.com/bruno-von-bruening/qcp_objects.git@a47f92f96
-    - git+ssh://git@github.com/bruno-von-bruening/qcp_orm.git@24d153661
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_global_utils.git@034ff1a55
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_objects.git@a4cd3e847
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_orm.git@e5994f626

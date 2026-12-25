@@ -29,18 +29,21 @@ def add_restart_function(app: FastAPI):
         schedule_restart(background_tasks)
         return {"message": "Restart signal sent to server"}
 
-    @app.get("/schema_update")
-    def preview_schema_update():
+    def inspect_schema(*, check_apply=False, force=False):
         # Always inspect the file opened by the server rather than a client-supplied path.
         try:
-            return {"changes": cleanup_database(app.state.database_file)}
+            return {"changes": cleanup_database(app.state.database_file, check_apply=check_apply, force=force)}
         except (sqlite3.Error, ValueError) as error:
             raise HTTPException(HTTPStatus.CONFLICT, str(error)) from error
 
+    @app.get("/schema_update")
+    def preview_schema_update():
+        return inspect_schema()
+
     @app.post("/schema_update", status_code=HTTPStatus.ACCEPTED)
-    def update_schema(background_tasks: BackgroundTasks, response: Response):
+    def update_schema(background_tasks: BackgroundTasks, response: Response, force: bool = False):
         # Preview before accepting, then recheck under a write lock after shutdown.
-        preview = preview_schema_update()
+        preview = inspect_schema(check_apply=True, force=force)
         if not preview["changes"]:
             response.status_code = HTTPStatus.OK
             return {**preview, "message": "Schema and Meta are already current."}
@@ -49,7 +52,7 @@ def add_restart_function(app: FastAPI):
         def update_after_shutdown():
             logger = logging.getLogger("uvicorn.error")
             try:
-                cleanup_database(database, apply=True)
+                cleanup_database(database, apply=True, force=force)
                 logger.info("Schema update committed for %s", database)
             except (sqlite3.Error, ValueError):
                 logger.exception("Schema update rolled back for %s", database)

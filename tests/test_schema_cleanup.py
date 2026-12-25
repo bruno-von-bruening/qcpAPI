@@ -1,4 +1,5 @@
 import sqlite3
+import json
 from contextlib import closing
 from pathlib import Path
 
@@ -7,6 +8,44 @@ import pytest
 import qcpAPI
 import qcp_orm
 from qcpAPI.cli import main
+
+
+def test_migrate_scaled_triangular():
+    from orm_import.schema_cleanup import migrate_convention
+
+    # Retain trace and component order while removing rank-specific scaling.
+    row = dict(normalization="Stone", ordering="lower_triangular", ranks="[1,2]",
+               multipoles="[[2,3,5,6,9,13.5,15,22.5,37.5]]")
+    migrate_convention(row)
+    assert row["convention"] == "lower_triangular"
+    assert json.loads(row["multipoles"]) == [[2,3,5,4,6,9,10,15,25]]
+    assert "ordering" not in row and "normalization" not in row
+
+
+def test_migrate_moment_order_and_links():
+    from orm_import.schema_cleanup import prepare_moments
+
+    # A previous DMP result had a signed key, JSON site labels and diagonal-first quadrupoles.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            CREATE TEMP TABLE saved_distributed_multipoles(id, representation, ranks, site_types, multipoles);
+            INSERT INTO saved_distributed_multipoles VALUES
+                (7,'SPHERICAL','[0]','["H"]','[[0]]'),
+                (-2,'CARTESIAN','[1,2]','["O","H"]','[[1,2,3,4,5,6,7,8,9],[9,8,7,6,5,4,3,2,1]]');
+            CREATE TABLE mol_esp_srf(distributed_multipoles_id);
+            CREATE TABLE dmp_esp_srf(distributed_multipoles_id);
+            CREATE TABLE qcpapi_result_provenance(table_name, row_id);
+            INSERT INTO mol_esp_srf VALUES(-2);
+            INSERT INTO dmp_esp_srf VALUES(-2);
+            INSERT INTO qcpapi_result_provenance VALUES('distributed_multipoles','-2');
+        """)
+        prepare_moments(db)
+        row = db.execute("SELECT site_types,multipoles FROM saved_distributed_multipoles WHERE id=8").fetchone()
+        assert row[0] == "O H"
+        assert json.loads(row[1]) == [[1,2,3,4,7,5,8,9,6], [9,8,7,6,3,5,2,1,4]]
+        for table in ("mol_esp_srf", "dmp_esp_srf"):
+            assert db.execute(f"SELECT distributed_multipoles_id FROM {table}").fetchone() == (8,)
+        assert db.execute("SELECT row_id FROM qcpapi_result_provenance").fetchone() == ("8",)
 
 
 @pytest.fixture
@@ -94,3 +133,113 @@ def test_schema_cleanup_leaves_database_unchanged_on_failure(old_database, capsy
     assert failure.value.code == 1
     assert message in capsys.readouterr().err
     assert old_database.read_bytes() == before
+
+
+def test_force_migrates_known_grid_only(tmp_path, capsys):
+    from orm_import.pre_dmp import PRE_DMP
+    from orm_import.schema_cleanup import cleanup_database
+
+    # Start with a populated legacy grid and verify both flags are necessary.
+    path = tmp_path / "grid.db"
+    path.touch()
+    cleanup_database(path, apply=True)
+    args = ["schema_update", "--file", str(path)]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TABLE grid_setup")
+        db.execute(PRE_DMP["grid_setup"])
+        db.execute("""INSERT INTO grid_setup VALUES
+            ('gauss_legendre','becke',20,0,1,NULL,'fixed',NULL,50,'becke',3,'{}',0,'grid','legacy')""")
+    before = path.read_bytes()
+    main(args)
+    assert "--apply --force" in capsys.readouterr().out
+    for option in ("--force", "--apply"):
+        with pytest.raises(SystemExit):
+            main([*args, option])
+    assert path.read_bytes() == before
+
+    # A failed validation after the copy must roll back the entire migration.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE VIEW broken AS SELECT missing_column FROM grid_setup")
+    before = path.read_bytes()
+    with pytest.raises(SystemExit):
+        main([*args, "--apply", "--force"])
+    assert path.read_bytes() == before
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP VIEW broken")
+
+    # Verify a successful migration and block any unrecognized subsequent change.
+    main([*args, "--apply", "--force"])
+    assert cleanup_database(path) == []
+    with closing(sqlite3.connect(path)) as db, db:
+        assert db.execute("SELECT grid_hash, comment FROM grid_setup").fetchall() == [("grid", "legacy")]
+        db.execute("ALTER TABLE grid_setup ADD COLUMN custom TEXT")
+    before = path.read_bytes()
+    with pytest.raises(SystemExit):
+        main([*args, "--apply", "--force"])
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_migrate_populated_multipole_sources(tmp_path, split):
+    from sqlmodel import Session, create_engine
+    from orm_import import database_declaration as m
+    from orm_import.pre_dmp import PRE_DMP, SPLIT_DMP
+    from orm_import.schema_cleanup import cleanup_database
+
+    # Start with real parent jobs, then install the previous result layout.
+    path = tmp_path / "populated.db"
+    path.touch()
+    cleanup_database(path, apply=True)
+    engine = create_engine(f"sqlite:///{path}")
+    with Session(engine) as session:
+        code = m.Code(code="fixture", reported_version="1")
+        atom = m.Compound(inchikey="helium", elements=["He"], bonds=[])
+        conf = m.Conformation(compound_id=atom.inchikey, elements=["He"], coordinates=[[0, 0, 0]])
+        wfn = m.Wave_Function(method="hf", basis="sto-3g", conformation_id=conf.id, code_tag=code.tag, status=1)
+        grid = m.grid_setup()
+        session.add_all([code, atom, conf, wfn, grid])
+        session.flush()
+        parents = dict(code_tag=code.tag, wave_function_id=wfn.id, status=1)
+        session.add(m.ElectrostaticPartitioning(id=7, method="LISA", grid_id=grid.grid_hash, **parents))
+        session.add(m.Surface_Method(name="marching_cubes"))
+        session.add(m.ISD_SRF(id=4, **parents))
+        tag, wave, grid_id = code.tag, wfn.id, grid.grid_hash
+        session.commit()
+    engine.dispose()
+
+    with closing(sqlite3.connect(path)) as db, db:
+        for name in ("distributed_multipoles_run_files", "distributed_multipoles_run_summary", "distributed_multipoles"):
+            db.execute(f"DROP TABLE {name}")
+        if split:
+            for sql in SPLIT_DMP.values():
+                db.execute(sql)
+            for key, status in [(1, 1), (2, -1)]:
+                db.execute("INSERT INTO dmp_calculation VALUES (?,123,'none',?,?,?,7,'stockholder',?,?)",
+                           (status, key, tag, wave, grid_id, key - 1))
+            db.execute("""INSERT INTO distributed_multipoles VALUES
+                ('Stone',1,'BOHR','SPHERICAL','[0]','[[0]]',8,NULL,9,7,?,1,'He','[[0,0,0]]','BOHR')""", (grid_id,))
+            db.execute("INSERT INTO dmp_calculation_run_files VALUES ('host','root','sub','job.tar.xz',1,'KB',1)")
+            db.execute("INSERT INTO dmp_esp_srf VALUES (1,123,'none',5,?,4,1,9,7)", (tag,))
+        else:
+            db.execute(PRE_DMP["distributed_multipoles"])
+            db.execute("""INSERT INTO distributed_multipoles VALUES
+                ('Stone',1,'BOHR','SPHERICAL','[0]','[[0]]',8,0,7,'["He"]','[[0,0,0]]','BOHR')""")
+            db.execute("DROP TABLE dmp_esp_srf")
+            db.execute(PRE_DMP["dmp_esp_srf"])
+            db.execute("INSERT INTO dmp_esp_srf VALUES (1,123,'none',5,?,4,1,7)", (tag,))
+
+    # Only a forced migration may replace a populated table.
+    with pytest.raises(ValueError, match="--force"):
+        cleanup_database(path, apply=True)
+    cleanup_database(path, apply=True, force=True)
+    assert not cleanup_database(path)
+    with closing(sqlite3.connect(path)) as db:
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert not db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'dmp_calculation%'").fetchall()
+        row = db.execute("SELECT side_result_from,grid_id,site_types,wave_function_id FROM distributed_multipoles "
+                         "WHERE status=1").fetchone()
+        assert row == ("none" if split else "ElectrostaticPartitioning%7", grid_id, "He", wave)
+        assert db.execute("SELECT distributed_multipoles_id FROM dmp_esp_srf WHERE id=5").fetchone() == (9 if split else None,)
+        if split:
+            assert db.execute("SELECT id,file_name FROM distributed_multipoles_run_files").fetchone() == (9, "job.tar.xz")
+            assert db.execute("SELECT count(*) FROM distributed_multipoles WHERE status=-1").fetchone() == (1,)

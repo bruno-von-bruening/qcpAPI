@@ -16,6 +16,7 @@ try:
         #
         ElectrostaticPartitioning, ElectrostaticPartitioning_Run_Files, ElectrostaticPartitioning_Run_Summary,
         ISA_Weights, Distributed_Multipoles, MOM_File,
+        Distributed_Multipoles_Run_Files, Distributed_Multipoles_Run_Summary,
         grid_setup, KLD, KLD_Run_Files, KLD_Run_Summary,
         #
         Molecular_Polarizability, Molecular_Polarizability_Run_Summary, Molecular_Polarizability_Run_Files,
