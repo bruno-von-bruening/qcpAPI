@@ -446,6 +446,13 @@ qcpAPI follows the foreign keys declared by qcp_orm. After the database commit, 
 removes files inside server storage once their last database reference is gone.
 To disable the cascade, pass `--no-cascade` to the operations CLI or `cascade=false` to the API.
 
+### Worker configuration
+
+For YAML jobs, the client asks the installed Psi4, CamCASP, Horton or
+qcp_dens worker to generate an example. Each job edits a fresh copy.
+An unexpected job type or missing field stops the calculation during
+input preparation. The run archive contains the edited worker input.
+
 ### Surface maps
 
 Back up existing SQLite databases before upgrading. For a database with `rho_esp_map`,

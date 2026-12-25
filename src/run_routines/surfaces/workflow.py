@@ -18,6 +18,7 @@ from orm_import.database_declaration import (
 from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.data_passing import job_results, my_run_data
 from run_routines.resource_usage import resource_summary
+from run_routines.worker_config import density_config
 
 
 def surface_report(directory):
@@ -42,12 +43,13 @@ def surface(record, command, registry, settings, directory):
     # Pass the percentage deviation from the target density directly to the worker.
     checkpoint = registry.surface_input(FCHK_File, record.wave_function_id, directory)
     path = directory / "surface.json.xz"
-    options = ["--wfn", checkpoint, "--iso-density", record.iso_density, "--grid-spacing", record.spacing]
-    if record.relative_refinement_prc is not None:
-        options.extend(["--refinement-tol-perc", record.relative_refinement_prc])
-    else:
-        options.append("--no-refinement")
-    run_command(command, [*options, "-o", path])
+    targets = dict(iso_density=record.iso_density, grid_spacing=record.spacing,
+                   refinement_tol_perc=record.relative_refinement_prc)
+    config = density_config(command[:2], "ISODENS_SURF", job_targets=targets, output_file=str(path),
+                            density_evaluation={"wave_function": str(checkpoint)})
+    source = directory / "ISODENS_SURF.yml"
+    source.write_text(yaml.safe_dump(config, sort_keys=False))
+    run_command(command, ["-c", source])
 
     # Read back what the worker actually computed.
     report = surface_report(directory)
@@ -72,8 +74,11 @@ def density_map(record, command, registry, settings, directory):
     if record.settings is None:
         raise ValueError("Historical density ESP settings are unknown; queue a job with an explicit recipe")
     config = directory / "ESP.yml"
-    config.write_text(yaml.safe_dump({"job": "ESP", "job_targets": {"range_separation": record.settings["range_sep"]}}))
-    options = ["-c", config, "--wfn", checkpoint, "--surf", mesh, "-o", path]
+    document = density_config(command[:2], "ESP", output_file=str(path),
+                              density_evaluation={"wave_function": str(checkpoint)},
+                              job_targets=dict(surfaces=[str(mesh)], range_separation=record.settings["range_sep"]))
+    config.write_text(yaml.safe_dump(document, sort_keys=False))
+    options = ["-c", config]
 
     # The ESP default already uses the standard grid. Supply an explicit cache for other recipes.
     if registry.join_kld or settings.grid_hash != grid_setup().grid_hash:
@@ -114,7 +119,8 @@ def run_multipole_worker(command, ranks, mesh, moments, path, center=None):
     if center is not None:
         targets["expansion_center"] = list(center)
     config = path.with_suffix("").with_suffix(".yml")
-    config.write_text(yaml.safe_dump({"job": "MUL_ESP", "job_targets": targets, "output_file": str(path)}))
+    document = density_config(command[:2], "MUL_ESP", job_targets=targets, output_file=str(path))
+    config.write_text(yaml.safe_dump(document, sort_keys=False))
     run_command(command, ["-c", config])
 
     # Read the statistics object named by this job's result manifest.

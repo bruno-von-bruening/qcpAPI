@@ -1,0 +1,39 @@
+job: PART
+part_method: BS-ISA
+part_settings:
+  aux_basis: null
+  atom_aux_basis: null
+  isa_basis: set2
+  min_s_exp_h: 0.0
+  df_weight: 0.0
+grid:
+  angular: 110
+  radial: 40
+  angular_scheme: Lebedev
+  radial_scheme: Euler-Maclaurin
+  becke_smoothing: 3
+  becke_radii: SLATER
+  radius_scaling: 1.0
+  algorithms:
+    isa: 1  # 1 for local atomic grids, 0 for the molecular grid
+  quality:
+    chi_rho_w: 311  # Local stockholder integration quality
+    kl_fa: 111
+    dist_mom_isa: null
+    dist_mom: 441 # Local quality for optional ISA-GRID moments
+  neighbours:
+    type: OVR
+    eps: 0.0001  # Minimum basis overlap for OVR
+    print: true
+multipoles:
+  max_rank: 4
+  compute_on_grid: false  # Also evaluate numerical ISA-GRID moments
+  grid_algorithm: 1
+input:
+  wave_function:
+    fchk: molecule.fchk
+    geometry: null
+    qm_method: pbe0
+    qm_basis: null
+    supplementary_data: null
+  solution: null  # Optional, e.g. {file: atoms.ISA}

@@ -11,6 +11,7 @@ from orm_import.database_declaration import Distributed_Multipoles, ISA_Weights,
 from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.data_passing import job_results, my_run_data
 from run_routines.resource_usage import resource_summary
+from run_routines.worker_config import stockholder_config
 from util.code_version import register_code_version
 
 
@@ -36,19 +37,8 @@ def run_dmp(tracker, record, command, checkpoint, grid, weights, density, save_d
     solution = weights.to_object()
     Path("solution.json").write_text(solution.model_dump_json())
     saved = "density.npz" if save_density and not density else None
-    config = {
-        "job": "DMP",
-        "job_targets": {"stockholder_weights": "solution.json", "grid": grid.to_horton_grid(),
-                        "max_rank": record.max_rank},
-        "density_evaluation": {"wave_function": str(checkpoint.relative_to(directory)),
-                               "density_file": str(density.relative_to(directory)) if density else None,
-                               "save_density": saved},
-        "hardware": {"threads": tracker.num_threads or 1},
-        "output_file": "RESULTS_DMP.json",
-    }
-    if tracker.memory_GB is not None:
-        config["hardware"]["memory_limit"] = str(int(tracker.memory_GB * 1024**3))
-    Path("DMP.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    config = stockholder_config(command, "DMP", tracker, grid, checkpoint, density, "RESULTS_DMP.json",
+                                max_rank=record.max_rank, save_density=saved)
     run_shell_command(join([*command, "DMP", "-c", "DMP.yaml", "--execute"]),
                       stdout_file="dmp.out", stderr_file="dmp.err")
 

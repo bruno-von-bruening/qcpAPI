@@ -12,7 +12,7 @@ from orm_import.database_declaration import (
     DNS_ESP_SRF, ElectrostaticPartitioning, FCHK_File, grid_setup, ISA_Weights, ISD_SRF,
     KLD, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Wave_Function,
 )
-from util.camcasp import camcasp_settings, default_camcasp_grid, partition_method
+from util.camcasp import camcasp_settings, check_dma_grid, default_camcasp_grid, partition_method
 
 
 def eligible_grids(session, camcasp=False, method=None):
@@ -32,13 +32,13 @@ def camcasp_inputs(session, values, method):
     settings = camcasp_settings(method, values.get("settings", {}), values.pop("basis", None))
     if method == "GDMA":
         if "grid_id" in values:
-            settings.check_grid(values["grid_id"])
-        if settings.switch == 0:
-            return dict(values, method=method, settings=settings.model_dump(), grid_id=None)
+            check_dma_grid(settings, values["grid_id"])
+        if settings["switch"] == 0:
+            return dict(values, method=method, settings=settings, grid_id=None)
 
     # Only numerical calculations create or resolve a grid.
     if values.get("grid_id") is None:
-        grid = default_camcasp_grid(method, becke_order=getattr(settings, "becke_smoothing", 3))
+        grid = default_camcasp_grid(method, becke_order=settings.get("becke_smoothing", 3))
         if session.get(grid_setup, grid.grid_hash) is None:
             session.add(grid)
             session.flush()
@@ -47,10 +47,10 @@ def camcasp_inputs(session, values, method):
         if grid is None or grid.radial_transform != "euler_maclaurin":
             raise ValueError("Select a CamCASP grid")
     if method == "GDMA":
-        if "becke_smoothing" in settings.model_fields_set and settings.becke_smoothing != grid.becke_order:
+        if "becke_smoothing" in values.get("settings", {}) and settings["becke_smoothing"] != grid.becke_order:
             raise ValueError("Conflicting DMA and grid smoothing")
-        settings.becke_smoothing = grid.becke_order
-    return dict(values, method=method, settings=settings.model_dump(), grid_id=grid.grid_hash)
+        settings["becke_smoothing"] = grid.becke_order
+    return dict(values, method=method, settings=settings, grid_id=grid.grid_hash)
 
 
 
@@ -351,7 +351,7 @@ def expand_parent_inputs(session, model, records, defaults):
         method = partition_method(record.get("method", "")) if model is ElectrostaticPartitioning else None
         if method in {"GDMA", "BSISA"}:
             if method == "GDMA" and "grid_id" in record:
-                camcasp_settings(method, record.get("settings", {})).check_grid(record["grid_id"])
+                check_dma_grid(camcasp_settings(method, record.get("settings", {})), record["grid_id"])
             cross_grids = record.get("grid_id") is not None
             if not cross_grids:
                 selectors.pop("grid_id", None)

@@ -4,7 +4,7 @@ from shlex import join
 from warnings import warn
 
 import yaml
-from packaging.version import Version
+from run_routines.worker_config import stockholder_config
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from orm_import.database_declaration import ISA_Weights
 from orm_import.qcAPI_database import RecordStatus
@@ -31,39 +31,13 @@ def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
         raise ValueError(f"Calculation expects grid {record.grid_id}, got {grid.grid_hash}.")
 
     # Generate the worker input beside its output and log files.
-    package_cli = Path(command[-1]).name == "qcp_dens"
     directory = Path(tracker.working_dir)
     solution = directory / "solution.json"
     solution.write_text(weights.to_object().model_dump_json(indent=2))
     output = directory / "RESULTS_KLD.yaml"
     config = directory / "KLD.yaml"
-    # The original density CLI accepts only its default Becke recipe with these three overrides.
-    flat = {"radial_points": grid.radial_points, "radial_scale": grid.radial_scale,
-            "angular_preset": grid.angular_preset}
-    if (not package_cli and density_file is None and grid.radial_scale is not None and grid.angular_preset is not None
-            and grid_setup(**flat).grid_hash == grid.grid_hash):
-        grid_options = flat
-    else:
-        grid_options = {"grid": grid.to_horton_grid()}
-    if density_file is not None:
-        grid_options["density_file"] = str(density_file.relative_to(directory))
-
-    # Forward the client's hardware allocation to workers with the KLD hardware schema.
-    options = {
-        "job": "KLD",
-        "wave_function": str(checkpoint.relative_to(directory)),
-        "stockholder_weights": solution.name,
-        "output_file": output.name,
-        **grid_options,
-    }
-    if package_cli or (worker_version and Version(worker_version) >= Version("0.2.2.dev24")):
-        hardware = {"num_threads": tracker.num_threads}
-        if tracker.memory_GB is not None:
-            hardware["memory_limit"] = str(int(tracker.memory_GB * 1024**3))
-        options["hardware_setup"] = hardware
-    config.write_text(yaml.safe_dump(options))
-    execute = "--execute" if package_cli else "--exe"
-    run_shell_command(join([*command, "KLD", "-c", str(config), execute]),
+    stockholder_config(command, "KLD", tracker, grid, checkpoint, density_file, output.name)
+    run_shell_command(join([*command, "KLD", "-c", str(config), "--execute"]),
                       stdout_file=str(directory / "kld.out"), stderr_file=str(directory / "kld.err"))
 
     # Validate the completed ORM row before applying the result to the claimed job.

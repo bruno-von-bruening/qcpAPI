@@ -14,7 +14,8 @@ from orm_import.database_declaration import Distributed_Multipoles, ISA_Weights,
 from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.data_passing import job_results, my_run_data
 from run_routines.resource_usage import resource_summary
-from util.camcasp import DMASettings, camcasp_settings
+from util.camcasp import check_dma_grid
+from run_routines.worker_config import worker_example, edit_config
 from . import molecular_radial_basis
 from .run_partitioning import read_distributed_moments
 
@@ -24,45 +25,43 @@ def apply_camcasp_grid(document: dict, grid: grid_setup | None) -> None:
     # Analytical DMA has no integration grid.
     method = document["part_method"]
     if method == "DMA":
-        settings = document.setdefault("part_settings", {})
-        DMASettings.model_validate(settings).check_grid(grid)
+        settings = document["part_settings"]
+        check_dma_grid(settings, grid)
         if grid is None:
-            document["grid"] = None
+            if document["grid"] is not None:
+                raise ValueError("Expected a null DMA0 example grid")
             return
     elif method != "BS-ISA" or grid is None:
         raise ValueError("Expected DMA or BS-ISA with a CamCASP grid")
 
-    # Preserve template-specific algorithms, quality and neighbour settings.
+    # DMA stores smoothing under part_settings. Keep quality and neighbour controls intact.
     recipe = grid.camcasp_grid()
     if method == "DMA":
-        settings["becke_smoothing"] = recipe["becke_smoothing"]
-    document["grid"] = {**(document.get("grid") or {}), **recipe}
+        edit_config(settings, {"becke_smoothing": recipe.pop("becke_smoothing")})
+    edit_config(document["grid"], recipe, "grid.")
 
 
-def partition_input(record, checkpoint, wfn, grid, *, template=None):
-    # Translate API names into the worker's separate method, grid and rank sections.
-    options = camcasp_settings(record.method, record.settings)
-    settings = options.model_dump()
-    multipoles = dict(max_rank=settings.pop("max_rank"))
+def partition_input(record, checkpoint, wfn, grid, *, template):
+    # Apply only the scientific options stored on this calculation.
+    settings = json.loads(record.settings)
     method = "BS-ISA" if record.method == "BSISA" else "DMA"
-    document = template if template is not None else {"job": "PART", "part_method": method}
-    if document["part_method"] != method:
+    if template["part_method"] != method:
         raise ValueError("CamCASP template does not match the requested partitioning method")
-    if record.method == "BSISA":
+    multipoles = dict(max_rank=settings.pop("max_rank"))
+    if method == "BS-ISA":
         settings["isa_basis"] = settings.pop("basis")
-        document.setdefault("grid", {})["algorithms"] = settings.pop("algorithms")
+        edit_config(template["grid"], {"algorithms": settings.pop("algorithms")})
         multipoles["compute_on_grid"] = settings.pop("compute_on_grid")
         multipoles["grid_algorithm"] = settings.pop("grid_algorithm")
-    elif grid is not None and options.switch > 0 and settings["becke_smoothing"] != grid.becke_order:
-        raise ValueError("DMA smoothing must match the selected grid")
+    else:
+        check_dma_grid(settings, grid)
+        if grid is not None and settings["becke_smoothing"] != grid.becke_order:
+            raise ValueError("DMA smoothing must match the selected grid")
 
-    # Apply the recovered grid last, just as for an editable YAML template.
-    wave = document.setdefault("input", {}).setdefault("wave_function", {})
-    wave.update(fchk=str(checkpoint.resolve()), qm_method=wfn.method, qm_basis=wfn.basis)
-    document.setdefault("part_settings", {}).update(settings)
-    document.setdefault("multipoles", {}).update(multipoles)
-    apply_camcasp_grid(document, grid)
-    return document
+    wave = dict(fchk=str(checkpoint.resolve()), qm_method=wfn.method, qm_basis=wfn.basis)
+    edit_config(template, dict(input=dict(wave_function=wave), part_settings=settings, multipoles=multipoles))
+    apply_camcasp_grid(template, grid)
+    return template
 
 
 def read_weights(path, record_id, sites):
@@ -89,10 +88,9 @@ def run_camcasp(python, driver, tracker, record, *, checkpoint, wfn, grid):
     try:
         # Generate the YAML in the worker environment which owns its defaults.
         example = "BS-ISA" if record.method == "BSISA" else ("DMA0" if grid is None else "DMA")
-        run_shell_command(join([python, driver, "part", "--example", example]),
-                          stdout_file="template.out", stderr_file="template.err")
-        source = Path(example.lower().replace("-", "_") + ".yaml")
-        document = partition_input(record, checkpoint, wfn, grid, template=yaml.safe_load(source.read_text()))
+        source = example.lower().replace("-", "_") + ".yaml"
+        template = worker_example([python, driver, "part", "--example", example], source, job="PART")
+        document = partition_input(record, checkpoint, wfn, grid, template=template)
         Path("partition.yaml").write_text(yaml.safe_dump(document, sort_keys=False))
 
         # The runner measures its own process tree, including native CamCASP.

@@ -1,0 +1,23 @@
+job: PART
+part_method: DMA
+part_settings:
+  switch: 3.0  # GDMA exponent threshold. Zero selects analytical DMA.
+  becke_smoothing: 3
+  radii: null  # Native radii or overrides by atom tag in bohr, e.g. {H_01: 0.8}
+grid:
+  angular: 590
+  radial: 80
+  angular_scheme: Lebedev
+  radial_scheme: Euler-Maclaurin
+  becke_radii: SLATER
+  radius_scaling: 1.0
+multipoles:
+  max_rank: 5
+input:
+  wave_function:
+    fchk: molecule.fchk
+    geometry: null
+    qm_method: pbe0
+    qm_basis: null
+    supplementary_data: null
+  solution: null  # Optional, e.g. {file: atoms.ISA}

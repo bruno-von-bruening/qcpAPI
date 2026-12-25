@@ -5,7 +5,7 @@ from shlex import join
 
 import numpy as np
 import yaml
-from packaging.version import Version
+from run_routines.worker_config import edit_config, worker_example
 
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_objects.objects.properties import DistributedMultipoleMoments
@@ -130,38 +130,10 @@ def recover_horton_results(partitioning_id: int, manifest=None):
     )
 
 
-def horton_grid_input(grid: grid_setup, version: Version | None = None) -> dict:
-    # Horton adopted the shared molecular grid schema in 0.1.dev33.
-    if version is not None and version >= Version("0.1.dev33") and hasattr(grid, "to_horton_grid"):
-        return grid.to_horton_grid()
-
-    # Earlier workers fix their radial quadratures and use unrotated Becke weights.
-    quadrature = {"becke": "gauss_chebyshev", "exponential": "uniform_integer"}
-    if (grid.radial_quadrature != quadrature.get(grid.radial_transform)
-            or (grid.angular_scheme == "pruned" and grid.angular_points is not None)
-            or grid.weight_scheme != "becke" or grid.becke_order != 3 or grid.rotate != 0):
-        raise ValueError(f"Horton cannot reproduce grid {grid.grid_hash}: "
-                         f"{grid.radial_quadrature}/{grid.radial_transform}, "
-                         f"{grid.weight_scheme} order {grid.becke_order}, rotate={grid.rotate}")
-
-    # Include only the parameters belonging to the selected radial and angular rules.
-    radial = dict(scheme=grid.radial_transform, points=grid.radial_points, rmin=grid.rmin)
-    if grid.radial_transform == "exponential":
-        radial["rmax"] = grid.rmax
-    else:
-        radial["scale"] = grid.radial_scale
-    angular = dict(scheme=grid.angular_scheme)
-    if grid.angular_scheme == "pruned":
-        angular["preset"] = grid.angular_preset
-    else:
-        angular["points"] = grid.angular_points
-    return dict(radial=radial, angular=angular, becke_radii=json.loads(grid.becke_radii) or None)
-
-
 @val_call
 def exc_partitioning(
     python: str, horton_script: str, tracker: Tracker, record: ElectrostaticPartitioning,
-    *, checkpoint: Path, grid: grid_setup | None = None, worker_version: str | None = None,
+    *, checkpoint: Path, grid: grid_setup | None = None,
     keep_density: bool = False,
 ) -> tuple[Tracker, job_results]:
     run_data = my_run_data(run_directory=tracker.working_dir)
@@ -173,29 +145,26 @@ def exc_partitioning(
         if method not in {"MBIS", "LISA"}:
             raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method}")
 
-        # Let Horton apply its configured defaults for records without a grid.
+        # Generate the method-specific controller and keep unrequested solver defaults.
+        config = worker_example([python, horton_script, "--method", method, "--example"],
+                                "horton_wpart_controller.yml", method=method)
         settings = json.loads(record.settings)
-        config = {key: settings[key] for key in ("basis", "solver", "lmax") if key in settings}
-        config.update(method=method, wfn_file=str(checkpoint.resolve(strict=True)))
+        changes = {key: settings[key] for key in ("basis", "solver", "lmax") if key in settings}
+        hardware = {"num_threads": tracker.num_threads}
+        if tracker.memory_GB is not None:
+            hardware["memory_limit"] = str(int(tracker.memory_GB * 1024**3))
+        changes["hardware_setup"] = hardware
+        changes["density"] = dict(wave_function={"wfn_file": str(checkpoint.resolve(strict=True))},
+                                  keep_density=keep_density)
+        edit_config(config, changes)
 
-        # Horton introduced the hardware_setup section in 0.1.dev30.
-        version = Version(worker_version) if worker_version else None
-        if version is not None and version >= Version("0.1.dev30"):
-            hardware = {"num_threads": tracker.num_threads}
-            if tracker.memory_GB is not None:
-                hardware["memory_limit"] = str(int(tracker.memory_GB * 1024**3))
-            config["hardware_setup"] = hardware
-
-        # Retain the sampled molecular grid for the joined KLD worker.
-        retain_checkpoint = keep_density and version is not None and version >= Version("0.1.dev39")
-        if retain_checkpoint or Path(horton_script).name == "qcp_run_horton":
-            config["density"] = {"wave_function": config.pop("wfn_file"), "keep_density": retain_checkpoint}
-
-        # Reproduce the registered grid before handing it to the worker.
+        # The registered grid replaces the entire recipe, including scheme-dependent fields.
         if record.grid_id is not None or grid is not None:
             if grid is None or grid.grid_hash != record.grid_id or not grid.check_hash():
                 raise ValueError(f"Partitioning requires grid {record.grid_id}")
-            config["grid"] = horton_grid_input(grid, version)
+            if not isinstance(config.get("grid"), dict):
+                raise ValueError("Missing Horton grid section")
+            config["grid"] = grid.to_horton_grid()
 
         # Keep the exact worker input with the calculation output.
         input_file = Path("horton.yaml")
@@ -208,7 +177,7 @@ def exc_partitioning(
         if "lmax" in settings and set(moments.ranks) != set(range(settings["lmax"] + 1)):
             raise ValueError(f"Horton returned ranks {moments.ranks} for requested lmax={settings['lmax']}")
         run_data.resource_usage = horton_resource_usage(manifest)
-        if retain_checkpoint:
+        if keep_density:
             actual_grid = grid_setup.from_horton_grid(manifest["settings"]["grid"])
             if record.grid_id is not None and actual_grid.grid_hash != record.grid_id:
                 raise ValueError(f"Horton sampled grid {actual_grid.grid_hash}, expected {record.grid_id}")

@@ -103,8 +103,8 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
             }
             assert all(bundle.getmember(f"{storage_dir}/{name}").isfile() for name in expected_files)
             run_config = yaml.safe_load(bundle.extractfile(f"{storage_dir}/KLD.yaml"))
-            checkpoint_name = run_config["wave_function"]
-            assert Path(run_config["density_file"]).name == density_name
+            checkpoint_name = run_config["density_evaluation"]["wave_function"]
+            assert Path(run_config["density_evaluation"]["density_file"]).name == density_name
             fit = Stockholder_Partitioning(**json.load(bundle.extractfile(f"{storage_dir}/solution.json")))
             checkpoint_files = {checkpoint_name, f"{checkpoint_name}.gz", f"{checkpoint_name}.xz"}
             assert not {f"{storage_dir}/{name}" for name in checkpoint_files}.intersection(bundle.getnames())
@@ -118,7 +118,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
         part_dir, = Path(scratch).glob(f"{table}_*_wid-*")
         kld_dir, = Path(scratch).glob("KLD_*_wid-*")
         assert not list((part_dir / "tmp.files").glob(f"{Path(density_name).stem}.*"))
-        with np.load(kld_dir / run_config["density_file"], allow_pickle=False) as samples:
+        with np.load(kld_dir / run_config["density_evaluation"]["density_file"], allow_pickle=False) as samples:
             active = samples["density"] > 0
             density = samples["density"][active]
             trial = fit.promolecule(samples["points"][active])
@@ -364,7 +364,7 @@ def check_retained_inputs(address, scratch, checkpoint):
     part_dir, = scratch.glob(f"{table}_*_wid-*")
     kld_dir, = scratch.glob("KLD_*_wid-*")
     part_input, = part_dir.glob("*.fchk")
-    kld_input = yaml.safe_load((kld_dir / "KLD.yaml").read_text())["wave_function"]
+    kld_input = yaml.safe_load((kld_dir / "KLD.yaml").read_text())["density_evaluation"]["wave_function"]
     assert part_input.read_bytes() == (kld_dir / kld_input).read_bytes() == lzma.decompress(checkpoint)
 
     # Compare the retained results with their independently downloadable archives.

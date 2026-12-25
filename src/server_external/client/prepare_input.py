@@ -102,9 +102,9 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
 
     # Run with the same registered producer as the queued job.
     command = registry.commands["qcp_dens"]
-    producer = register_code_version(command, tracker, record)
+    register_code_version(command, tracker, record)
     return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
-                   worker_version=producer.reported_version, density_source="density ESP" if registry.join_maps else (
+                   density_source="density ESP" if registry.join_maps else (
                        "DMP" if partitioning.method == "BSISA" else "Horton"))
 
 
@@ -176,9 +176,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
 
     
     if not isinstance(results.record, (Wave_Function, Molecular_Polarizability)):
-        producer = register_code_version(script.args[:2], tracker, results.record)
-        if script.func is exc_partitioning:
-            script = partial(script, worker_version=producer.reported_version)
+        register_code_version(script.args[:2], tracker, results.record)
     script=partial(script, tracker, results.record)
     return script
 

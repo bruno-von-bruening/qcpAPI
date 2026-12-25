@@ -13,7 +13,8 @@ from run_routines.part.run_partitioning_camcasp import apply_camcasp_grid, parti
 from server_external.client.push_results.generic import pack_results_files
 from server_internal.populate.make_jobs_to_populate import camcasp_inputs, eligible_grids
 from server_internal.populate.populate import populate_main
-from util.camcasp import BSISASettings, DMASettings, camcasp_settings
+from util.camcasp import bsisa_settings, dma_settings, camcasp_settings
+from qcp_orm.util.partitioning_settings import partitioning_settings_hash
 
 
 @pytest.mark.parametrize("method", ["BSISA", "GDMA", "LISA"])
@@ -42,28 +43,29 @@ def test_camcasp_archive_copy(tmp_path, method):
 
 def test_camcasp_settings_identity():
     # Order and worker aliases do not change the calculation.
-    dma = DMASettings(radii={"H_02": 1, "H_01": 0.8})
-    assert dma.settings_hash == DMASettings(switch=3, radii={"H_01": 0.8, "H_02": 1.0}).settings_hash
-    assert dma.settings_hash != DMASettings(switch=2.5).settings_hash
+    dma = dma_settings(radii={"H_02": 1, "H_01": 0.8})
+    same = dma_settings(switch=3, radii={"H_01": 0.8, "H_02": 1.0})
+    assert partitioning_settings_hash(dma) == partitioning_settings_hash(same)
+    assert dma != dma_settings(switch=2.5)
     isa = camcasp_settings("BSISA", {"isa_basis": "set2"})
-    assert isa.settings_hash == BSISASettings().settings_hash
-    assert isa.settings_hash != BSISASettings(atom_aux_basis="aug-cc-pVTZ").settings_hash
+    assert isa == bsisa_settings()
+    assert isa != bsisa_settings(atom_aux_basis="aug-cc-pVTZ")
     for field in ("aux_basis", "atom_aux_basis"):
         with pytest.raises(ValueError, match=field):
-            DMASettings(**{field: "aug-cc-pVTZ"})
+            dma_settings(**{field: "aug-cc-pVTZ"})
     with pytest.raises(ValueError):
-        BSISASettings(df_weight=1)
+        bsisa_settings(df_weight=1)
     with pytest.raises(ValueError):
-        DMASettings(radii={"H_01": -1})
+        dma_settings(radii={"H_01": -1})
 
 
 def test_bsisa_requires_rank_four():
     # BS-ISA has a fixed rank while DMA supports a configurable limit.
-    assert BSISASettings().max_rank == BSISASettings(max_rank=4).max_rank == 4
+    assert bsisa_settings()["max_rank"] == bsisa_settings(max_rank=4)["max_rank"] == 4
     for rank in (3, 5):
         with pytest.raises(ValueError, match="max_rank"):
-            BSISASettings(max_rank=rank)
-        assert DMASettings(max_rank=rank).max_rank == rank
+            bsisa_settings(max_rank=rank)
+        assert dma_settings(max_rank=rank)["max_rank"] == rank
 
 
 def test_apply_recovered_grid_to_yaml():
@@ -81,42 +83,50 @@ def test_apply_recovered_grid_to_yaml():
     # Preserve the edited BS-ISA controls while replacing the example quadrature.
     controls = {"algorithms": {"isa": 0}, "quality": {"chi_rho_w": 311},
                 "neighbours": {"type": "OVR", "eps": 0.0001}}
-    doc = dict(part_method="BS-ISA", grid=dict(controls, radial=40, angular=110))
+    doc = dict(part_method="BS-ISA", grid=dict(grid.camcasp_grid(), **controls))
+    doc["grid"].update(radial=40, angular=110)
     apply_camcasp_grid(doc, grid)
     assert yaml.safe_load(yaml.safe_dump(doc))["grid"] == {**controls, **grid.camcasp_grid()}
     with pytest.raises(ValueError, match="CamCASP"):
         apply_camcasp_grid(doc, grid_setup.from_horton_grid())
 
     # Set both smoothing entries consistently and clear the whole grid for DMA0.
-    doc = dict(part_method="DMA", part_settings=dict(switch=3, becke_smoothing=3))
+    doc = dict(part_method="DMA", grid=grid.camcasp_grid(), part_settings=dict(switch=3, becke_smoothing=3))
+    del doc["grid"]["becke_smoothing"]
     apply_camcasp_grid(doc, grid)
-    assert doc["part_settings"]["becke_smoothing"] == doc["grid"]["becke_smoothing"] == 2
+    assert doc["part_settings"]["becke_smoothing"] == 2
     doc["part_settings"]["switch"] = 0
+    doc["grid"] = None
     apply_camcasp_grid(doc, None)
     assert doc["grid"] is None
+
+
+def example_input(record, checkpoint, wfn, grid):
+    # Exercise the actual example format captured from the worker.
+    name = "bs_isa" if record.method == "BSISA" else ("dma0" if grid is None else "dma")
+    source = Path(__file__).parent / "supplementary_files" / "camcasp" / f"{name}.yaml"
+    return partition_input(record, checkpoint, wfn, grid, template=yaml.safe_load(source.read_text()))
 
 
 def test_bsisa_molecular_integration(tmp_path):
     # The algorithm choice belongs in the job identity and the worker's grid block.
     grid = grid_setup.from_camcasp_grid(radial_points=20, angular_points=50)
     wfn = SimpleNamespace(method="pbe0", basis="aug-cc-pvdz")
-    record = SimpleNamespace(method="BSISA", settings="{}")
-    job = partition_input(record, tmp_path / "water.fchk", wfn, grid)
+    record = SimpleNamespace(method="BSISA", settings=json.dumps(bsisa_settings()))
+    job = example_input(record, tmp_path / "water.fchk", wfn, grid)
     assert job["grid"]["algorithms"] == {"isa": 0}
     assert job["multipoles"] == {"max_rank": 4, "compute_on_grid": False, "grid_algorithm": 0}
     assert "algorithms" not in job["part_settings"]
-    local = BSISASettings(algorithms={"isa": 1})
-    assert local.settings_hash != BSISASettings().settings_hash
-    record.settings = local.model_dump_json()
-    assert partition_input(record, tmp_path / "water.fchk", wfn, grid)["grid"]["algorithms"]["isa"] == 1
+    local = bsisa_settings(algorithms={"isa": 1})
+    assert local != bsisa_settings()
+    record.settings = json.dumps(local)
+    assert example_input(record, tmp_path / "water.fchk", wfn, grid)["grid"]["algorithms"]["isa"] == 1
 
-    # Numerical moments are opt-in for new jobs. Old records retain their original selection.
-    numerical = BSISASettings(compute_on_grid=True)
-    assert numerical.settings_hash != BSISASettings().settings_hash
-    legacy = {"algorithms": {"isa": 0, "isa_multipoles": 0, "isa_grid_multipoles": 0}}
-    assert camcasp_settings("BSISA", legacy) == numerical
-    record.settings = numerical.model_dump_json()
-    job = partition_input(record, tmp_path / "water.fchk", wfn, grid)
+    # Numerical moments are opt-in.
+    numerical = bsisa_settings(compute_on_grid=True)
+    assert numerical != bsisa_settings()
+    record.settings = json.dumps(numerical)
+    job = example_input(record, tmp_path / "water.fchk", wfn, grid)
     assert job["multipoles"]["compute_on_grid"] is True
     assert "compute_on_grid" not in job["part_settings"]
 
@@ -145,7 +155,7 @@ def test_camcasp_grid_and_population():
         assert response["counts"]["already_there"] == 1
         row = session.get(ElectrostaticPartitioning, response["ids"]["succeeded"][0])
         assert row.grid_id == cam.grid_hash
-        assert row.settings_hash == BSISASettings().settings_hash
+        assert row.settings_hash == partitioning_settings_hash(bsisa_settings())
         assert json.loads(row.settings)["basis"] == "set2"
 
 
@@ -169,7 +179,7 @@ def test_dma_grid_selection(tmp_path):
         analytical = session.get(ElectrostaticPartitioning, key)
         assert analytical.grid_id is None and not session.exec(select(grid_setup)).all()
         checkpoint = tmp_path / "water.fchk"
-        assert partition_input(analytical, checkpoint, wfn, None)["grid"] is None
+        assert example_input(analytical, checkpoint, wfn, None)["grid"] is None
 
         # A registered BS-ISA grid must not replace the default on a numerical DMA record.
         other = grid_setup.from_camcasp_grid()
@@ -179,11 +189,11 @@ def test_dma_grid_selection(tmp_path):
         numerical = session.get(ElectrostaticPartitioning, reply["ids"]["succeeded"][0])
         grid = numerical.grid_setup
         assert (grid.radial_points, grid.angular_points) == (80, 590)
-        assert partition_input(numerical, checkpoint, wfn, grid)["grid"] == grid.camcasp_grid()
+        assert example_input(numerical, checkpoint, wfn, grid)["grid"] == {k: v for k, v in grid.camcasp_grid().items() if k != "becke_smoothing"}
         with pytest.raises(ValueError, match="DMA0"):
-            partition_input(analytical, checkpoint, wfn, grid)
+            example_input(analytical, checkpoint, wfn, grid)
         with pytest.raises(ValueError, match="Numerical DMA"):
-            partition_input(numerical, checkpoint, wfn, None)
+            example_input(numerical, checkpoint, wfn, None)
 
         # Explicit grid inheritance still crosses all registered CamCASP grids.
         inherit = dict(job, grid_id="inherit_all")

@@ -5,6 +5,7 @@ from qcp_objects.objects.properties import geometry
 from orm_import.database_declaration import FCHK_File
 from .psi4_helper import job_opts
 from util.code_version import register_code_version
+from run_routines.worker_config import worker_example, edit_config
 
 # make config
 def config_base(
@@ -48,13 +49,12 @@ def config_base(
             ac_shift=None,
             charge=geom.charge,
             multiplicity=geom.multiplicity,
-            xyz_file=xyz_file,
+            input=xyz_file,
         )
     except Exception as ex: my_exception(f"Could not get data from geometry:\n{geom}",ex)
     
-    # The Psi4 worker accepts plain df when the protocol omits the auxiliary basis.
-    if scf_type.lower() == 'df' and dat.df_basis:
-        scf_type = f"{scf_type}_{dat.df_basis}"
+    # The worker exposes auxiliary basis choices separately from the SCF algorithm.
+    df_opts = {"df_basis_scf": dat.df_basis} if scf_type.lower() == "df" else {}
 
     return dict(
         do_moments=False,
@@ -62,9 +62,11 @@ def config_base(
         method=dict(
             **( dict(dft_opts=dft_opts.model_dump()) if dft_opts else {} ),
             **( dict(convergence=convergence.model_dump()) if convergence else {} ),
+            method=method,
             method_tag=method,
             basis_set=basis,
             scf_type=scf_type,
+            df_opts=df_opts,
             freeze_core=freeze_core,
             reference=reference,
             fno=do_fno,
@@ -130,7 +132,8 @@ def compute_core(
         raise ValueError(f"Wave function requires {wave_function_tag}, worker registered {producer.tag}")
 
     # Prepare the input using the requested method and worker resources.
-    config=config_base(tracker, geom, record)
+    template = worker_example([python_exc, psi4_script, job_tag.value], "run_psi4_config.yaml", jobtag=job_tag.value)
+    config = config_base(tracker, geom, record)
     if max_iter is not None:
         config["method"].setdefault("convergence", {})["maxiter"] = max_iter
     config.update( machine_settings(tracker) )
@@ -138,7 +141,7 @@ def compute_core(
 
     config_file=f"config_{tracker.job_name}.yaml"
     with open(config_file,'w') as f:
-        yaml.dump(config,f)
+        yaml.safe_dump(edit_config(template, config), f, sort_keys=False)
     
     # Generic
     try:

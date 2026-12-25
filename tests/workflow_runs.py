@@ -266,8 +266,8 @@ class MBISRun(PartitioningRun):
             with open_run_archive(self.address, "KLD", joined["id"]) as (archive, directory):
                 config = yaml.safe_load(archive.extractfile(f"{directory}/KLD.yaml"))
                 result = yaml.safe_load(archive.extractfile(f"{directory}/RESULTS_KLD.yaml"))
-            assert Path(config["density_file"]).name == Path(manifest["files"]["density"]).name
-            assert config["hardware_setup"] == worker_input["hardware_setup"]
+            assert Path(config["density_evaluation"]["density_file"]).name == Path(manifest["files"]["density"]).name
+            assert config["hardware"] == {"threads": 4, "memory_limit": str(4 * 1024**3)}
             assert result["timings"]["load_density_checkpoint"] >= 0
             assert "evaluate_density" not in result["timings"]
             kld_summary = get_record(self.address, "KLD_Run_Summary", joined["id"])
