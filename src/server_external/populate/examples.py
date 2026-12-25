@@ -67,13 +67,25 @@ records:
     if hasattr(model, "job_key"):
         options = {
             tables.ElectrostaticPartitioning: """# LISA bases: gbasis0 (HORTON-Part default), set2-11-ravqz.
-# For MBIS or GDMA, change method and omit settings.
+# For MBIS, GDMA or BSISA, change method and omit settings for defaults.
+# GDMA accepts settings such as {switch: 3, max_rank: 5}.
+# BSISA accepts settings such as {basis: set2, df_weight: 0.0, max_rank: 4}.
+# DMA0 uses settings: {switch: 0} and grid_id: null.
+# Numerical DMA defaults to 80 x 590 and BSISA to 40 x 434.
 records:
   - wave_function_id: inherit_all
     method: LISA
     settings:
       basis: gbasis0
       lmax: 5  # Highest Horton multipole rank. Use 4 for a rank-four calculation.
+""",
+            tables.Distributed_Multipoles: """# Inherit the solution's wavefunction or specify wave_function_id.
+# For the LISA workflow grid, set grid_id to lisa_default.
+# inherit_all reuses native moments on the same grid unless a different rank is requested.
+records:
+  - partitioning_id: inherit_all
+    grid_id: inherit_all
+    # max_rank: 5  # Require rank five even for older rank-four fits.
 """,
             tables.KLD: """# Use a stockholder partitioning and an integration grid.
 records:
@@ -94,7 +106,8 @@ records:
     # settings: {range_sep: {switch: becke, iterations: 3, radius_bohr: 0.2}}
     # Use settings: {range_sep: null} for unswitched integration.
 """,
-            tables.DMP_ESP_SRF: """# Use a surface and partitioning from the same wave function.
+            tables.DMP_ESP_SRF: """# Use a surface and moment set from the same wave function.
+# For a recomputation use distributed_multipoles_id from its result instead of partitioning_id.
 records:
   - partitioning_id: inherit_all
     surface_id: inherit_all

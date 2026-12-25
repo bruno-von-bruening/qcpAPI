@@ -14,6 +14,7 @@ from run_routines.part.run_partitioning import HORTON_MANIFESTS
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.database_declaration import ElectrostaticPartitioning
 from workflow_utils import (
+    native_moments,
     MOLPOL_INPUT, download, get_record, get_records, map_values, open_run_archive,
     populate_record, run_cli, worker_code_tag,
 )
@@ -52,8 +53,8 @@ class IndividualRun:
                    else get_record(self.address, self.table, **self.fields))
         assert pending["status"] == RecordStatus.pending, pending
         self.id = pending["id"]
-        run_cli(self.config, "client", self.client_property or self.table, "--target_dir", str(self.config.parent / "scratch"),
-                "--record-id", str(self.id), "--delay", "0.5", "--test", "--keep-workdir", *self.client_options)
+        run_cli(self.config, "client", self.client_property or self.table, *self.client_options, "--target_dir", str(self.config.parent / "scratch"),
+                "--record-id", str(self.id), "--delay", "0.5", "--test", "--keep-workdir")
 
     def check(self):
         # Every executed job must succeed and retain its inputs, timings and archive.
@@ -143,6 +144,13 @@ class DFTWaveFunctionRun(HFWaveFunctionRun):
     basis = "sto-3g"
 
 
+class WaterCamCASPCheckpoint(HFWaveFunctionRun):
+    tag = "water-camcasp-checkpoint"
+    description = "Compute the shared PBE0 water checkpoint for BS-ISA and GDMA."
+    method = "pbe0"
+    basis = "aug-cc-pvdz"
+
+
 class WaterDipoleRun(HFWaveFunctionRun):
     tag = "water-dipole"
     description = "Compute the gas-phase water dipole at its experimental geometry."
@@ -198,7 +206,7 @@ class PartitioningRun(IndividualRun):
     def check_result(self):
         # Each site must have moments and the downloadable MOM file must exist.
         assert self.record["family"] == self.family
-        moments = get_record(self.address, "Distributed_Multipoles", self.id)
+        moments = native_moments(self.address, self.id)
         assert len(moments["site_coordinates"]) == len(json.loads(moments["multipoles"])) > 0
         assert download(self.address, "MOM_File", self.id)
 
@@ -273,7 +281,7 @@ class MBISRun(PartitioningRun):
         original_path = self.config.parent / f"horton-{self.id}.mom"
         original_path.write_bytes(download(self.address, "MOM_File", self.id))
         original = DistributedMultipoleMoments(original_path)
-        stored = models.Distributed_Multipoles(**get_record(self.address, "Distributed_Multipoles", self.id))
+        stored = models.Distributed_Multipoles(**native_moments(self.address, self.id))
         restored = stored.to_object()
 
         # Export and reread through the public ORIENT writer and MOM reader.
@@ -286,12 +294,13 @@ class MBISRun(PartitioningRun):
         for candidate in (restored, reread):
             assert candidate.atom_types == original.atom_types
             assert candidate.length_units == original.length_units
-            np.testing.assert_allclose(candidate.atom_coordinates, original.atom_coordinates, rtol=0, atol=1e-14)
+            np.testing.assert_allclose(candidate.atom_coordinates, original.atom_coordinates, rtol=0, atol=5.1e-11)
             for expected, actual in zip(original.spherical_moments, candidate.spherical_moments, strict=True):
                 for rank in range(6):
                     tag = original.tag_to_rank[rank]
                     assert len(actual[tag]) == 2 * rank + 1
-                    np.testing.assert_allclose(actual[tag], expected[tag], rtol=0, atol=1e-14)
+                    # The downloadable ORIENT projection rounds to eight decimal places.
+                    np.testing.assert_allclose(actual[tag], expected[tag], rtol=0, atol=5.1e-9)
 
 
 class WaterMBISRun(MBISRun):
@@ -312,11 +321,13 @@ class LISARun(MBISRun):
 
 class LISAGBasis0Run(LISARun):
     tag = "lisa-gbasis0"
+    client_options = ("Distributed_Multipoles", "kld", *MBISRun.client_options)
     basis = "gbasis0"
     description = "Fit stockholder weights with the HORTON-Part GISA Gaussian basis."
 
 
 class WaterLISAGBasis0Run(LISAGBasis0Run):
+    client_options = MBISRun.client_options
     requires = (WaterDipoleRun.tag,)
     client_property = None
 
@@ -328,10 +339,22 @@ class GDMARun(PartitioningRun):
     family = "DMA"
     worker = "camcasp"
 
+    requires = (HFWaveFunctionRun.tag,)
+
+    def inputs(self):
+        return dict(super().inputs(), grid_id=camcasp_test_grid_id(self.address))
+
     def check_result(self):
         super().check_result()
         assert get_records(self.address, "ISA_Weights", self.id) == []
         assert get_records(self.address, "KLD", partitioning_id=self.id) == []
+
+
+def camcasp_test_grid_id(address):
+    # Keep numerical smoke tests independent of the production grid size.
+    grid = models.grid_setup.from_camcasp_grid(radial_points=20, angular_points=50)
+    populate_record(address, "grid_setup", grid.model_dump(mode="json"))
+    return grid.grid_hash
 
 
 def quadrature_id(address):
@@ -350,10 +373,10 @@ class IsodensitySurfaceRun(IndividualRun):
     table = "ISD_SRF"
     worker = "iso_density_surface"
     spacing = 0.6  # A coarse H₂ mesh exercises every map operation.
-    requires = (MolecularPolarizabilityRun.tag,)
+    requires = (HFWaveFunctionRun.tag,)
 
     def inputs(self):
-        return {"wave_function_id": self.completed[MolecularPolarizabilityRun.tag].wfn_id,
+        return {"wave_function_id": self.completed[HFWaveFunctionRun.tag].id,
                 "spacing": self.spacing}
 
     def check_result(self):

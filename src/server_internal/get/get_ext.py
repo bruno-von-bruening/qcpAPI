@@ -47,7 +47,7 @@ def get_objects(session, the_object, filters: dict={}):
         raise Exception(message)
 from orm_import.database_declaration import (
     Compound, Conformation, FCHK_File, ElectrostaticPartitioning,
-    ISA_Weights, KLD, Molecular_Polarizability, Wave_Function,
+    ISA_Weights, KLD, Distributed_Multipoles, Molecular_Polarizability, Wave_Function,
     grid_setup, ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF,
 )
 
@@ -78,12 +78,13 @@ def make_production_data(data:return_data)->return_data:
             data.sub_entries[Wave_Function.__name__] = data.record.wave_function
             if data.record.grid_setup is not None:
                 data.sub_entries[grid_setup.__name__] = data.record.grid_setup
-        # KLD needs all records required to evaluate and identify its grid.
-        elif is_record_type(data.record, KLD):
+        # Both stockholder integrations require the solution, checkpoint and density grid.
+        elif isinstance(data.record, (KLD, Distributed_Multipoles)):
             partitioning = data.record.partitioning
             if partitioning is None:
                 raise ValueError(f"Missing partitioning for {data.record.partitioning_id}")
-            wave_function = partitioning.wave_function
+            wave_function = (data.record.wave_function if isinstance(data.record, Distributed_Multipoles)
+                             else partitioning.wave_function)
             if wave_function is None:
                 raise ValueError(f"Missing wavefunction for {partitioning.wave_function_id}")
             fchk = wave_function.wave_function_file
@@ -175,7 +176,7 @@ def create_new_worker(session, request, property, method=None, for_production=Tr
         UNIQUE_NAME=get_unique_tag(property)
         the_object=get_object_for_tag(UNIQUE_NAME)
         if UNIQUE_NAME not in {NAME_WFN, NAME_PART, NAME_IDSURF, NAME_ESPRHO, NAME_ESPDMP,
-                               MOL_ESP_SRF.__name__, MOL_vs_DNS_ESP_SRF.__name__, NAME_ESPCMP, NAME_DISPOL, NAME_MOLPOL, KLD.__name__}:
+                               MOL_ESP_SRF.__name__, MOL_vs_DNS_ESP_SRF.__name__, NAME_ESPCMP, NAME_DISPOL, NAME_MOLPOL, KLD.__name__, Distributed_Multipoles.__name__}:
             raise ValueError(f"Cannot process property {property!r}")
         prop_args = {"method": method.upper()} if UNIQUE_NAME == NAME_PART and method else {}
 

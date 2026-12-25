@@ -78,7 +78,7 @@ def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
     python, horton_script = registry.commands["horton"]
     grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
     return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid,
-                   keep_density=registry.join_kld)
+                   keep_density=registry.keep_density)
 
 
 
@@ -104,7 +104,8 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     command = registry.commands["qcp_dens"]
     producer = register_code_version(command, tracker, record)
     return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
-                   worker_version=producer.reported_version, density_source="density ESP" if registry.join_maps else "Horton")
+                   worker_version=producer.reported_version, density_source="density ESP" if registry.join_maps else (
+                       "DMP" if partitioning.method == "BSISA" else "Horton"))
 
 
 # def must_be_wave_function(v):
@@ -141,6 +142,9 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         )
     elif is_record_type(results.record, ElectrostaticPartitioning):
         script = prepare_part_script(tracker, results.record, registry)
+    elif isinstance(results.record, Distributed_Multipoles):
+        from run_routines.part.run_dmp import prepare_dmp
+        return prepare_dmp(tracker, results.record, registry)
     elif UNIQUE_NAME == "KLD":
         return prepare_kld_script(tracker, results.record, registry)
     elif type(results.record) in SURFACE_WORKERS:

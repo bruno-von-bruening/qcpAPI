@@ -7,12 +7,16 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select, func
 
+from orm_import.database_declaration import (
+    Distributed_Multipoles, Distributed_Polarisabilities, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF,
+    DNS_ESP_SRF, ElectrostaticPartitioning, FCHK_File, grid_setup, ISA_Weights, ISD_SRF,
+    KLD, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Wave_Function,
+)
 from util.camcasp import camcasp_settings, default_camcasp_grid, partition_method
 
 
 def eligible_grids(session, camcasp=False, method=None):
     # Seed each worker's default independently, including mixed databases.
-    from orm_import.database_declaration import grid_setup
     condition = grid_setup.radial_transform == "euler_maclaurin"
     grids = session.exec(select(grid_setup).where(condition if camcasp else ~condition)).all()
     if not grids:
@@ -23,8 +27,6 @@ def eligible_grids(session, camcasp=False, method=None):
 
 
 def camcasp_inputs(session, values, method):
-    from orm_import.database_declaration import grid_setup
-
     # Resolve smoothing before hashing, so omitted and explicit defaults coincide.
     values = values.copy()
     settings = camcasp_settings(method, values.get("settings", {}), values.pop("basis", None))
@@ -52,6 +54,28 @@ def camcasp_inputs(session, values, method):
 
 
 
+def dmp_inputs(session, values):
+    # Inherit the density unless the caller selects another level on the same conformation.
+    if "side_result_from" in values:
+        raise ValueError("Only a partitioning can supply a native side result")
+    part = session.get(ElectrostaticPartitioning, values["partitioning_id"])
+    if part is None or part.status != 1 or part.isa_weights is None:
+        raise ValueError("DMP requires a completed partitioning with ISA weights")
+    wfn = session.get(Wave_Function, values.get("wave_function_id", part.wave_function_id))
+    if (wfn is None or wfn.status != 1 or wfn.wave_function_file is None
+            or wfn.conformation_id != part.wave_function.conformation_id):
+        raise ValueError("DMP requires a completed checkpoint on the same conformation")
+
+    # The numerical integration grid is independent from the original fitting grid.
+    grid = session.get(grid_setup, values["grid_id"])
+    if grid is None or grid.radial_transform == "euler_maclaurin":
+        raise ValueError("Select a qcp_dens grid for DMP")
+    rank = values.get("max_rank", 5)
+    if type(rank) is not int or rank not in range(6):
+        raise ValueError("DMP max_rank must be an integer from 0 to 5")
+    return dict(values, wave_function_id=wfn.id, max_rank=rank)
+
+
 def selected_rank_mask(values, available, model):
     # Normalize each supplied selector to the integer used by the map's unique key.
     masks = []
@@ -76,18 +100,15 @@ def selected_rank_mask(values, available, model):
 
 def surface_job_inputs(session, model, values):
     # Resolve the mesh and validate that a trial and its surface share a wave function.
-    from orm_import.database_declaration import (
-        DNS_ESP_SRF, DMP_ESP_SRF, Distributed_Multipoles, ElectrostaticPartitioning,
-        ISD_SRF, MOL_ESP_SRF, Molecular_Multipoles,
-    )
+    if model is Distributed_Multipoles:
+        return dmp_inputs(session, values)
     if model is ElectrostaticPartitioning:
         method = partition_method(values.get("method", ""))
         if method in {"GDMA", "BSISA"}:
             return camcasp_inputs(session, values, method)
 
     # Reject incompatible scalar selectors as well as filtering automatic crossings.
-    if values.get("grid_id") and model.__name__ in {"ElectrostaticPartitioning", "KLD", "DNS_ESP_SRF"}:
-        from orm_import.database_declaration import grid_setup
+    if values.get("grid_id") and model in (ElectrostaticPartitioning, KLD, DNS_ESP_SRF):
         grid = session.get(grid_setup, values["grid_id"])
         if grid is not None and grid.radial_transform == "euler_maclaurin":
             raise ValueError("This worker cannot use a CamCASP grid")
@@ -117,17 +138,33 @@ def surface_job_inputs(session, model, values):
 
     # Select exactly one scientific source for a molecular expansion.
     if model is DMP_ESP_SRF:
+        values = values.copy()
+        key = values.get("distributed_multipoles_id")
+        moments = session.get(Distributed_Multipoles, key) if key is not None else session.exec(
+            select(Distributed_Multipoles).where(
+                Distributed_Multipoles.partitioning_id == values["partitioning_id"],
+                Distributed_Multipoles.side_result_from != "none",
+            )
+        ).one_or_none()
+        if key is not None:
+            if moments is None or values.setdefault("partitioning_id", moments.partitioning_id) != moments.partitioning_id:
+                raise ValueError("Invalid distributed multipole source")
+            if moments.side_result_from != "none":
+                values.pop("distributed_multipoles_id")
         source = session.get(ElectrostaticPartitioning, values["partitioning_id"])
-        moments = session.get(Distributed_Multipoles, values["partitioning_id"])
+        if moments is not None:
+            source = moments
     elif values.get("molecular_multipoles_id") is not None:
         if values.get("distributed_multipoles_id") is not None:
             raise ValueError("Choose one source of molecular moments")
         source = session.get(Molecular_Multipoles, values["molecular_multipoles_id"])
     elif values.get("distributed_multipoles_id") is not None:
         moments = session.get(Distributed_Multipoles, values["distributed_multipoles_id"])
-        source = moments.partitioning if moments is not None else None
+        source = moments
     else:
         raise ValueError("Supply molecular_multipoles_id or distributed_multipoles_id")
+    if isinstance(source, Distributed_Multipoles) and source.status != 1:
+        raise ValueError("The distributed multipoles are incomplete")
     source_wfn = source.wfn_id if isinstance(source, Molecular_Multipoles) else getattr(source, "wave_function_id", None)
     if source_wfn != surface.wave_function_id:
         raise ValueError("Moments and surface must use the same wave function")
@@ -144,7 +181,8 @@ def surface_job_inputs(session, model, values):
         if not (values.keys() & {"rank_mask", "ranks"}) or values.get("rank_mask") == "max":
             raise ValueError("Store distributed multipoles before requesting all rank truncations")
 
-        highest = json.loads(source.settings).get("lmax", 5 if source.method == "GDMA" else 4)
+        recipe = json.loads(source.settings)
+        highest = recipe.get("max_rank", recipe.get("lmax", 5 if source.method == "GDMA" else 4))
         available = (1 << (highest + 1)) - 1
     values = values.copy()
     values["rank_mask"] = selected_rank_mask(values, available, model)
@@ -167,11 +205,6 @@ def surface_job_inputs(session, model, values):
 def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None,
                      cross_grids=True):
     """Generate jobs from the eligible parents, inside the population transaction."""
-    from orm_import.database_declaration import (
-        DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, FCHK_File, ISD_SRF,
-        KLD, Distributed_Polarisabilities, ElectrostaticPartitioning, ISA_Weights, DNS_ESP_SRF, Wave_Function,
-        MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Distributed_Multipoles,
-    )
 
     # Partitionings and surfaces use completed wave functions with a stored checkpoint.
     if model in (ElectrostaticPartitioning, ISD_SRF):
@@ -196,6 +229,19 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
                     for wfn in wfns]
         return [{"wave_function_id": wfn, "code_tag": code_tag}
                 for wfn in wfns]
+
+    if model is Distributed_Multipoles:
+        # Automatic jobs use the checkpoint that produced the solution.
+        parents = select(ElectrostaticPartitioning.id, Wave_Function.id).join(
+            Wave_Function, Wave_Function.id == ElectrostaticPartitioning.wave_function_id
+        ).join(FCHK_File, FCHK_File.id == Wave_Function.id).join(
+            ISA_Weights, ISA_Weights.id == ElectrostaticPartitioning.id
+        ).where(ElectrostaticPartitioning.status == 1, Wave_Function.status == 1)
+        if ids != "all":
+            parents = parents.where(ElectrostaticPartitioning.id.in_(ids))
+        rows = session.exec(parents).all()
+        return [dict(partitioning_id=part, wave_function_id=wfn, grid_id=grid.grid_hash, code_tag=code_tag)
+                for grid in eligible_grids(session) for part, wfn in rows]
 
     # KLD needs a partitioning in the same family as the stockholder weights.
     if model is KLD:
@@ -227,15 +273,18 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         pairs = select(Wave_Function.id, ElectrostaticPartitioning.id).join(ElectrostaticPartitioning).where(
             Wave_Function.status == 1, ElectrostaticPartitioning.status == 1)
         return [{"wave_function_id": wfn, "partitioning_id": part} for wfn, part in session.exec(pairs)]
+    if model in (DMP_ESP_SRF, MOL_ESP_SRF):
+        # A recomputed set can evaluate a different checkpoint of the same conformation.
+        distributed = select(Distributed_Multipoles.id, Distributed_Multipoles.partitioning_id,
+                             Distributed_Multipoles.wave_function_id.label("wfn")).where(
+                                 Distributed_Multipoles.status == 1).subquery()
     if model is DMP_ESP_SRF:
-        pairs = select(ElectrostaticPartitioning.id, ISD_SRF.id).join(
-            ISD_SRF, ISD_SRF.wave_function_id == ElectrostaticPartitioning.wave_function_id
-        ).join(Distributed_Multipoles, Distributed_Multipoles.id == ElectrostaticPartitioning.id).where(
-            ElectrostaticPartitioning.status == 1, ISD_SRF.status == 1)
+        pairs = select(distributed.c.id, distributed.c.partitioning_id, ISD_SRF.id).join(
+            ISD_SRF, ISD_SRF.wave_function_id == distributed.c.wfn).where(ISD_SRF.status == 1)
         if ids != "all":
             pairs = pairs.where(ISD_SRF.id.in_(ids))
-        return [{"partitioning_id": part, "surface_id": surf, "code_tag": code_tag}
-                for part, surf in session.exec(pairs)]
+        return [dict(partitioning_id=part, distributed_multipoles_id=key, surface_id=surf, code_tag=code_tag)
+                for key, part, surf in session.exec(pairs)]
     if model is MOL_ESP_SRF:
         # Default molecular maps include every compatible Psi4 result and distributed multipole set.
         surfaces = select(ISD_SRF).where(ISD_SRF.status == 1)
@@ -244,10 +293,8 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         jobs = []
         for surface in session.exec(surfaces):
             psi4 = select(Molecular_Multipoles.id).where(Molecular_Multipoles.wfn_id == surface.wave_function_id)
-            distributed = select(Distributed_Multipoles.id).join(ElectrostaticPartitioning).where(
-                ElectrostaticPartitioning.wave_function_id == surface.wave_function_id,
-                ElectrostaticPartitioning.status == 1)
-            for field, parents in (("molecular_multipoles_id", psi4), ("distributed_multipoles_id", distributed)):
+            sources = select(distributed.c.id).where(distributed.c.wfn == surface.wave_function_id)
+            for field, parents in (("molecular_multipoles_id", psi4), ("distributed_multipoles_id", sources)):
                 jobs.extend({field: parent, "surface_id": surface.id, "code_tag": code_tag}
                             for parent in session.exec(parents))
         return jobs
@@ -265,22 +312,43 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
     raise ValueError(f"Provide explicit records for {model.__name__}")
 
 
-def expand_parent_inputs(session, model, records):
-    """Expand selectors using the same compatibility rules as automatic population."""
+def expand_parent_inputs(session, model, records, defaults):
+    """Yield each compatible input and whether it was selected automatically."""
+    if defaults:
+        for record in crossing_parents(session, model, **defaults):
+            yield record, True
+        return
+
+    # Prepared rows and setup tables have no parent selectors.
+    if not hasattr(model, "job_key") and model is not Distributed_Polarisabilities:
+        for record in records:
+            yield record, False
+        return
+
     parent_keys = {column.key for column in model.__table__.columns if column.foreign_keys} - {"code_tag", "algorithm"}
     for record in records:
         if not isinstance(record, dict):
             raise ValueError("Each record must be an object")
 
+        # Resolve the preset before crossing parent IDs so inherit_all sees this grid.
+        if model in (Distributed_Multipoles, KLD) and record.get("grid_id") == "lisa_default":
+            from util.evaluation_grid import lisa_default_grid
+
+            grid = lisa_default_grid()
+            if session.get(type(grid), grid.grid_hash) is None:
+                session.add(grid)
+                session.flush()
+            record = dict(record, grid_id=grid.grid_hash)
+
         # Scalar parent IDs retain the explicit-job path, including advance scheduling.
         selectors = {key: record[key] for key in parent_keys & record.keys()}
         if not any(value == "inherit_all" or isinstance(value, list) for value in selectors.values()):
-            yield record
+            yield record, False
             continue
 
         # Expand wave functions alone for DMA0 and for a method-specific default grid.
         cross_grids = True
-        method = partition_method(record.get("method", "")) if model.__name__ == "ElectrostaticPartitioning" else None
+        method = partition_method(record.get("method", "")) if model is ElectrostaticPartitioning else None
         if method in {"GDMA", "BSISA"}:
             if method == "GDMA" and "grid_id" in record:
                 camcasp_settings(method, record.get("settings", {})).check_grid(record["grid_id"])
@@ -301,11 +369,11 @@ def expand_parent_inputs(session, model, records):
         options = {key: value for key, value in record.items() if key not in selectors}
         candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"),
                                       cross_grids=cross_grids)
-        if model.__name__ == "Distributed_Polarisabilities" and options:
+        if model is Distributed_Polarisabilities and options:
             raise ValueError(f"Unexpected distributed polarisability inputs: {sorted(options)}")
         for candidate in candidates:
             if all(key in candidate and (ids is None or candidate[key] in ids) for key, ids in allowed.items()):
-                yield {**candidate, **options}
+                yield {**candidate, **options}, "inherit_all" in selectors.values()
 
 
 def job_already_present(session, model, row, key, force):
@@ -324,21 +392,41 @@ def job_already_present(session, model, row, key, force):
     return prior, prior is not None
 
 
-def rank_truncations(session, model, records):
-    # Expand a default multipole job once per available rank, in increasing order.
-    from orm_import.database_declaration import DMP_ESP_SRF, MOL_ESP_SRF
-    for record in records:
+def native_moment_ids(session, model):
+    # Index successful native results once without loading their tensors.
+    rows = select(model.partitioning_id, model.wave_function_id, model.grid_id, model.max_rank,
+                  model.id).where(model.side_result_from != "none", model.status == 1)
+    return {(part, wfn, grid): (rank, key) for part, wfn, grid, rank, key in session.exec(rows)}
+
+
+def resolved_inputs(session, model, records, force):
+    """Pair each validated input with a reusable native result ID, if available."""
+    native = None
+    for record, inherited in records:
         if not isinstance(record, dict):
             raise ValueError("Each record must be an object")
         inputs = surface_job_inputs(session, model, record)
+
+        # An omitted rank accepts the native rank, including older rank-four fits.
+        if model is Distributed_Multipoles and inherited and not force:
+            if native is None:
+                native = native_moment_ids(session, model)
+            source = inputs["partitioning_id"], inputs["wave_function_id"], inputs["grid_id"]
+            if source in native:
+                rank, result_id = native[source]
+                if record.get("max_rank", rank) == rank:
+                    yield inputs, result_id
+                    continue
+
+        # Expand a default ESP job once per available cumulative rank.
         if model not in (DMP_ESP_SRF, MOL_ESP_SRF) or record.keys() & {"rank_mask", "ranks"}:
-            yield inputs
+            yield inputs, None
             continue
 
         available = inputs["rank_mask"]
         for rank in range(available.bit_length()):
             if available & (1 << rank):
-                yield {**inputs, "rank_mask": available & ((1 << (rank + 1)) - 1)}
+                yield {**inputs, "rank_mask": available & ((1 << (rank + 1)) - 1)}, None
 
 
 def populate_records(tracker, model, records, force=False, *, prepared_key=None, **defaults):
@@ -350,29 +438,30 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
     created, existing = [], []
     omitted_versions = 0
     try:
-        if defaults:
-            records = crossing_parents(session, model, **defaults)
         id_field, = model.__table__.primary_key.columns.keys()
         key = prepared_key or (model.job_key() if hasattr(model, "job_key") else None)
 
         # Validate scientific inputs and reuse matching records within this batch.
-        if not defaults and (hasattr(model, "job_key") or model.__name__ == "Distributed_Polarisabilities"):
-            records = expand_parent_inputs(session, model, records)
-        for values in rank_truncations(session, model, records):
+        requests = expand_parent_inputs(session, model, records, defaults)
+        for values, native_id in resolved_inputs(session, model, requests, force):
             row = model(**values)
             if key:
                 if prepared_key is None:
                     allowed = set(key)
-                    if model.__name__ == "ISD_SRF":
+                    if model is ISD_SRF:
                         allowed.update(("iso_density", "algorithm", "spacing", "relative_refinement_prc"))
-                    if model.__name__ == "DNS_ESP_SRF":
+                    if model is DNS_ESP_SRF:
                         allowed.update(("wave_function_id", "grid_id", "eval_type", "settings"))
-                    if model.__name__ in ("DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
+                    if model in (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF):
                         allowed.add("surface_id")
                     if extras := values.keys() - allowed:
                         raise ValueError(f"Unexpected job inputs: {sorted(extras)}")
                     if any(getattr(row, name) is None and not model.__table__.c[name].nullable for name in key):
                         raise ValueError(f"Missing job input for {model.__name__}: {key}")
+
+                if native_id is not None:
+                    existing.append(native_id)
+                    continue
 
                 # With --force, reuse only an exact job key match, including code_tag.
                 match, variant = job_already_present(session, model, row, key, force)

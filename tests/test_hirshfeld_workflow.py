@@ -23,6 +23,7 @@ from util.code_version import executable_version
 from util.config import load_worker_config
 from workflow_runs import quadrature_id
 from workflow_utils import (
+    native_moments,
     ROOT, check_completed_run, get_record, open_run_archive,
     populate_h2_geometry, populate_water_geometry, populate_wave_function, run_cli, version_only_worker, worker_environment, workflow_server,
 )
@@ -158,7 +159,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     assert weights["types_of_sites"].split() == ["H", "H"]
 
     # Match each stored site to its hydrogen nucleus in the wave function's coordinate frame.
-    moments = get_record(address, "Distributed_Multipoles", result["id"])
+    moments = native_moments(address, result["id"])
     wfn = get_record(address, "Wave_Function", wave_function_id)
     conformation = get_record(address, "Conformation", wfn["conformation_id"])
     coordinates = [float(value) for value in conformation["coordinates"].split()]
@@ -168,10 +169,10 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     for i, site in enumerate(moments["site_coordinates"]):
         assert site == pytest.approx(coordinates[3*i:3*i+3], abs=1e-7, rel=0)
 
-    # Each spherical rank l contributes 2l+1 coefficients per site.
-    assert moments["representation"] == "SPHERICAL"
-    assert moments["convention"] == "Stone" and moments["traceless"]
-    width = sum(2 * rank + 1 for rank in moments["ranks"])
+    # Preserve all symmetric Cartesian components, including their traces.
+    assert moments["representation"] == "CARTESIAN"
+    assert moments["convention"] == "lower_triangular" and not moments["traceless"]
+    width = sum(math.comb(rank + 2, 2) for rank in moments["ranks"])
     assert [len(site) for site in json.loads(moments["multipoles"])] == [width, width]
 
     moment_file = requests.get(
@@ -353,69 +354,6 @@ def test_h2_populates_missing_kld_jobs(tmp_path):
         conformation_id = populate_h2_geometry(address, config)
         wave_function_id = populate_wave_function(address, config, conformation_id)
         check_kld_population(address, config, wave_function_id)
-
-
-@pytest.mark.extended
-def test_water_gdma_from_stored_checkpoint(tmp_path, worker_environment):
-    from qcp_objects.objects.properties import DistributedMultipoleMoments, geometry
-    import lzma
-
-    if "camcasp" not in worker_environment:
-        pytest.skip("Configure camcasp to run GDMA")
-    table = ElectrostaticPartitioning.__name__
-    with workflow_server(tmp_path, worker_environment) as (address, config):
-        # Seed water locally and run Psi4 independently to produce the stored checkpoint.
-        water = {"inchikey": "XLYOFNOQVPJJNP-UHFFFAOYSA-N", "elements": ["O", "H", "H"],
-                 "bonds": [{"aid1": 1, "aid2": i, "order": 1} for i in (2, 3)],
-                 "charge": 0, "multiplicity": 1}
-        requests.post(f"{address}/populate/Compound", json={"records": [water]}, timeout=10).raise_for_status()
-        inputs = ROOT / "tests/supplementary_files/conformations/h2o.yaml"
-        run_cli(config, "populate", "Conformation", "--files", str(inputs))
-        wfn_id = populate_wave_function(address, config, get_record(address, "Conformation")["id"])
-        checkpoint = tmp_path / "water.fchk"
-        checkpoint.write_bytes(lzma.decompress(compute_wave_function(address, config, wfn_id)))
-
-        # Request the partitioning/KLD chain to verify that GDMA ends after partitioning.
-        run_cli(config, "populate", table, "--method", "GDMA")
-        job = get_record(address, table)
-        run_cli(config, "client", "part", "--record-id", str(job["id"]),
-                "--target_dir", str(tmp_path / "scratch"), "--test")
-        result = get_record(address, table, job["id"])
-        assert result["status"] == RecordStatus.succeeded and result["family"] == "DMA"
-        assert result["wave_function_id"] == wfn_id
-        assert get_record(address, "Code", result["code_tag"])["code"] == "camcasp"
-
-        # Compare the full rank-five distribution with the saved switch-3 punch file.
-        response = requests.get(f"{address}/get_file/MOM_File", params={"ids": job["id"]}, timeout=10)
-        response.raise_for_status()
-        punch = tmp_path / "water.mom"
-        punch.write_bytes(response.content)
-        original = DistributedMultipoleMoments(str(punch))
-        stored = get_record(address, "Distributed_Multipoles", job["id"])
-        assert stored["representation"] == "SPHERICAL" and stored["convention"] == "Stone"
-        assert stored["ranks"] == [0, 1, 2, 3, 4, 5]
-        for site, packed in zip(original.spherical_moments, json.loads(stored["multipoles"]), strict=True):
-            expected = [x for rank in stored["ranks"] for x in site[original.tag_to_rank[rank]]]
-            assert len(packed) == 36
-            assert packed == expected
-
-        # Site types are supplied by the FCHK in the same coordinate frame as the MOM file.
-        geom = geometry(str(checkpoint))
-        geom.units.LENGTH = stored["site_length_units"]
-        assert stored["site_types"] == geom.atom_types == ["O", "H", "H"]
-        for coords, atom, site in zip(stored["site_coordinates"], geom.coordinates, original.atom_coordinates, strict=True):
-            assert coords == pytest.approx(atom, abs=1e-7)
-            assert coords == pytest.approx(site, abs=1e-7)
-
-        # The archive retains the original MOM file and the summary reports no truncation.
-        with open_run_archive(address, table, job["id"]) as (bundle, directory):
-            assert bundle.extractfile(f"{directory}/dma/OUT/DMA_Z3_L5.mom").read() == punch.read_bytes()
-        summary = get_record(address, f"{table}_Run_Summary", job["id"])
-        assert "Distributed_Multipoles stores ranks 0–4" not in (summary["warnings"] or "")
-        for child in ("ISA_Weights", "KLD"):
-            response = requests.get(f"{address}/get/{child}", params={"ids": "all"}, timeout=10)
-            response.raise_for_status()
-            assert json.loads(response.json()["json"])["record"] == []
 
 
 def check_retained_inputs(address, scratch, checkpoint):

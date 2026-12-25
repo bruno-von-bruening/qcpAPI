@@ -94,6 +94,7 @@ def build_job_payload(content, method, basis):
 def fill_job_code_tags(payload, prop, address, config, method):
     """Fill missing code_tag fields with the registered producer's tag, in place."""
     from server_external.client.util import PROPERTY_WORKERS, get_python_exc_and_script
+    from util.camcasp import partition_method
     from util.code_version import populate_code_tag
 
     # A default request has one top-level tag. Explicit records can each specify their own.
@@ -105,7 +106,7 @@ def fill_job_code_tags(payload, prop, address, config, method):
         # Partitioning uses Horton for MBIS and LISA, and CamCASP for GDMA and BSISA.
         producer = PROPERTY_WORKERS[prop][0]
         if prop is ElectrostaticPartitioning:
-            partitioning = str(inputs.get("method", method)).upper()
+            partitioning = partition_method(str(inputs.get("method", method)))
             if partitioning in {"GDMA", "BSISA"}:
                 producer = "camcasp"
 

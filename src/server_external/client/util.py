@@ -22,6 +22,7 @@ PROPERTY_WORKERS = {
     ElectrostaticPartitioning: ("horton", "camcasp"),
     Distributed_Polarisabilities: ("camcasp",),
     KLD: ("qcp_dens",),
+    Distributed_Multipoles: ("qcp_dens",),
     ISD_SRF: ("iso_density_surface",),
     DNS_ESP_SRF: ("density_esp",),
     MOL_ESP_SRF: ("molecular_esp",),

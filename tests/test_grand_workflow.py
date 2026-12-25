@@ -20,12 +20,13 @@ from qcp_objects.objects.properties import MolecularMultipoleMoments, convert_mu
 from workflow_runs import (
     DFTWaveFunctionRun, DensityESPRun, GDMADifferenceRun, GDMAMapRun, GDMARun, HFWaveFunctionRun,
     IsodensitySurfaceRun, LISARun, MBISRun, MolecularPolarizabilityRun,
-    LISAGBasis0Run, WaterDipoleRun, WaterLISAGBasis0Run, WaterMBISRun,
+    LISAGBasis0Run, WaterCamCASPCheckpoint, WaterDipoleRun, camcasp_test_grid_id, WaterLISAGBasis0Run, WaterMBISRun,
 )
 from workflow_warnings import warning_report
 from workflow_utils import (
+    native_moments,
     H2_INPUT, H2_INCHIKEY, Workflow, get_record, get_records, populate_geometry, populate_water_geometry, populate_wave_function, run_stage,
-    complete_cascade_fixture, map_values, populate_record, run_cli, verify_table_cascades,
+    complete_cascade_fixture, download, map_values, open_run_archive, require_workers, populate_record, run_cli, verify_table_cascades,
     version_only_worker, worker_code_tag, worker_environment, workflow_server,
 )
 
@@ -157,6 +158,188 @@ def water_workflow(workflow):
     return Workflow(workflow.address, workflow.config, workflow.workers, water)
 
 
+@pytest.fixture(scope="module")
+def water_camcasp(water_workflow):
+    # Both branches share a checkpoint even when the tests run in reverse order.
+    require_workers(water_workflow.workers, "camcasp")
+    checkpoint = run_stage(WaterCamCASPCheckpoint(water_workflow))
+    return checkpoint, camcasp_test_grid_id(water_workflow.address)
+
+
+def queue_water_partition(water_camcasp, method, *, switch=3):
+    # Select one parent and grid explicitly in the shared database.
+    checkpoint, grid_id = water_camcasp
+    address, config = checkpoint.address, checkpoint.config
+    fields = dict(method=method, wave_function_id=checkpoint.id, grid_id=grid_id,
+                  code_tag=worker_code_tag(address, config, "camcasp"))
+    if method == "BSISA":
+        fields["settings"] = {"basis": "set2"}
+    elif switch == 0:
+        fields.update(grid_id=None, settings={"switch": 0})
+    result = populate_record(address, ElectrostaticPartitioning.__name__, fields)
+    key, = result["ids"]["succeeded"]
+    return get_record(address, ElectrostaticPartitioning.__name__, key)
+
+
+def check_camcasp_summary(bundle, directory, target, summary):
+    # Compare against the runner's own report to distinguish it from client measurements.
+    path = f"{directory}/STORAGE_partition_input_{target}.yaml"
+    report = yaml.safe_load(bundle.extractfile(path))
+    assert json.loads(summary["timing_list"]) == report["timings"]
+    assert {"prepare_inputs", "setup", "camcasp"} <= report["timings"].keys()
+    usage = report["resource_usage"]
+    for column, key in (("production_time", "real_time"), ("load_total_avr", "average_cpu_percent"),
+                        ("mem_use_max", "peak_memory")):
+        assert summary[column] == pytest.approx(usage[key])
+
+
+def check_camcasp_archive(bundle):
+    # Inspect the uploaded files independently of the worker's output manifest.
+    for member in bundle:
+        name = Path(member.name).name.lower()
+        assert not name.startswith("tmp_")
+        assert not {".movecs", ".fchk"}.intersection(Path(name).suffixes)
+
+
+@pytest.mark.extended
+@pytest.mark.parametrize("switch", [3, 0])
+def test_water_gdma_from_stored_checkpoint(water_camcasp, tmp_path, switch):
+    from qcp_objects.objects.properties import DistributedMultipoleMoments, geometry
+
+    # Compare GDMA with the checkpoint and punch file for this water molecule.
+    parent, _ = water_camcasp
+    address, config, wfn_id = parent.address, parent.config, parent.id
+    table = ElectrostaticPartitioning.__name__
+    checkpoint = tmp_path / "water.fchk"
+    checkpoint.write_bytes(download(address, "FCHK_File", wfn_id))
+    job = queue_water_partition(water_camcasp, "GDMA", switch=switch)
+    run_cli(config, "client", "part", "--record-id", str(job["id"]),
+            "--target_dir", str(config.parent / "scratch"), "--test")
+    result = get_record(address, table, job["id"])
+    assert result["status"] == RecordStatus.succeeded and result["family"] == "DMA"
+    assert result["wave_function_id"] == wfn_id
+    assert get_record(address, "Code", result["code_tag"])["code"] == "camcasp"
+
+    # Compare the full rank-five distribution with the saved punch file.
+    response = requests.get(f"{address}/get_file/MOM_File", params={"ids": job["id"]}, timeout=10)
+    response.raise_for_status()
+    punch = tmp_path / "water.mom"
+    punch.write_bytes(response.content)
+    original = DistributedMultipoleMoments(str(punch))
+    stored = native_moments(address, job["id"])
+    assert stored["representation"] == "SPHERICAL" and stored["convention"] == "Stone"
+    assert stored["ranks"] == [0, 1, 2, 3, 4, 5]
+    for site, packed in zip(original.spherical_moments, json.loads(stored["multipoles"]), strict=True):
+        expected = [x for rank in stored["ranks"] for x in site[original.tag_to_rank[rank]]]
+        assert len(packed) == 36
+        assert packed == expected
+
+    # Site types are supplied by the FCHK in the same coordinate frame as the MOM file.
+    geom = geometry(str(checkpoint))
+    geom.units.LENGTH = stored["site_length_units"]
+    assert stored["site_types"] == geom.atom_types == ["O", "H", "H"]
+    for coords, atom, site in zip(stored["site_coordinates"], geom.coordinates, original.atom_coordinates, strict=True):
+        assert coords == pytest.approx(atom, abs=1e-7)
+        assert coords == pytest.approx(site, abs=1e-7)
+
+    # The archive retains the original MOM file and the summary reports no truncation.
+    summary = get_record(address, f"{table}_Run_Summary", job["id"])
+    with open_run_archive(address, table, job["id"]) as (bundle, directory):
+        check_camcasp_archive(bundle)
+        check_camcasp_summary(bundle, directory, "dma", summary)
+        # Verify the edited YAML and the mode reported by GDMA itself.
+        document = yaml.safe_load(bundle.extractfile(f"{directory}/partition.yaml"))
+        assert document["part_settings"]["switch"] == switch
+        assert {"aux_basis", "atom_aux_basis"}.isdisjoint(document["part_settings"])
+        output = bundle.extractfile(f"{directory}/partition_input_dma/OUT/partition_input_dma.out").read().decode()
+        if switch == 0:
+            assert document["grid"] is None
+            assert "BEGIN GRID" not in output and "Standard DMA" in output.splitlines()
+        else:
+            assert (document["grid"]["radial"], document["grid"]["angular"]) == (20, 50)
+            assert "Grid Smoothing 3" in output and "BEGIN GRID" in output
+        path = f"{directory}/partition_input_dma/OUT/DMA_Z{switch}_L5.mom"
+        assert bundle.extractfile(path).read() == punch.read_bytes()
+    assert "Distributed_Multipoles stores ranks 0–4" not in (summary["warnings"] or "")
+    assert not get_records(address, "ISA_Weights", job["id"])
+    assert not get_records(address, "KLD", partitioning_id=job["id"])
+    assert not get_records(address, "Distributed_Multipoles", partitioning_id=job["id"], side_result_from="none")
+
+
+@pytest.mark.extended
+def test_water_bsisa_dmp(water_camcasp):
+    from orm_import.database_declaration import grid_setup
+
+    # Follow the fitted weights through independent DMP and KLD evaluation.
+    parent, test_grid_id = water_camcasp
+    require_workers(parent.workflow.workers, "qcp_dens")
+    address, config, wfn_id = parent.address, parent.config, parent.id
+    table = ElectrostaticPartitioning.__name__
+    isa = queue_water_partition(water_camcasp, "BSISA")
+    assert isa["grid_id"] == test_grid_id
+    assert get_record(address, "grid_setup", test_grid_id)["radial_transform"] == "euler_maclaurin"
+    assert json.loads(isa["settings"])["basis"] == "set2"
+    evaluation = grid_setup.from_horton_grid({"radial": {"scheme": "treutler-ahlrichs", "points": 60},
+                                               "angular": {"scheme": "fixed", "points": 110}})
+    populate_record(address, "grid_setup", evaluation.model_dump(mode="json"))
+    run_cli(config, "client", "part", "--record-id", str(isa["id"]), "--evaluation-grid", evaluation.grid_hash,
+            "--target_dir", str(config.parent / "scratch"), "--test")
+    assert get_record(address, table, isa["id"])["status"] == RecordStatus.succeeded
+    assert get_record(address, "ISA_Weights", isa["id"])["types_of_sites"] == "O H H"
+    native = native_moments(address, isa["id"])
+    assert native["ranks"] == list(range(5))
+
+    # Check the archived runner report after worker cleanup.
+    summary = get_record(address, f"{table}_Run_Summary", isa["id"])
+    with open_run_archive(address, table, isa["id"]) as (archive, prefix):
+        check_camcasp_archive(archive)
+        # Keep the template's neighbour selection while applying the stored grid.
+        grid = yaml.safe_load(archive.extractfile(f"{prefix}/partition.yaml"))["grid"]
+        assert (grid["radial"], grid["angular"], grid["algorithms"]["isa"]) == (20, 50, 0)
+        assert grid["neighbours"]["type"] == "OVR"
+        check_camcasp_summary(archive, prefix, "part", summary)
+        for name in ("partition.yaml", "partition_input_part/partition_input_part.cks",
+                     "partition_input_part/OUT/partition_input_part.out",
+                     "partition_input_part/OUT/partition_input_atoms.ISA",
+                     "partition_input_part/OUT/partition_input_ISA.mom"):
+            assert archive.getmember(f"{prefix}/{name}").size > 0
+        assert not any(name.endswith("_ISA-GRID.mom") for name in archive.getnames())
+
+    # The default chain evaluates the same solution and passes the density to KLD.
+    from dmp_comparison import molecular_errors
+    job = get_record(address, "Distributed_Multipoles", side_result_from="none", partitioning_id=isa["id"])
+    kld = get_record(address, "KLD", partitioning_id=isa["id"])
+    assert job["status"] == kld["status"] == RecordStatus.succeeded
+    assert job["grid_id"] == kld["grid_id"] == evaluation.grid_hash
+
+    # Independent multipole evaluation owns a separate summary and timer report.
+    dmp_summary = get_record(address, "Distributed_Multipoles_Run_Summary", job["id"])
+    with open_run_archive(address, "Distributed_Multipoles", job["id"]) as (archive, prefix):
+        result = json.load(archive.extractfile(f"{prefix}/RESULTS_DMP.json"))
+        assert result["timings"] and json.loads(dmp_summary["timing_list"]) == result["timings"]
+    assert dmp_summary["production_time"] > 0 and dmp_summary["mem_use_max"] > 0
+    assert dmp_summary["load_total_avr"] is not None
+
+    # KLD must reuse the density generated by the multipole evaluation.
+    summary = get_record(address, "KLD_Run_Summary", kld["id"])
+    assert "load_density_checkpoint" in json.loads(summary["timing_list"])
+    explicit = job
+    assert explicit["ranks"] == list(range(6))
+    assert explicit["representation"] == "CARTESIAN" and not explicit["traceless"]
+    # A spherical round trip would erase the trace on every site.
+    restored = Distributed_Multipoles(**explicit).to_object()
+    labels = restored.ordering.labels(2)
+    for site in restored.cartesian_moments:
+        quadrupole = site[restored.tag_to_rank[2]]
+        assert sum(quadrupole[labels.index(axis)] for axis in ("xx", "yy", "zz")) < -0.1
+    density = get_record(address, "Molecular_Multipoles", wfn_id=wfn_id, evaluated_through="density")
+    original, recomputed = molecular_errors(density, [native, explicit])
+    # Compare both distributions with the molecular moments of the same checkpoint.
+    print("Maximum errors by rank (native, recomputed)", original, recomputed)
+    assert np.isfinite(original).all()
+    assert np.all(recomputed < 0.01), (original, recomputed)
+
+
 def test_water_dipole(water_workflow):
     water = water_workflow.conformation
     run = run_stage(WaterDipoleRun(water_workflow))
@@ -196,9 +379,9 @@ def test_water_distributed_multipoles(water_workflow, partition):
     # Sum the persisted site moments about the center used by Psi4.
     address = water_workflow.address
     density = get_record(address, "Molecular_Multipoles", wfn_id=wave_function.id, evaluated_through="density")
-    sites = Distributed_Multipoles(**get_record(address, "Distributed_Multipoles", partitioning.id)).to_object()
+    sites = Distributed_Multipoles(**native_moments(address, partitioning.id)).to_object()
     total = sites.get_total_moments(density["expansion_center"], center_units=density["length_units"])
-    assert total.ranks == [0, 1, 2, 3, 4, 5] and total.representation == "S"
+    assert total.ranks == [0, 1, 2, 3, 4, 5] and total.representation == "C"
     assert total.tensor_elements[0] == pytest.approx(0, abs=1e-4)
 
     # Project the primitive Psi4 tensors into the same Stone spherical convention.
@@ -212,8 +395,48 @@ def test_water_distributed_multipoles(water_workflow, partition):
         expected = convert_multipoles.cartesian_to_spherical(rank, stone_scale[rank] * primitive, ordering=direct.ordering)
         first, last = total.slices[rank]
         # Allow for quadrature and the precision of the stored site coefficients.
-        np.testing.assert_allclose(total.tensor_elements[first:last], expected, atol=0.01, rtol=0,
+        actual = convert_multipoles.cartesian_to_spherical(
+            rank, np.asarray(total.tensor_elements[first:last]), ordering=total.ordering)
+        np.testing.assert_allclose(actual, expected, atol=0.01, rtol=0,
                                    err_msg=f"Water {partition.tag} rank {rank} differs from the density result")
+
+
+@pytest.mark.extended
+@pytest.mark.parametrize("partition", [WaterMBISRun, WaterLISAGBasis0Run], ids=lambda stage: stage.tag)
+def test_water_horton_dmp_on_another_grid(water_workflow, partition):
+    # Reuse an existing fit after the partitioning client has exited.
+    require_workers(water_workflow.workers, "qcp_dens")
+    run_stage(WaterDipoleRun(water_workflow))
+    fit = run_stage(partition(water_workflow))
+    check_saved_horton_fit(fit.address, fit.config, fit.record)
+
+
+def check_saved_horton_fit(address, config, fit):
+    from orm_import.database_declaration import grid_setup
+
+    # A new integration grid must leave the saved weights and native moments intact.
+    key = fit["id"]
+    weights = get_record(address, "ISA_Weights", key)
+    native = native_moments(address, key)
+    grid = grid_setup.from_horton_grid({"radial": {"scheme": "treutler-ahlrichs", "points": 60},
+                                       "angular": {"scheme": "fixed", "points": 110}})
+    assert grid.grid_hash != fit["grid_id"]
+    populate_record(address, "grid_setup", grid.model_dump(mode="json"))
+    request = config.parent / f"dmp-{key}.yaml"
+    request.write_text(yaml.safe_dump({"records": [{"partitioning_id": key, "grid_id": grid.grid_hash}]}))
+    run_cli(config, "populate", "Distributed_Multipoles", "--files", str(request))
+    job = get_record(address, "Distributed_Multipoles", side_result_from="none", partitioning_id=key, grid_id=grid.grid_hash)
+    run_cli(config, "client", "Distributed_Multipoles", "--record-id", str(job["id"]),
+            "--target_dir", str(config.parent / "scratch"), "--test")
+
+    # The independent client samples the original wave function on the new grid.
+    assert job["wave_function_id"] == fit["wave_function_id"]
+    assert get_record(address, "Distributed_Multipoles", job["id"])["status"] == RecordStatus.succeeded
+    result = get_record(address, "Distributed_Multipoles", job["id"])
+    assert result["grid_id"] == grid.grid_hash and result["partitioning_id"] == key
+    assert result["representation"] == "CARTESIAN" and not result["traceless"]
+    assert get_record(address, "ISA_Weights", key) == weights
+    assert native_moments(address, key) == native
 
 
 def test_molecular_checkpoint(workflow):
@@ -228,6 +451,22 @@ def test_molecular_checkpoint(workflow):
 def test_lisa_weights(workflow, stage, exponents):
     run_stage(MolecularPolarizabilityRun(workflow))
     lisa = run_stage(stage(workflow))
+
+    # Compare every Cartesian component including traces on the original quadrature.
+    if stage is LISAGBasis0Run:
+        job = get_record(workflow.address, "Distributed_Multipoles", side_result_from="none", partitioning_id=lisa.id)
+        assert job["grid_id"] == lisa.record["grid_id"] and job["status"] == 1
+        native = native_moments(workflow.address, lisa.id)
+        explicit = job
+        assert native["ranks"] == explicit["ranks"] == list(range(6))
+        actual, expected = (np.array(json.loads(row["multipoles"])) for row in (explicit, native))
+        print("LISA maximum component difference", np.max(np.abs(actual - expected)))
+        assert native["representation"] == explicit["representation"] == "CARTESIAN"
+        assert not native["traceless"] and not explicit["traceless"]
+        assert actual.shape == expected.shape == (2, 56)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10)
+        summary = get_record(workflow.address, "Distributed_Multipoles_Run_Summary", job["id"])
+        assert "load_density_checkpoint" in json.loads(summary["timing_list"])
 
     # Check the fitted basis on each H atom against its published or bundled exponents.
     assert lisa.weights["functions_per_site"].split() == [str(len(exponents))] * 2
@@ -247,10 +486,16 @@ def test_mbis_kld(workflow):
     assert np.isfinite(kld["KLD"]) and kld["KLD"] > 0
 
 
+class SurfaceMBISRun(MBISRun):
+    # The surface and the CamCASP jobs use the standalone cc-pVDZ checkpoint.
+    tag = "surface-mbis"
+    requires = (HFWaveFunctionRun.tag,)
+
+
 @pytest.fixture(scope="module")
 def shared_esp(workflow):
     # Carry one mesh, one density reference and one GDMA trial through the signed comparison.
-    for stage in (MolecularPolarizabilityRun, GDMARun, IsodensitySurfaceRun, DensityESPRun,
+    for stage in (HFWaveFunctionRun, GDMARun, IsodensitySurfaceRun, DensityESPRun,
                   GDMAMapRun, GDMADifferenceRun):
         run_stage(stage(workflow))
 
@@ -312,7 +557,7 @@ def test_shifted_molecular_map_and_replay(workflow, shared_esp, shifted_comparis
 def test_surface_cascades(workflow, shared_esp, shifted_comparison, tmp_path):
     # Exercise deletion on a private snapshot, including when this test is selected alone.
     run_stage(HFWaveFunctionRun(workflow))
-    part = run_stage(MBISRun(workflow))
+    part = run_stage(SurfaceMBISRun(workflow))
     surface = shared_esp[IsodensitySurfaceRun.tag]
     database = Path(yaml.safe_load(workflow.config.read_text())["database_file"])
     clone = tmp_path / "snapshot.db"
@@ -327,7 +572,7 @@ def test_surface_cascades(workflow, shared_esp, shifted_comparison, tmp_path):
                                  "code_tag": surface.record["code_tag"]})["ids"]["succeeded"]
         # Cover equivalent center selectors on both source types without launching additional workers.
         source = get_record(address, "Molecular_Multipoles", wfn_id=wfn, evaluated_through="density")
-        for parent in ({"molecular_multipoles_id": source["id"]}, {"distributed_multipoles_id": part.id}):
+        for parent in ({"molecular_multipoles_id": source["id"]}, {"distributed_multipoles_id": native_moments(address, part.id)["id"]}):
             for center in ({}, {"center_x": 0.4, "center_y": 0., "center_z": 0.}):
                 fields = {**parent, "surface_id": surface.id, "code_tag": surface.record["code_tag"], "rank_mask": 7}
                 ids = populate_record(address, "MOL_ESP_SRF", {**fields, **center})["ids"]
@@ -353,7 +598,7 @@ def test_esp_checkpoint_forwarded_to_kld(workflow, shared_esp, tmp_path):
     from server_external.client.util import get_python_exc_and_script
 
     # Replay the handoff against the completed jobs with a small staged density file.
-    partition = run_stage(MBISRun(workflow))
+    partition = run_stage(SurfaceMBISRun(workflow))
     reference = DNS_ESP_SRF(**shared_esp[DensityESPRun.tag].record)
     command = get_python_exc_and_script(str(workflow.config), "qcp_dens")
     registry = ChainRegistry(workflow.address, tmp_path, commands={"qcp_dens": command})

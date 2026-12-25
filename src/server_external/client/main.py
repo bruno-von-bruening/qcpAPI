@@ -12,13 +12,19 @@ from .util import DENSITY_COMMANDS, PROPERTY_WORKERS, cd, worker_commands
 from receiver.get_request import get_row
 from run_routines.surfaces.workflow import SURFACE_WORKERS
 from .registry import ChainRegistry, registry_directory
+from util.camcasp import partition_method
+from util.evaluation_grid import lisa_default_grid
 from run_routines.part.run_partitioning import read_horton_manifest
 from util.code_version import populate_code_tag
 from util.job_warnings import capture_job_warnings
 
 
 def claim_followup_kld(registry, part, grid):
-    # Populate the grid and get the exact KLD ID, including on an idempotent retry.
+    return claim_stockholder_job(registry, part, grid, KLD)
+
+
+def claim_stockholder_job(registry, part, grid, model):
+    # Register the grid before claiming the matching DMP or KLD job.
     address = registry.address
     response = requests.post(f"{address}/populate/grid_setup", json={"records": [grid.model_dump(mode="json")]},
                              timeout=30)
@@ -27,7 +33,7 @@ def claim_followup_kld(registry, part, grid):
               "code_tag": populate_code_tag(address, registry.commands["qcp_dens"])}
 
     # Apply normal population rules, including reuse across producer versions.
-    response = requests.post(f"{address}/populate/KLD",
+    response = requests.post(f"{address}/populate/{model.__name__}",
                              json={"records": [inputs]}, timeout=30)
     response.raise_for_status()
     population = response.json()
@@ -36,11 +42,11 @@ def claim_followup_kld(registry, part, grid):
 
     if ids["omitted"]:
         print_flush(population["message"])
-        if registry.resolve(KLD, record_id).code_tag != inputs["code_tag"]:
+        if registry.resolve(model, record_id).code_tag != inputs["code_tag"]:
             return None
 
     # Claim only our follow-up. A competing worker may already own or have completed it.
-    return get_next_record(address, property="KLD", method=None, record_id=record_id,
+    return get_next_record(address, property=model.__name__, method=None, record_id=record_id,
                            for_production=False)
 
 
@@ -108,7 +114,7 @@ def main_single(
     # Workers using systemd memory scopes inherit a cap only when the client supplies one.
     horton = isinstance(data.record, ElectrostaticPartitioning) and data.record.method in ("LISA", "MBIS")
     density_worker = any(worker in DENSITY_COMMANDS for worker in PROPERTY_WORKERS.get(type(data.record), ()))
-    if meta_info.get("memory_GB") is None and not (horton or density_worker or isinstance(data.record, KLD)):
+    if meta_info.get("memory_GB") is None and not (horton or density_worker or isinstance(data.record, (KLD, Distributed_Multipoles))):
         meta_info = {**meta_info, "memory_GB": 4}
     tracker = Tracker(
         record_type=type(data.record),
@@ -139,6 +145,8 @@ def main(
     method: str | None = None,
     record_id: str | int | None = None,
     keep_workdir: bool = False,
+    automatic: bool = False,
+    evaluation_grid: str | None = None,
 ):
     """Process queued jobs and prepare any requested follow-up from each successful job."""
     properties = property_chain if isinstance(property_chain, list) else [property_chain]
@@ -154,8 +162,13 @@ def main(
                        MOL_vs_DNS_ESP_SRF: 2, DMP_vs_DNS_ESP_SRF: 2, KLD: 2}
         if len(set(chain)) != len(chain) or chain != sorted(chain, key=stage_order.get):
             raise ValueError("Request each surface stage once in dependency order")
-    elif len(chain) > 1 and chain != [ElectrostaticPartitioning, KLD]:
-        raise ValueError("Choose surface stages in dependency order or 'part kld'.")
+    elif len(chain) > 1 and (chain[0] is not ElectrostaticPartitioning or
+            len(set(chain)) != len(chain) or set(chain[1:]) - {KLD, Distributed_Multipoles}):
+        raise ValueError("Choose surface stages or part followed by Distributed_Multipoles and/or kld")
+
+    # A DMA job never consumes stockholder weights.
+    if chain[0] is ElectrostaticPartitioning and method and partition_method(method) == "GDMA":
+        chain = chain[:1]
 
     # Load the local worker configuration and its imports before contacting the server.
     config = load_worker_config(config_file)
@@ -163,7 +176,8 @@ def main(
     for model in chain:
         workers = PROPERTY_WORKERS.get(model, ())
         if model is ElectrostaticPartitioning and method:
-            workers = ("camcasp",) if method.upper() in {"GDMA", "BSISA"} else ("horton",)
+            method = partition_method(method)
+            workers = ("camcasp",) if method in {"GDMA", "BSISA"} else ("horton",)
         tags.extend(workers)
     commands = worker_commands(config, tags)
 
@@ -227,6 +241,7 @@ def main(
             with registry_directory(meta_info["target_dir"], data.worker_id if data else None) as staging:
                 registry = ChainRegistry(address, staging, commands=commands,
                                          join_kld=KLD in property_chain[1:], join_maps=join_maps)
+                registry.keep_density = bool(property_chain[1:]) and not join_maps
                 if join_maps:
                     first, data = data, None
                     with mp.Pool(1) as pool:
@@ -234,38 +249,51 @@ def main(
                 for entry in data.sub_entries.values():
                     registry.register(entry)
 
-                # Execute and submit every claimed job through the same worker routine.
-                while data is not None:
+                # Only successful stockholder fits supply inputs for follow-up jobs.
+                tracker, result = main_single(data, meta_info, max_iter, delay, do_test, registry)
+                if result is None:
+                    return True
+                part = result.record
+                stages = property_chain[1:]
+                if (not isinstance(part, ElectrostaticPartitioning) or part.status != RecordStatus.succeeded
+                        or ISA_Weights.__name__ not in result.sub_entries):
+                    stages = []
+                elif automatic and part.method == "BSISA":
+                    stages = [Distributed_Multipoles, KLD]
+                if stages:
+                    registry.register_completed(part)
+                    registry.register(result.sub_entries[ISA_Weights.__name__])
+                    tracker.archive_exclusions.extend(registry.stage_files(keep_sources=keep_workdir))
+                    # BS-ISA evaluates on the same density recipe as the LISA workflow.
+                    grid = lisa_default_grid() if part.method == "BSISA" else grid_setup()
+                    if density := result.run_data.files.get("density"):
+                        manifest = read_horton_manifest(Path(tracker.working_dir))
+                        grid = grid_setup.from_horton_grid(manifest["settings"]["grid"])
+                        registry.stage_density(part.wave_function_id, grid.grid_hash, Path(density))
+                process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test,
+                                    delete_local=not keep_workdir, client_warnings=client_warnings)
+
+                # Evaluate moments first so BS-ISA can share the sampled density with KLD.
+                for model in sorted(stages, key=lambda item: item is KLD):
+                    client_warnings.clear()
+                    if evaluation_grid == "lisa_default":
+                        grid = lisa_default_grid()
+                    elif evaluation_grid:
+                        grid = registry.resolve(grid_setup, evaluation_grid)
+                    registry.register(grid)
+                    data = claim_stockholder_job(registry, part, grid, model)
+                    if data is None:
+                        continue
+                    registry.join_kld = KLD in stages
                     tracker, result = main_single(data, meta_info, max_iter, delay, do_test, registry)
                     if result is None:
-                        break
-
-                    # Preserve the successful partitioning inputs before its directory is cleaned up.
-                    part = result.record
-                    followup = (len(property_chain) > 1 and isinstance(part, ElectrostaticPartitioning)
-                                and part.status == RecordStatus.succeeded and ISA_Weights.__name__ in result.sub_entries)
-                    if followup:
-                        registry.register_completed(part)
-                        for entry in result.sub_entries.values():
-                            if isinstance(entry, SQLModel):
-                                registry.register(entry)
-                        retained_inputs = registry.stage_files(keep_sources=keep_workdir)
-                        tracker.archive_exclusions.extend(retained_inputs)
-                        # Join KLD to the quadrature on which Horton actually sampled this density.
-                        grid = grid_setup()
+                        continue
+                    if model is Distributed_Multipoles and KLD in stages:
+                        tracker.archive_exclusions.extend(registry.stage_files(keep_sources=keep_workdir))
                         if density := result.run_data.files.get("density"):
-                            manifest = read_horton_manifest(Path(tracker.working_dir))
-                            grid = grid_setup.from_horton_grid(manifest["settings"]["grid"])
                             registry.stage_density(part.wave_function_id, grid.grid_hash, Path(density))
                     process_job_results(tracker, result, address, tracker.worker_id, do_test=do_test,
                                         delete_local=not keep_workdir, client_warnings=client_warnings)
-                    if not followup:
-                        break
-
-                    # Give the follow-up its own worker and warning collection.
-                    client_warnings.clear()
-                    registry.register(grid)
-                    data = claim_followup_kld(registry, part, grid)
             return True
         except KeyboardInterrupt:
             if data is not None:

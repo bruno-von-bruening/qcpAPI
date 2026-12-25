@@ -140,6 +140,127 @@ CPU load, memory, production time and the duration of each stage.
 The worker no longer samples scratch file sizes. The archive excludes
 temporary files, orbital vectors and checkpoint copies.
 
+#### Reevaluate distributed multipoles
+
+Horton and explicit `Distributed_Multipoles` evaluations store full Stone-normalized Cartesian tensors
+in `distributed_multipoles` with `traceless = false`. Through rank five this
+preserves 56 coefficients per site. The downloadable Horton MOM file contains
+the 36 spherical coefficients. Native CamCASP jobs and older Horton runs
+without `files.aim_moments` use the spherical MOM data. Existing spherical
+rows cannot recover traces by conversion. Reevaluate the saved stockholder
+weights to obtain a separate Cartesian result.
+
+The `convention` column records both scaling and component order. Spherical
+rows use `Stone`. Cartesian `Stone` uses Stone order and the rank factor
+(2ℓ choose ℓ)/2^ℓ. Cartesian `lower_triangular` (default) and
+`upper_triangular` store unscaled components. At rank two the lower order
+is xx, xy, yy, xz, yz, zz and the upper order is xx, xy, xz, yy, yz, zz.
+The xx component represents x² for full moments and x² − r²/3 for traceless
+moments. The ORM converts these to Stone scaling for qcp_objects.
+SQLite stores site labels as space-separated text in site
+order. The API returns a list.
+
+The CamCASP molecular grid controls numerical GDMA integration. For BS-ISA,
+qcpAPI uses the molecular grid with overlap-selected neighbors for fitting
+and for optional numerical moments. Set `algorithms: {isa: 1}` under `settings`
+to fit on local atomic grids, or `grid_algorithm: 1` for local numerical moments.
+The settings hash includes these choices. The independent DMP and KLD stages
+reuse fitted weights regardless of the native `compute_on_grid` setting.
+
+The `part` client runs the following stages by default.
+
+| Method | After the native calculation |
+|---|---|
+| BS-ISA | Distributed_Multipoles followed by KLD |
+| LISA or MBIS | KLD |
+| GDMA | None |
+
+Use `-p part Distributed_Multipoles kld` to request both evaluations explicitly. The registry
+reuses the density only for a matching wavefunction and grid. The density worker
+verifies the checkpoint digest and quadrature. BS-ISA follow-ups default to a
+150-point Treutler–Ahlrichs grid with the fine angular preset. Use
+`--evaluation-grid GRID_HASH` to select an existing qcp_dens grid.
+
+Use `grid_id: lisa_default` when populating either DMP or KLD to register and
+select the LISA workflow grid automatically. The client also accepts
+`--evaluation-grid lisa_default`. To customize the grid, save this as `density.yaml`.
+
+```yaml
+records:
+  - radial_transform: treutler-ahlrichs
+    radial_points: 150
+    angular_scheme: pruned
+    angular_preset: fine
+    rotate: 0
+```
+
+```bash
+qcp_api populate -p grid_setup --config client.yaml --files density.yaml
+qcp_api client -p part --method BSISA --config client.yaml --evaluation-grid GRID_HASH
+```
+
+Replace `GRID_HASH` with the density grid's hash. This option leaves the native
+CamCASP grid unchanged.
+
+To evaluate a saved solution independently, put the following in `dmp.yaml`.
+Replace 12 with the partitioning ID. You can also specify a single grid hash.
+
+```yaml
+records:
+  - partitioning_id: 12
+    grid_id: lisa_default
+    max_rank: 5
+```
+
+```bash
+qcp_api populate -p Distributed_Multipoles --config client.yaml --files dmp.yaml
+qcp_api client -p Distributed_Multipoles --config client.yaml
+```
+
+Default population and `inherit_all` pair completed stockholder solutions with
+their own checkpoint and compatible density grids. On the original grid, an
+existing native result satisfies the request if you omit `max_rank` or specify
+its exact rank. This includes migrated LISA and MBIS results. For example, to
+request rank five wherever it is missing, use
+
+```yaml
+records:
+  - partitioning_id: inherit_all
+    grid_id: inherit_all
+    max_rank: 5
+```
+
+New evaluations default to rank 5. Use explicit parent IDs without
+`inherit_all` or pass `--force` to request an independent evaluation even
+when native moments match. Repeating an identical independent request reuses
+the job. A scalar `wave_function_id` can select a different completed checkpoint
+on the same conformation. Rank limits range from 0 to 5.
+
+Each `Distributed_Multipoles` row has its own positive ID. The partitioning
+stores its native moments as a side result with
+`side_result_from = 'ElectrostaticPartitioning%<id>'`. The native archive
+belongs to that partitioning. An explicit evaluation uses
+`side_result_from = 'none'` and owns its run summary and archive.
+The worker fills the queued row in place. Only successful rows supply ESP maps.
+For ESP, use the result ID
+and a surface from the evaluated wavefunction. For result 7, save this as
+`map.yaml`.
+
+```yaml
+records:
+  - distributed_multipoles_id: 7
+    surface_id: 3
+    rank_mask: max
+```
+
+```bash
+qcp_api populate -p DMP_ESP_SRF --config client.yaml --files map.yaml
+qcp_api client -p DMP_ESP_SRF --config client.yaml
+```
+
+Using only `partitioning_id` selects native moments. The two maps have distinct
+job keys even if their surface and ranks match.
+
 #### Conformation coordinates
 
 When a geometry is imported as a `Conformation`, the database preserves atom order
@@ -308,7 +429,7 @@ for H₂O and H₂. It checks the H₂O dipole magnitude and direction against a
 unit and frame errors, and compares stored multipoles with the worker’s labelled
 Cartesian components to verify their order. It also runs a shared H₂ workflow using STO-3G wave functions, a
 finite-field polarizability calculation, Horton MBIS and LISA partitioning,
-CamCASP GDMA, and density, KLD and ESP workers. Surface and map jobs share a
+CamCASP GDMA and BS-ISA, and density, KLD and ESP workers. Surface and map jobs share a
 coarse mesh with spacing 0.6. The grand workflow uses 150 Treutler–Ahlrichs
 radial shells, the `fine` pruned Lebedev preset, four threads and a 4 GiB
 memory limit for each of the Horton and KLD workers. LISA uses `global-cvxopt_custom`. The joined `part` client
@@ -431,6 +552,17 @@ archives in `Wave_Function_Run_Files`. When a calculation produces another job's
 result, both `Run_Files` rows point to the producing calculation's stored archive.
 The population and producer-conflict tests use separate databases alongside it.
 All uploaded files remain in `storage/`.
+
+The extended water tests share one PBE0/aug-cc-pVDZ checkpoint in `grand.db`.
+`test_water_gdma_from_stored_checkpoint` stores native GDMA moments.
+`test_water_bsisa_dmp` stores the BS-ISA weights and analytical moments, then
+evaluates DMP and KLD on a separate grid. Both fits use a 20 × 50 CamCASP
+test grid. The DMP and KLD calculations share a 60 × 110 density grid.
+To regenerate just these branches and retain the server configuration, run
+
+```sh
+pytest --full --inspect tests/test_grand_workflow.py -k 'water_gdma or water_bsisa'
+```
 
 `ALL_WARNINGS.txt` groups pytest, client and worker warnings by test and command.
 `timings.yml` maps each completed pytest test ID to its outcome and seconds spent

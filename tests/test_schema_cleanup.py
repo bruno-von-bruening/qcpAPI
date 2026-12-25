@@ -179,8 +179,7 @@ def test_force_migrates_known_grid_only(tmp_path, capsys):
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("split", [False, True])
-def test_migrate_populated_multipole_sources(tmp_path, split):
+def legacy_moment_database(tmp_path, split):
     from sqlmodel import Session, create_engine
     from orm_import import database_declaration as m
     from orm_import.pre_dmp import PRE_DMP, SPLIT_DMP
@@ -201,6 +200,11 @@ def test_migrate_populated_multipole_sources(tmp_path, split):
         session.flush()
         parents = dict(code_tag=code.tag, wave_function_id=wfn.id, status=1)
         session.add(m.ElectrostaticPartitioning(id=7, method="LISA", grid_id=grid.grid_hash, **parents))
+        session.flush()
+        session.add(m.FCHK_File(id=wfn.id, file_name="he.fchk", size=1, size_unit="KB"))
+        session.add(m.ISA_Weights(id=7, coordinates_of_sites="0 0 0", types_of_sites="He",
+                                  functions_per_site="1", decay_factors="1", decay_orders="2",
+                                  normalizations="1", coefficients="1"))
         session.add(m.Surface_Method(name="marching_cubes"))
         session.add(m.ISD_SRF(id=4, **parents))
         tag, wave, grid_id = code.tag, wfn.id, grid.grid_hash
@@ -227,6 +231,14 @@ def test_migrate_populated_multipole_sources(tmp_path, split):
             db.execute("DROP TABLE dmp_esp_srf")
             db.execute(PRE_DMP["dmp_esp_srf"])
             db.execute("INSERT INTO dmp_esp_srf VALUES (1,123,'none',5,?,4,1,7)", (tag,))
+    return path, grid_id, wave
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_migrate_populated_multipole_sources(tmp_path, split):
+    from orm_import.schema_cleanup import cleanup_database
+
+    path, grid_id, wave = legacy_moment_database(tmp_path, split)
 
     # Only a forced migration may replace a populated table.
     with pytest.raises(ValueError, match="--force"):
@@ -243,3 +255,44 @@ def test_migrate_populated_multipole_sources(tmp_path, split):
         if split:
             assert db.execute("SELECT id,file_name FROM distributed_multipoles_run_files").fetchone() == (9, "job.tar.xz")
             assert db.execute("SELECT count(*) FROM distributed_multipoles WHERE status=-1").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("forced", [False, True])
+def test_inherit_migrated_moments(tmp_path, forced):
+    from sqlmodel import Session, create_engine
+    from orm_import import database_declaration as m
+    from orm_import.schema_cleanup import cleanup_database
+    from server_internal.populate.populate import populate_main
+
+    path, grid_id, _ = legacy_moment_database(tmp_path, split=False)
+    cleanup_database(path, apply=True, force=True)
+    engine = create_engine(f"sqlite:///{path}")
+    with Session(engine) as session:
+        # Native and independent results have different producers.
+        worker = m.Code(code="qcp_dens", reported_version="1")
+        session.add(worker)
+        tag = worker.tag
+        session.commit()
+
+        def populate(records=None, force=False):
+            payload = {"code_tag": tag} if records is None else {"records": records}
+            return populate_main(m.Distributed_Multipoles, session, json=payload, force=force)["ids"]
+
+        # An omitted rank accepts the migrated native moments on their original grid.
+        auto = dict(partitioning_id="inherit_all", grid_id=grid_id, code_tag=tag)
+        assert populate() == populate([auto]) == {"succeeded": [], "omitted": [7]}
+        assert populate([dict(auto, max_rank=0)])["omitted"] == [7]
+
+        # Requesting a missing rank queues one job even on repeated population.
+        higher = dict(auto, max_rank=5)
+        job, = populate([higher])["succeeded"]
+        assert populate([higher]) == {"succeeded": [], "omitted": [job]}
+        assert session.get(m.Distributed_Multipoles, job).max_rank == 5
+
+        # Explicit selectors and --force can both request an independent result.
+        request = dict(auto, max_rank=0, partitioning_id="inherit_all" if forced else 7)
+        key, = populate([request], force=forced)["succeeded"]
+        assert populate([request], force=forced)["omitted"] == [key]
+        assert session.get(m.Distributed_Multipoles, key).side_result_from == "none"
+        assert session.get(m.DMP_ESP_SRF, 5).partitioning_id == 7
+    engine.dispose()

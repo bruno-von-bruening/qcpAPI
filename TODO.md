@@ -8,6 +8,8 @@ Implement merging of file information
 - [ ] Make run script that spawn multiple workers
 
 # TODO 
+- Population
+  - [ ] Organize population logic by responsibility so input templates, parent selection, validation and job creation are easy to find and maintain together.
 - Client 
   - [ ] Dump yaml file 
   - [ ] What to do when no cleaning file is found

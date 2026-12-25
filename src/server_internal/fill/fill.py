@@ -5,7 +5,7 @@ from pathlib import Path
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.result_provenance import record_result_version
 from orm_import.qcAPI_database import File_Model
-from orm_import.database_declaration import KLD, Molecular_Multipoles
+from orm_import.database_declaration import KLD, Molecular_Multipoles, Distributed_Multipoles
 
 
 
@@ -142,6 +142,16 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
             if sub_entries or entry['status'] == RecordStatus.succeeded:
                 tracker=fill_part(session, tracker, the_model, entry, sub_entries, version_key)
             tracker=fill(tracker, the_model, entry)
+        elif producer is Distributed_Multipoles:
+            # A standalone evaluation fills its own row and cannot replace native moments.
+            job = session.get(producer, producer_id)
+            if job is None or job.side_result_from != "none" or any(
+                    entry.get(key) != getattr(job, key) for key in producer.job_key()):
+                raise ValueError("Unexpected distributed multipole job identity")
+            if successful_run:
+                producer.model_validate(entry).to_object()
+            fill_sub_entries(tracker, sub_entries)
+            tracker = fill(tracker, producer, entry)
         elif NAME_DISPOL == UNIQUE_NAME or UNIQUE_NAME == "KLD":
             the_model=get_object_for_tag(UNIQUE_NAME)
             #if entry['status']==RecordStatus.succeeded and sub_entries is not None:

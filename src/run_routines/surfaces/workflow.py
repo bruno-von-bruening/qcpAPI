@@ -97,7 +97,12 @@ def multipole_map(record, command, registry, settings, directory):
     if DMP_ESP_SRF.mask_for_ranks(ranks) != record.rank_mask:
         raise ValueError(f"Invalid multipole rank mask {record.rank_mask}")
     mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
-    moments = registry.surface_input(MOM_File, record.partitioning_id, directory)
+    if record.distributed_multipoles_id is None:
+        moments = registry.surface_input(MOM_File, record.partitioning_id, directory)
+    else:
+        source = registry.resolve(Distributed_Multipoles, record.distributed_multipoles_id)
+        moments = directory / "recomputed.mom"
+        source.to_object().write_orient_moment_file(str(moments), decimal_places=17)
     path = directory / "multipolar.json.xz"
     fields = run_multipole_worker(command, ranks, mesh, moments, path)
     return map_result(record, path, DMP_ESP_SRF_File, DMP_ESP_SRF_Stats, fields)

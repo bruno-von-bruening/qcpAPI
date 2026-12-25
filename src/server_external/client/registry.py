@@ -35,6 +35,7 @@ class ChainRegistry:
         self.files = {}
         self.join_maps = join_maps
         self.join_kld = join_kld
+        self.keep_density = join_kld
         self.sampled_densities = {}
 
     def register(self, record):
@@ -119,7 +120,11 @@ class ChainRegistry:
         path.with_suffix(".resources.yml").unlink(missing_ok=True)
 
     def density_for_kld(self, partition, grid_hash, inputs):
-        path = self.sampled_densities.get((partition.wave_function_id, grid_hash))
+        return self.density_for(partition.wave_function_id, grid_hash, inputs)
+
+    def density_for(self, wave_function_id, grid_hash, inputs):
+        # Samples belong to a density and quadrature, independently of the consuming job.
+        path = self.sampled_densities.get((wave_function_id, grid_hash))
         if path is None:
             return None
         checkpoint = inputs / path.name
