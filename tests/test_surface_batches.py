@@ -56,7 +56,7 @@ def test_claim_release_and_resume(tmp_path, monkeypatch):
         assert api.post("/job_batch/heartbeat", json=[j.worker_id for j in jobs]).json() == 2
 
         # A network interruption leaves durable claims. Unstarted jobs return to pending on retry.
-        queue = UploadQueue.create(tmp_path, jobs)
+        queue = UploadQueue.create(tmp_path, jobs, "http://testserver")
         monkeypatch.setattr(requests, "post", Mock(side_effect=requests.ConnectionError("offline")))
         with pytest.raises(RuntimeError, match="resume-batch"):
             queue.flush("http://testserver")
@@ -73,4 +73,9 @@ def test_claim_release_and_resume(tmp_path, monkeypatch):
             queue.flush("http://testserver")
         assert api.get("/job_batch/surfaces?pending=true").json() == [2, 3]
         assert replacement["worker_id"] != jobs[0].worker_id
+
+        # Discard the old results without releasing the replacement worker.
+        queue.flush("http://testserver", discard=True)
+        assert not queue.path.exists()
+        assert api.get("/job_batch/surfaces?pending=true").json() == [2, 3]
     engine.dispose()

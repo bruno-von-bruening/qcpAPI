@@ -119,7 +119,7 @@ def result_delivery(jobs, settings: ClientSettings, keep_workdir, queued, delay)
         return
 
     # Save claims before downloading inputs so interrupted jobs can be released.
-    uploads = UploadQueue.create(settings.scratch_dir, jobs)
+    uploads = UploadQueue.create(settings.scratch_dir, jobs, address)
     completed = []
 
     def stage(tracker, result, warnings):

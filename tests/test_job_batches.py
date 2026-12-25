@@ -1,5 +1,9 @@
 """Exercise delivery without any scientific model or server."""
 import json
+import runpy
+import sys
+
+import requests
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -28,7 +32,7 @@ def test_prepare_before_compute_and_submit_once(monkeypatch, tmp_path):
     group = SimpleNamespace(size=10, keep_workdir=True, registry_for=lambda job: job.worker_id,
                             retain=lambda key, tracker, result: events.append(("retain", key, tracker.worker_id)))
     uploads = SimpleNamespace(stage=lambda tracker, *args: events.append(("stage", tracker.worker_id)),
-                              flush=lambda address: events.append("submit"))
+                              flush=lambda address, **kwargs: events.append("submit"))
     monkeypatch.setattr(job_batch, "prepare", prepare)
     monkeypatch.setattr(job_batch, "prefetch", lambda *args: events.append("fetch"))
     monkeypatch.setattr(job_batch, "execute_job_script", execute)
@@ -57,13 +61,56 @@ def test_partial_acknowledgement_preserves_dependencies(tmp_path, monkeypatch):
     retained.hardlink_to(queue.path / first / "result")
 
     # Retry only the rejected job and clean up once the server accepts it.
-    monkeypatch.setattr(queue, "submit", lambda address: {second: "transient"})
+    monkeypatch.setattr(queue, "submit", lambda address, **kwargs: {second: "transient"})
     with pytest.raises(RuntimeError, match="resume-batch"):
         queue.flush("local")
     assert json.loads(manifest.read_text()) == [{"worker_id": second}]
     assert not (queue.path / first).exists()
     assert (queue.path / second / "result").read_text() == second
-    monkeypatch.setattr(queue, "submit", lambda address: {})
+    monkeypatch.setattr(queue, "submit", lambda address, **kwargs: {})
     queue.flush("local")
     assert not queue.path.exists()
     assert retained.read_text() == first
+
+@pytest.mark.parametrize("args", [["retry", "--wait"], ["discard"], ["discard", "--offline"]])
+def test_recovery_script(tmp_path, monkeypatch, args):
+    from server_external.client.push_results import batch
+
+    # Start with a completed result and an unavailable server.
+    key = str(uuid4())
+    job = SimpleNamespace(record_type="KLD", worker_id=key, record=SimpleNamespace(id=1, timestamp=2))
+    queue = UploadQueue.create(tmp_path, [job], "http://testserver")
+    script = queue.path / "recover.py"
+    folder = queue.path / key
+    folder.mkdir()
+    (folder / "result").write_bytes(b"output")
+    write_json(folder / "ready.json", dict(data={"result": 1}, files=["result"]))
+    calls = []
+
+    def upload(url, files, timeout):
+        calls.append(url)
+        if len(calls) == 1:
+            raise requests.ConnectionError("offline")
+        item, = json.loads(files[-1][1][1])
+        if args[0] == "retry":
+            assert files[0][1][1].read() == b"output"
+            assert item["data"] == {"result": 1}
+        else:
+            assert len(files) == 1 and item["discard"] and "data" not in item
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"errors": {}})
+
+    monkeypatch.setattr(requests, "post", upload)
+    with pytest.raises(RuntimeError, match="recover.py"):
+        queue.flush("http://testserver")
+    assert (folder / "result").read_bytes() == b"output"
+
+    # Execute the generated script. Offline discard must never contact the server.
+    waits = []
+    monkeypatch.setattr(batch, "sleep", waits.append)
+    monkeypatch.setattr(sys, "argv", [str(script), *args])
+    if "--wait" in args:
+        calls.clear()
+    runpy.run_path(str(script))
+    assert waits == ([30] if "--wait" in args else [])
+    assert len(calls) == (1 if "--offline" in args else 2)
+    assert not queue.path.exists()

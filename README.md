@@ -524,6 +524,21 @@ After an interrupted upload, stop the original client and run
 directory. This submits saved results and releases unfinished reservations.
 Rerun the original command to continue processing pending work.
 
+Each queue contains a `recover.py` script. Run one of these commands with
+the qcpAPI environment active after the original client has stopped.
+
+```bash
+python PATH/recover.py retry
+python PATH/recover.py retry --wait
+python PATH/recover.py discard
+python PATH/recover.py discard --offline
+```
+
+The wait option retries connection failures every 30 seconds. Discard
+releases this client's claims and removes the queued copies. Offline
+discard deletes the local queue immediately and leaves server claims
+to expire. Neither command deletes input files or committed results.
+
 ### Surface map sources
 
 Each follow-up uses the same surface and stores its own file, statistics and run summary. Each stage

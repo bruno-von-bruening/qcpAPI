@@ -82,6 +82,10 @@ def submit_one(session, storage, version, item, files):
     row = session.get(model, key)
     worker = session.get(Worker, UUID(item["worker_id"]))
     data = item.get("data")
+    if item.get("discard") and data is None and worker is None:
+        # The result may already be committed or the claim reassigned. Leave it untouched.
+        session.rollback()
+        return
     if row is None:
         raise ValueError(f"Unknown {name} row {key}")
     if worker is None and (row.status == (data["main_record"]["status"] if data else RecordStatus.pending)):

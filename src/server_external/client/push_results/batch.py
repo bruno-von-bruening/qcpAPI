@@ -1,7 +1,9 @@
 """On-disk queue for completed jobs awaiting acknowledgement."""
 
 from contextlib import ExitStack
+import argparse
 import json
+from time import sleep
 from pathlib import Path
 from tempfile import mkdtemp
 from uuid import UUID
@@ -27,12 +29,19 @@ class UploadQueue:
         self.path = Path(path)
 
     @classmethod
-    def create(cls, target, jobs):
+    def create(cls, target, jobs, address):
         # Record all reservations so a restart can release work without a ready result.
         queue = cls(mkdtemp(prefix="job-uploads-", dir=target))
         claims = [dict(model=j.record_type, worker_id=j.worker_id, id=j.record.id,
                        timestamp=j.record.timestamp) for j in jobs]
         write_json(queue.path / "claims.json", claims)
+        # Save a portable entry point alongside the manifest, before starting any jobs.
+        script = queue.path / "recover.py"
+        script.write_text(
+            "from pathlib import Path\n"
+            "from server_external.client.push_results.batch import recover\n\n"
+            f"recover(Path(__file__).resolve().parent, {str(address)!r})\n"
+        )
         print(f"Job upload queue: {queue.path}", flush=True)
         return queue
 
@@ -57,7 +66,7 @@ class UploadQueue:
             names.append(path.name)
         write_json(directory / "ready.json", dict(data=data, files=names))
 
-    def submit(self, address):
+    def submit(self, address, *, discard=False):
         # Missing ready markers represent interrupted jobs, which go back to pending.
         claims = json.loads((self.path / "claims.json").read_text())
         files = []
@@ -66,6 +75,9 @@ class UploadQueue:
                 directory = self.path / str(UUID(item["worker_id"]))
                 ready = directory / "ready.json"
                 item["count"] = 0
+                if discard:
+                    item["discard"] = True
+                    continue
                 if not ready.exists():
                     continue
                 payload = json.loads(ready.read_text())
@@ -80,13 +92,15 @@ class UploadQueue:
             response.raise_for_status()
             return response.json()["errors"]
 
-    def flush(self, address):
+    def flush(self, address, *, discard=False):
         # Keep every pending result until a complete server response has arrived.
         try:
-            errors = self.submit(address)
+            errors = self.submit(address, discard=discard)
         except Exception as exc:
-            raise RuntimeError(f"Retry with --resume-batch {self.path}: {exc}") from exc
+            raise RuntimeError(f"Recovery script {self.path / 'recover.py'} (--resume-batch {self.path}): {exc}") from exc
+        self.acknowledge(errors)
 
+    def acknowledge(self, errors):
         # A retry may point at a user-selected path. Only remove acknowledged queue files.
         manifest = self.path / "claims.json"
         claims = json.loads(manifest.read_text())
@@ -108,5 +122,34 @@ class UploadQueue:
         if pending:
             raise RuntimeError(f"Retry with --resume-batch {self.path}: {errors}")
         manifest.unlink()
+        (self.path / "recover.py").unlink(missing_ok=True)
         if not any(self.path.iterdir()):
             self.path.rmdir()
+
+def recover(path, address):
+    """Run from an interrupted queue with the qcpAPI environment active."""
+    parser = argparse.ArgumentParser(description="Recover a stopped client’s upload queue")
+    action = parser.add_subparsers(dest="action", required=True)
+    retry = action.add_parser("retry", help="Submit completed jobs and release unfinished claims")
+    retry.add_argument("--wait", action="store_true", help="Retry connection failures every 30 seconds")
+    discard = action.add_parser("discard", help="Release claims and delete the queued copies without uploading")
+    discard.add_argument("--offline", action="store_true", help="Only delete local copies, leaving claims to expire")
+    args = parser.parse_args()
+    queue = UploadQueue(path)
+
+    # Discard never sends calculation results or changes another worker's claim.
+    if args.action == "discard":
+        if args.offline:
+            print("Removing local upload files only. Server claims may remain active until expiry.")
+            return queue.acknowledge({})
+        return queue.flush(address, discard=True)
+
+    # Wait only for transport failures. Invalid data or expired claims need inspection.
+    while True:
+        try:
+            return queue.flush(address)
+        except RuntimeError as error:
+            if not args.wait or not isinstance(error.__cause__, (requests.ConnectionError, requests.Timeout)):
+                raise
+            print("Server unavailable. Retrying in 30 seconds.", flush=True)
+            sleep(30)
