@@ -56,11 +56,41 @@ if [[ $# -eq 0 ]]; then
     exit 0
 fi
 
+published_tag() {
+    local tag=$1 commit=$2 destination=$3 tip
+
+    # Check the release name Git will report at this commit before skipping the build.
+    if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        [[ $(git describe --tags --exact-match --match '*[0-9]*' "$commit" 2>/dev/null) == "$tag" ]] || return 1
+    fi
+
+    # Query the push destination once. Local tracking branches may be stale or missing.
+    if [[ ! -f "$work/refs" ]]; then
+        if ! git ls-remote --heads --tags -- "$destination" </dev/null >"$work/refs"; then
+            # Discard partial output. All tags in this push need the full checks.
+            : >"$work/refs"
+        fi
+    fi
+    while read -r tip _; do
+        if git --no-replace-objects merge-base --is-ancestor "$commit" "$tip" 2>/dev/null; then
+            return 0
+        fi
+    done <"$work/refs"
+    return 1
+}
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 while read -r local_ref oid remote_ref remote_oid; do
     [[ "$oid" =~ ^0+$ ]] && continue
     commit=$(git rev-parse "$oid^{commit}")
+    # A tag can introduce a new commit. Only skip checks for confirmed published history.
+    if [[ "$remote_ref" == refs/tags/* ]] && published_tag "${remote_ref#refs/tags/}" "$commit" "$2"; then
+        printf 'Tag %s points to published commit %s. Skipping environment builds and pytest.\n' \
+            "${remote_ref#refs/tags/}" "$commit"
+        continue
+    fi
+
     snapshot="$work/$commit"
     [[ -d "$snapshot" ]] && continue
     printf '\n== [LOC] Check out %s for dependency checks ==\n' "$commit"

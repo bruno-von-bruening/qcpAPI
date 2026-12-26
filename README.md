@@ -846,8 +846,15 @@ stages the project recipe, registry, and generated worker YAMLs together for
 the current commit. The reusable refresh command accepts `--recipe` and
 `--exporter` for projects with different layouts.
 
-The pre-push hook checks each commit at the tip of a ref being pushed in a
-temporary checkout. It reports each repository’s Git pin check, each pip availability check,
+When pushing tags, the pre-push hook queries the destination once. It skips
+environment builds and pytest for commits already reachable from a branch
+or tag there. For a release tag such as `v0.3.4`, the exact tag reported by
+Git must also match. If the hook cannot verify publication or the release
+name, it runs the full checks. Branch updates always get the full checks,
+including in a push that also creates tags.
+
+The full pre-push check uses a temporary checkout for each distinct commit.
+It reports each repository’s Git pin check, each pip availability check,
 and each environment install. In a terminal, each check has a heading such as
 `Checking run_psi4 Conda environment ...`. A spinner on the line below shows the
 latest log output, then disappears as the result is appended to the heading. Redirected output uses one line per
