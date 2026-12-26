@@ -66,31 +66,34 @@ records:
     # Versioned jobs accept parent IDs and settings under records.
     if hasattr(model, "job_key"):
         options = {
-            tables.ElectrostaticPartitioning: """# LISA bases: gbasis0 (HORTON-Part default), set2-11-ravqz.
+            tables.ElectrostaticPartitioning: """# Stockholder fits also queue KLD. A worker can claim it after the fit succeeds with weights.
+# KLD uses the Horton fit grid, or lisa_default for BS-ISA.
+# LISA bases: gbasis0 (HORTON-Part default), set2-11-ravqz.
 # For MBIS, GDMA or BSISA, change method and omit settings for defaults.
 # GDMA accepts settings such as {switch: 3, max_rank: 5}.
 # BSISA accepts settings such as {basis: set2, df_weight: 0.0, max_rank: 4}.
 # DMA0 uses settings: {switch: 0} and grid_id: null.
 # Numerical DMA defaults to 80 x 590 and BSISA to 40 x 434.
 records:
-  - wave_function_id: inherit_all
-    method: LISA
+  - wave_function_id: inherit_all  # Or supply a list of completed wave function IDs.
+    method: LISA                  # Use the stockholder alias to exclude GDMA.
+    # grid_id: "6ab4789d491c1bc9"  # Optional registered Horton grid for this fit and its KLD.
     settings:
       basis: gbasis0
       lmax: 5  # Highest Horton multipole rank. Use 4 for a rank-four calculation.
 """,
-            tables.Distributed_Multipoles: """# Inherit the solution's wavefunction or specify wave_function_id.
-# For the LISA workflow grid, set grid_id to lisa_default.
-# inherit_all reuses native moments on the same grid unless a different rank is requested.
+            tables.Distributed_Multipoles: """# Each fit supplies its wave function unless you specify wave_function_id.
 records:
-  - partitioning_id: inherit_all
-    grid_id: inherit_all
-    # max_rank: 5  # Require rank five even for older rank-four fits.
+  - partitioning_id: inherit_all  # Or select completed fits, e.g. [12, 15].
+    grid_id: inherit  # Default when omitted. Use each fit's grid, or lisa_default for BS-ISA.
+    # Override with a density grid hash, lisa_default, or inherit_all for every compatible grid.
+    # With inherit_all parents, omitting max_rank accepts native moments on the same grid.
+    # max_rank: 5  # Queue rank five alongside existing rank-four results.
 """,
             tables.KLD: """# Use a stockholder partitioning and an integration grid.
 records:
-  - partitioning_id: inherit_all
-    grid_id: inherit_all
+  - partitioning_id: inherit_all  # Or supply a list of completed fit IDs.
+    grid_id: inherit_all  # Use a single grid hash or lisa_default to match a DMP evaluation.
 """,
             tables.ISD_SRF: """records:
   - wave_function_id: inherit_all

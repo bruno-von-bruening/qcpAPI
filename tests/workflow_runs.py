@@ -28,6 +28,7 @@ class IndividualRun:
     requires: tuple[str, ...] = ()
     client_options: tuple[str, ...] = ()
     client_property: str | None = None
+    expects_kld = False
 
     def __init__(self, workflow):
         self.workflow = workflow
@@ -74,7 +75,7 @@ class IndividualRun:
         archived = payload["run_info"]["warnings"]
         # A joined client emits diagnostics from both independently archived jobs.
         observed = set(archived)
-        if self.client_property == "part":
+        if self.expects_kld:
             kld = get_record(self.address, "KLD", partitioning_id=self.id, grid_id=self.record["grid_id"])
             with open_run_archive(self.address, "KLD", kld["id"]) as (archive, directory):
                 kld_payload = json.load(archive.extractfile(f"{directory}/results_for_database.json"))
@@ -224,6 +225,7 @@ def check_worker_usage(summary, usage):
 
 
 class MBISRun(PartitioningRun):
+    expects_kld = True
     tag = "mbis"
     description = "Partition the density with MBIS and check the fitted ISA weights."
     method = "MBIS"
@@ -242,7 +244,7 @@ class MBISRun(PartitioningRun):
             worker_input = yaml.safe_load(archive.extractfile(f"{directory}/horton.yaml"))
             manifest_name = next(name for name in HORTON_MANIFESTS if f"{directory}/{name}" in archive.getnames())
             manifest = yaml.safe_load(archive.extractfile(f"{directory}/{manifest_name}"))
-            if self.method == "LISA" and self.client_property == "part":
+            if self.method == "LISA" and self.expects_kld:
                 derivatives = manifest["files"]["kld_derivatives"]
                 fitted_kld = yaml.safe_load(archive.extractfile(f"{directory}/{derivatives}"))["kld"]
         summary = get_record(self.address, f"{self.table}_Run_Summary", self.id)
@@ -258,7 +260,7 @@ class MBISRun(PartitioningRun):
         assert self.weights["types_of_sites"].split() == self.workflow.conformation["elements"].split()
 
         # Check the same-grid KLD consumed Horton's density and completed both atomic decompositions.
-        if self.client_property == "part":
+        if self.expects_kld:
             joined = get_record(self.address, "KLD", partitioning_id=self.id, grid_id=self.record["grid_id"])
             assert joined["status"] == RecordStatus.succeeded
             assert joined["KLD"] == pytest.approx(sum(joined["KLD_local"]))

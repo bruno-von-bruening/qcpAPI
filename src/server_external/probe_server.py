@@ -1,5 +1,6 @@
 
 from . import *
+from orm_import.qcAPI_database import RecordStatus
 import tqdm
 import sys
 from http import HTTPStatus
@@ -30,6 +31,12 @@ def human_time_duration(seconds:float):
     return " ".join(parts)
 
 
+def blocked_counts(body):
+    # Older servers may omit these states.
+    return {state.name: body.get(state.name, 0)
+            for state in (RecordStatus.waiting_for_parent, RecordStatus.failed_parent)}
+
+
 def probe_server(address, delay, refresh, property, method):
 
     request=f"{address}/info/{property}?delay={delay}"
@@ -46,12 +53,14 @@ def probe_server(address, delay, refresh, property, method):
     pending = body["pending"]+body['running']
     converged = body["succeeded"]
     failed = body["failed"]
-    total = pending + converged + failed
+    blocked = blocked_counts(body)
+    total = pending + converged + failed + sum(blocked.values())
     processed = converged + failed
     if refresh <=0:
-        percent = 100 * processed / total
+        percent = 100 * processed / total if total else 0
         recent_worker = body["recently_active_workers"]
-        print(f'[{percent:.2f}%] {processed}/{total} (r,f,w = {pending},{failed},{recent_worker})')
+        print(f'[{percent:.2f}%] {processed}/{total} (r,f,w = {pending},{failed},{recent_worker}) '
+              + ' '.join(f'{name}={count}' for name, count in blocked.items()))
         return
     
     try:
@@ -68,11 +77,13 @@ def probe_server(address, delay, refresh, property, method):
                 converged    = body["succeeded"]
                 failed       = body["failed"]
                 added        = converged + failed - processed
-                pbar.total   = pending + converged + failed
+                blocked = blocked_counts(body)
+                pbar.total = pending + converged + failed + sum(blocked.values())
                 recent_worker = body["recently_active_workers"]
                 pbar.set_postfix(
                     {
                         "r,f,w": (pending,failed,recent_worker),
+                        **blocked,
                     }
                 )
                 if added > 0:

@@ -1,5 +1,6 @@
 from . import *
 from orm_import.utils import get_object_for_tag
+from orm_import.qcAPI_database import RecordStatus
 from util.sql_util import get_primary_key_name, is_record_type
 
 class return_data(myBaseModel):
@@ -122,6 +123,15 @@ def make_production_data(data:return_data)->return_data:
         raise Exception(f"Error in getting necessary related data for production of {type(data.record).__name__}: {analyse_exception(ex)}")
 
 
+def ready_jobs(query, model):
+    # KLD can be queued before the fit publishes its weights.
+    if model is KLD:
+        return query.join(ElectrostaticPartitioning, KLD.partitioning_id == ElectrostaticPartitioning.id).join(
+            ISA_Weights, ISA_Weights.id == KLD.partitioning_id
+        ).where(ElectrostaticPartitioning.status > RecordStatus.failed)
+    return query
+
+
 @validate_call
 def get_next_record(session, object, prop_args:my_dict={}):
     """ Get the next record to be processed
@@ -139,15 +149,15 @@ def get_next_record(session, object, prop_args:my_dict={}):
     for mandatory_key in ['status', 'timestamp']+list(prop_args.keys()):
         if mandatory_key not in keys: raise Exception(f"Key {mandatory_key} not in available keys ({keys}) or {object}")
 
-    record=get_next_record_from_db(session, object, status=-1, prop_args=prop_args)
-
-    return record
+    # Apply dependency checks before selecting the oldest pending job.
+    from util.sql_util import filter_db_query
+    query = filter_db_query(object, filter_args={**prop_args, "status": RecordStatus.pending})
+    return session.exec(ready_jobs(query, object).order_by(object.timestamp).limit(1)).first()
 
 @validate_call
 def create_worker(session,host_address, record):
     #   # in case no record was found start new threads for unfinished records (in case other workers are more powerful or a job is frozen)
     #   if isinstance(record, type(None)):
-    #       record=filter(object, status=-2, prop_args=prop_args)
 
     #### Decide on continuation either break or create worker
     # Prepare new record and return it in case this fails send a signal
@@ -159,7 +169,7 @@ def create_worker(session,host_address, record):
 
         # Update record
         record.timestamp = timestamp
-        record.status = -2 # Set this record to running (So it does not get executed doubly)
+        record.status = RecordStatus.running
         session.add(record)
         session.flush()
         worker_id=worker.id

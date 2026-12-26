@@ -1,16 +1,19 @@
 import uuid
 from sqlmodel import Field, SQLModel
-from enum import Enum
+from enum import IntEnum
 
 from qcp_orm.data_holders.execution import RecordStatus
 
-# class RecordStatus(int, Enum):
-    # succeeded = 1
-    # failed = 0
-    # pending = -1
-    # running = -2
-    # def to_dict():
-        # return dict([ (k,v) for k,v in zip(RecordStatus._member_names_, [x.value for x in RecordStatus])])
+# Keep the status names available for clients still using the released ORM.
+if not hasattr(RecordStatus, "failed_parent"):
+    class _CompatibleStatus(IntEnum):
+        @classmethod
+        def to_dict(cls):
+            return {status.name: status.value for status in cls}
+
+    RecordStatus = _CompatibleStatus("RecordStatus", {**RecordStatus.to_dict(), "waiting_for_parent": -5, "failed_parent": -6})
+
+
 class Worker(SQLModel, table=True):
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     hostname: str

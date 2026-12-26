@@ -455,7 +455,7 @@ def test_lisa_weights(workflow, stage, exponents):
     # Compare every Cartesian component including traces on the original quadrature.
     if stage is LISAGBasis0Run:
         job = get_record(workflow.address, "Distributed_Multipoles", side_result_from="none", partitioning_id=lisa.id)
-        assert job["grid_id"] == lisa.record["grid_id"] and job["status"] == 1
+        assert job["grid_id"] == lisa.record["grid_id"] and job["status"] == RecordStatus.succeeded
         native = native_moments(workflow.address, lisa.id)
         explicit = job
         assert native["ranks"] == explicit["ranks"] == list(range(6))

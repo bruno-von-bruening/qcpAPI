@@ -1,3 +1,4 @@
+from orm_import.qcAPI_database import RecordStatus
 import sqlite3
 import json
 from contextlib import closing
@@ -202,11 +203,11 @@ def legacy_moment_database(tmp_path, split):
         code = m.Code(code="fixture", reported_version="1")
         atom = m.Compound(inchikey="helium", elements=["He"], bonds=[])
         conf = m.Conformation(compound_id=atom.inchikey, elements=["He"], coordinates=[[0, 0, 0]])
-        wfn = m.Wave_Function(method="hf", basis="sto-3g", conformation_id=conf.id, code_tag=code.tag, status=1)
+        wfn = m.Wave_Function(method="hf", basis="sto-3g", conformation_id=conf.id, code_tag=code.tag, status=RecordStatus.succeeded)
         grid = m.grid_setup()
         session.add_all([code, atom, conf, wfn, grid])
         session.flush()
-        parents = dict(code_tag=code.tag, wave_function_id=wfn.id, status=1)
+        parents = dict(code_tag=code.tag, wave_function_id=wfn.id, status=RecordStatus.succeeded)
         session.add(m.ElectrostaticPartitioning(id=7, method="LISA", grid_id=grid.grid_hash, **parents))
         session.flush()
         session.add(m.FCHK_File(id=wfn.id, file_name="he.fchk", size=1, size_unit="KB"))
@@ -225,7 +226,7 @@ def legacy_moment_database(tmp_path, split):
         if split:
             for sql in SPLIT_DMP.values():
                 db.execute(sql)
-            for key, status in [(1, 1), (2, -1)]:
+            for key, status in [(1, RecordStatus.succeeded), (2, RecordStatus.pending)]:
                 db.execute("INSERT INTO dmp_calculation VALUES (?,123,'none',?,?,?,7,'stockholder',?,?)",
                            (status, key, tag, wave, grid_id, key - 1))
             db.execute("""INSERT INTO distributed_multipoles VALUES
@@ -257,12 +258,12 @@ def test_migrate_populated_multipole_sources(tmp_path, split):
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert not db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'dmp_calculation%'").fetchall()
         row = db.execute("SELECT side_result_from,grid_id,site_types,wave_function_id FROM distributed_multipoles "
-                         "WHERE status=1").fetchone()
+                         "WHERE status=?", (RecordStatus.succeeded,)).fetchone()
         assert row == ("none" if split else "ElectrostaticPartitioning%7", grid_id, "He", wave)
         assert db.execute("SELECT distributed_multipoles_id FROM dmp_esp_srf WHERE id=5").fetchone() == (9 if split else None,)
         if split:
             assert db.execute("SELECT id,file_name FROM distributed_multipoles_run_files").fetchone() == (9, "job.tar.xz")
-            assert db.execute("SELECT count(*) FROM distributed_multipoles WHERE status=-1").fetchone() == (1,)
+            assert db.execute("SELECT count(*) FROM distributed_multipoles WHERE status=?", (RecordStatus.pending,)).fetchone() == (1,)
 
 
 @pytest.mark.parametrize("forced", [False, True])

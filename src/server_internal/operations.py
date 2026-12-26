@@ -283,10 +283,9 @@ def operation_functions(app, SessionDep, storage_info):
     ):
         try:
             the_object=get_object_for_tag(prop)
-            pending_status_key=-1
             the_pending=session.exec(
                 select(the_object)
-                .where(the_object.status==pending_status_key)
+                .where(the_object.status == RecordStatus.pending)
             ).all()
             [ session.delete(x) for x in the_pending ]
             session.commit()

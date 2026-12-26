@@ -17,20 +17,20 @@ from .push_results import process_job_results
 from .push_results.batch import UploadQueue
 
 
-def claim(address, model, size, *, ids=None, method=None, surfaces=None, tag=None):
+def claim(address, model, size, *, ids=None, method=None, surfaces=None, tag=None, filters=None):
     """Claim up to size pending jobs, optionally restricting their parent or primary keys."""
     # None allows any ID. An empty selection allows none.
     if ids == [] or surfaces == []:
         return []
 
     # Mesh and producer filters require the batch endpoint even for one job.
-    if size == 1 and surfaces is None and tag is None:
+    if size == 1 and surfaces is None and tag is None and not filters:
         job = get_next_record(address, property=model.__name__, method=method, record_id=ids[0] if ids else None)
         return [job] if job else []
 
     # Reserve rows and fetch their metadata in one request.
     response = requests.post(f"{address}/job_batch/claim/{model.__name__}",
-                             json={"ids": ids, "surfaces": surfaces},
+                             json={"ids": ids, "surfaces": surfaces, **({"filters": filters} if filters else {})},
                              params={"method": method, "code_tag": tag, "limit": size}, timeout=60)
     response.raise_for_status()
     return [return_data(**item) for item in response.json()]

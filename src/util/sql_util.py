@@ -1,3 +1,4 @@
+from orm_import.qcAPI_database import RecordStatus
 from . import *
 from .util import analyse_exception, my_exception
 import re
@@ -143,7 +144,7 @@ def filter_db(session, object, filter_args: my_dict={}, only_ids:bool=False):
     except Exception as ex:
         raise Exception(f"Could not query database: {analyse_exception(ex)}")
 
-def get_next_record_from_db(session, object, status=-1, prop_args={}):
+def get_next_record_from_db(session, object, status=RecordStatus.pending, prop_args={}):
     """ Returns the pending record with the oldest timestamp given possible filtering arguments """
 
     # Generate the query

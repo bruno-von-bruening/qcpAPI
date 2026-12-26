@@ -154,7 +154,9 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     else:
         response = requests.get(f"{address}/get/KLD", params={"ids": "all"}, timeout=10)
         response.raise_for_status()
-        assert json.loads(response.json()["json"])["record"] == []
+        # A fit-only client leaves the prepopulated evaluation available for a later worker.
+        queued, = json.loads(response.json()["json"])["record"]
+        assert queued["status"] == RecordStatus.pending and queued["partitioning_id"] == result["id"]
     weights = get_record(address, "ISA_Weights", result["id"])
     assert weights["types_of_sites"].split() == ["H", "H"]
 

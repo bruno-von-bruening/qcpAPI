@@ -29,7 +29,7 @@ def get_previous_record_wrap(session, object, id: str|int):
     old_record=get_prev_record(session, object, id)
     if old_record is None:
         raise HTTPException(status_code=HTTPStatus.CONFLICT, detail="Record does not exist")
-    if old_record.status == 1:
+    if old_record.status == RecordStatus.succeeded:
         raise HTTPException(status_code=HTTPStatus.NO_CONTENT, detail="Record already converged")
     return old_record
 
@@ -68,7 +68,7 @@ def fill_idsurf(session, entry):
     surface_file.update({'id':id})
     create_record(session, ISD_SRF_File, surface_file)
     
-    if entry['status'] < 0:
+    if entry['status'] not in (RecordStatus.failed, RecordStatus.succeeded, RecordStatus.filled_by_another):
         return {"message": "Record not processed. Ignoring."}
     else:
         pass
@@ -84,11 +84,11 @@ def fill_esprho(session, entry):
     run_data=entry['run_data']
     del entry['run_data']
 
-    if entry['status'] < 0:
+    if entry['status'] not in (RecordStatus.failed, RecordStatus.succeeded, RecordStatus.filled_by_another):
         return {"message": "Record not processed. Ignoring."}
-    elif entry['status']!=0:
+    elif entry['status'] != RecordStatus.failed:
         if run_data is None:
-            entry['status']=0
+            entry['status'] = RecordStatus.failed
         else:
             map_key='map_file'
             if map_key in run_data.keys():
@@ -97,9 +97,9 @@ def fill_esprho(session, entry):
                     the_file.update({'id':id})
                     create_record(session, file_obj, the_file)
                 else:
-                    entry['status']=0
+                    entry['status'] = RecordStatus.failed
             else:
-                entry['status']=0
+                entry['status'] = RecordStatus.failed
     
         stats_key='stats'
         if stats_key in run_data.keys():
@@ -160,7 +160,7 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
                     assert mapper[k] is  not None, f"Expected dictionary for {k} but is None"
                     assert isinstance(mapper[k] , dict), f"Expected dictionary for {k} but is {mapper[k]}"
     except Exception as ex: raise Exception(f"Problem during check of validity of provided sub entries", ex)
-        #entry['status']=0
+        #entry['status'] = RecordStatus.failed
         #tracker.add_error(f"Could not fill the record, {str(ex)}")
         #return entry
 
@@ -231,7 +231,7 @@ def fill_map_file(
         entry=inner_func()
     except Exception as ex:
         entry['errors']=json.dumps( json.loads(entry['errors'])+[str(ex)])
-        entry.update({'status':0})
+        entry.update({'status': RecordStatus.failed})
     return entry
 
 

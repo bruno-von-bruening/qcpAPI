@@ -1,4 +1,5 @@
 """Exercise delivery without any scientific model or server."""
+from orm_import.qcAPI_database import RecordStatus
 import json
 import runpy
 import sys
@@ -41,7 +42,7 @@ def test_prepare_before_compute_and_submit_once(monkeypatch, tmp_path):
 
     def execute(script, tracker, record):
         events.append(("run", record))
-        return tracker, SimpleNamespace(record=SimpleNamespace(status=1))
+        return tracker, SimpleNamespace(record=SimpleNamespace(status=RecordStatus.succeeded))
 
     # A pool can complete tasks in any order. Each must use its own registry.
     pool = SimpleNamespace(imap_unordered=lambda fn, tasks, chunksize: map(fn, reversed(tasks)))

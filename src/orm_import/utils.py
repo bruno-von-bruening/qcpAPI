@@ -1,9 +1,11 @@
+from dataclasses import dataclass
 from itertools import product
 
 from . import *
 
 from .database_declaration import *
 from .qcAPI_database import File_Model
+from util.producers import PartitionFamily, PartitionMethod, partition_method
 from util.sql_util import SQLModelMetaclass
 
 # The unique names:
@@ -133,6 +135,38 @@ def get_unique_tag(object: str | SQLModelMetaclass, print_options: bool = False)
 
 def get_object_for_tag(tag):
     return object_mapper[get_unique_tag(tag)]
+
+
+@dataclass(frozen=True)
+class JobSelection:
+    """A job table with any restrictions implied by its CLI name."""
+    model: SQLModelMetaclass
+    family: PartitionFamily | None = None
+
+    def validate_method(self, method):
+        # Population and claims must agree on which methods the alias accepts.
+        if self.family == PartitionFamily.STOCKHOLDER and method and partition_method(method) == PartitionMethod.GDMA:
+            raise ValueError("GDMA is excluded by the stockholder alias")
+
+    def apply_filters(self, filters):
+        # Explicit filters may narrow the selection but cannot broaden it.
+        if self.family is None:
+            return filters
+        if set(filters.get("family", [])) - {self.family}:
+            raise ValueError(f"Expected family {self.family}")
+        for method in filters.get("method", []):
+            self.validate_method(method)
+        return {**filters, "family": [self.family]}
+
+
+_STOCKHOLDER = JobSelection(ElectrostaticPartitioning, PartitionFamily.STOCKHOLDER)
+
+
+def get_job_for_tag(tag) -> JobSelection:
+    # Keep restricted aliases out of table-only operations such as reset.
+    if isinstance(tag, str) and tag.lower() in {"stockholder", "electrostatic_partitioning_only_stockholder"}:
+        return _STOCKHOLDER
+    return JobSelection(get_object_for_tag(tag))
 
 
 def table_mapper(tag: str) -> SQLModelMetaclass:

@@ -53,7 +53,7 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
         response = client.post("/reset/partitioning", params={**params, "force": True})
         assert response.status_code == HTTPStatus.OK
         session.expire_all()
-        assert session.get(ElectrostaticPartitioning, 1012).status == RecordStatus.pending
+        assert session.get(ElectrostaticPartitioning, 1012).status == RecordStatus.waiting_for_parent
         assert session.get(ElectrostaticPartitioning, 1013).status == RecordStatus.failed
 
         # A negative status must reach the server intact and count only running maps.
@@ -82,6 +82,6 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
         main([*command, "status__-2", "-a", "127.0.0.1:8000", "--force"])
         assert "Reset 1 DNS_ESP_SRF records" in capsys.readouterr().out
         session.expire_all()
-        assert session.get(DNS_ESP_SRF, 1).status == RecordStatus.pending
+        assert session.get(DNS_ESP_SRF, 1).status == RecordStatus.waiting_for_parent
         assert session.get(DNS_ESP_SRF, 2).status == RecordStatus.failed
     engine.dispose()

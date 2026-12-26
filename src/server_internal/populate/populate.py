@@ -1,4 +1,5 @@
 ## These functions will run on fastapi server
+from orm_import.qcAPI_database import RecordStatus
 from . import *
 from .util import pop_tracker
 from .prepare_populate import register_code
@@ -38,7 +39,7 @@ def populate_main(
                 raise HTTPException(422, "Provide inherit_all or a list of parent IDs")
             # The existing explicit Psi4 scheduling path can produce its parent checkpoint as a side result.
             if object is Molecular_Polarizability and ("wfn_id" in json or selection in ("inherit_all", ["inherit_all"])):
-                eligible = select(Wave_Function.id).where(Wave_Function.status == 1)
+                eligible = select(Wave_Function.id).where(Wave_Function.status == RecordStatus.succeeded)
                 if isinstance(ids, list):
                     eligible = eligible.where(Wave_Function.id.in_(ids))
                 ids = session.exec(eligible).all()
@@ -51,6 +52,8 @@ def populate_main(
                 if not json.get("code_tag"):
                     raise HTTPException(422, "Provide the scientific worker code_tag for population")
                 allowed = {"code_tag", "method", "basis"}
+                if object is ElectrostaticPartitioning:
+                    allowed.add("kld_code_tag")
                 if object.__name__ == "KLD":
                     allowed.add("density_map_id")
                 if unknown := json.keys() - allowed:
@@ -65,6 +68,8 @@ def populate_main(
             tracker, records = gen_prepare_records_switch(tracker, object, ids, json_data=json)
 
         # Direct job requests report insertions and reuse. Prepared inputs also report prerequisites.
+        if object is ElectrostaticPartitioning:
+            defaults["kld_code_tag"] = json.get("kld_code_tag")
         tracker = generic_populate(tracker, object, records, force, **defaults)
         return {"ids": tracker.id_tracker.model_dump(include={"succeeded", "omitted"} if direct_inputs else None),
                 "counts": tracker.counter.model_dump(include={"populated", "already_there"} if direct_inputs else None),

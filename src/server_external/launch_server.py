@@ -112,6 +112,7 @@ def make_favicon(app):
 
 
 def app_setup(db_file, storage_info, *, startup_input=None):
+    from server_internal.dependencies import ensure_dependency_indexes, refresh_before_commit, refresh_dependencies, track_changes
     # Start a session
     def start_engine(db_file):
         sqlite_url = f"sqlite:///{db_file}"
@@ -211,6 +212,8 @@ def app_setup(db_file, storage_info, *, startup_input=None):
 
     def get_session():
         with Session(engine) as session:
+            event.listen(session, "after_flush", track_changes)
+            event.listen(session, "before_commit", refresh_before_commit)
             yield session
 
     # lifespan window (will run at begining and end of server's life) https://fastapi.tiangolo.com/advanced/events/
@@ -237,6 +240,8 @@ def app_setup(db_file, storage_info, *, startup_input=None):
         with Session(engine) as session:
             upgrade_version_table(session)
             app.state.version_key = register_server_version(session, qcpAPI.__version__, qcp_orm.__version__)
+            ensure_dependency_indexes(session.connection())
+            refresh_dependencies(session.connection())
             session.commit()
 
         delete_all_workers()

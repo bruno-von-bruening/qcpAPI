@@ -1,3 +1,4 @@
+from orm_import.qcAPI_database import RecordStatus
 import json
 from pathlib import Path
 import tarfile
@@ -208,7 +209,7 @@ def test_dma_grid_selection(tmp_path):
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
         # A completed checkpoint makes the wave function eligible for inherit_all.
-        wfn = Wave_Function(method="hf", basis="cc-pvdz", conformation_id="water", code_tag="psi4@1", status=1)
+        wfn = Wave_Function(method="hf", basis="cc-pvdz", conformation_id="water", code_tag="psi4@1", status=RecordStatus.succeeded)
         session.add(wfn)
         session.add(FCHK_File(id=wfn.id, file_name="water.fchk", size=1, size_unit="KB"))
         session.commit()
@@ -252,7 +253,7 @@ def test_dma_grid_selection(tmp_path):
         assert session.get(ElectrostaticPartitioning, isa).grid_id == other.grid_hash
 
         # GDMA uses the orbital basis even when no automatic ISA auxiliary basis exists.
-        unmapped = Wave_Function(method="hf", basis="sto-3g", conformation_id="water", code_tag="psi4@1", status=1)
+        unmapped = Wave_Function(method="hf", basis="sto-3g", conformation_id="water", code_tag="psi4@1", status=RecordStatus.succeeded)
         session.add(unmapped)
         session.add(FCHK_File(id=unmapped.id, file_name="minimal.fchk", size=1, size_unit="KB"))
         session.commit()

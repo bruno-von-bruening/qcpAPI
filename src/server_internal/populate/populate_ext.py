@@ -1,3 +1,4 @@
+from orm_import.qcAPI_database import RecordStatus
 from . import *
 from .util import get_ids_for_object, message_tracker, counter, get_rows, track_ids
 
@@ -51,7 +52,7 @@ def populate_part(session, method, wave_function_ids: str | List, basis:str|None
     ids=[]
     if isinstance(wave_function_ids, str):
         if wave_function_ids.lower()=='all':
-            wave_function_ids=session.exec(select(Wave_Function.id).where(Wave_Function.status==1)).all()
+            wave_function_ids=session.exec(select(Wave_Function.id).where(Wave_Function.status == RecordStatus.succeeded)).all()
         else:
             raise Exception(f"Unkonw code for ids: {wave_function_ids}")
     elif isinstance(wave_function_ids, list):
@@ -158,7 +159,7 @@ def populate_espdmp(session, surf_ids, part_ids, method=None):
         there=[]
         for cross in crosses:
             surf_id,part_id,surf_converged,part_converged=[ cross[k] for k in ['surf_id','part_id','surf_converged','part_converged']]
-            if part_converged!=1 or surf_converged!=1:
+            if part_converged != RecordStatus.succeeded or surf_converged != RecordStatus.succeeded:
                 the_count.prerequisites_not_met+=1
                 continue
             else:
@@ -246,17 +247,17 @@ def populate_espcmp(session, espdmp_ids:List[int|str]|None=None, espwfn_ids:List
         for  cross in crosses:
             surf_id,dmp_id, rho_id, dmp_converged, rho_converged = cross
 
-            if not dmp_converged==1 and not rho_converged==1:
+            if dmp_converged != RecordStatus.succeeded and rho_converged != RecordStatus.succeeded:
                 rows_no_both.append(cross)
-            elif not dmp_converged==1:
+            elif dmp_converged != RecordStatus.succeeded:
                 rows_no_dmp.append(cross)
-            elif not rho_converged==1:
+            elif rho_converged != RecordStatus.succeeded:
                 rows_no_rho.append(cross)
             else:
                 found=[ x  for x in existing_cmp if x[1]==dmp_id and x[2] ==rho_id]
                 already_there= ( len(found)>0 )
                 if already_there:
-                    if any([x[3]==1 for x in found]):
+                    if any([x[3] == RecordStatus.succeeded for x in found]):
                         rows_there.append(cross)
                     else:
                         rows_failed.append(cross)

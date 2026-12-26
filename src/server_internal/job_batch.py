@@ -18,7 +18,7 @@ from orm_import.database_declaration import (
 from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.utils import get_object_for_tag
 from server_internal.fill.fill import upload_file_ext, wrapper_gen_fill
-from server_internal.get.get_ext import create_worker, make_production_data, return_data
+from server_internal.get.get_ext import create_worker, make_production_data, ready_jobs, return_data
 from util.trackers import track_http_request
 
 
@@ -30,10 +30,19 @@ STAGES = {model.__name__: model for model in (
 )}
 
 
-def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host):
+def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, filters=None):
     # Lock before selection so two clients cannot claim the same pending row.
     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-    query = select(model).where(model.status == RecordStatus.pending)
+    query = ready_jobs(select(model).where(model.status == RecordStatus.pending), model)
+    # Repeated values are alternatives within one column. Different columns must all match.
+    if filters is not None and not isinstance(filters, dict):
+        raise HTTPException(422, "Expected a mapping of filter fields to values")
+    for name, values in (filters or {}).items():
+        if (name not in model.__table__.columns or not isinstance(values, list) or not values
+                or not all(isinstance(value, str) and value for value in values)):
+            raise HTTPException(422, f"Invalid {model.__name__} filter {name}")
+        column = model.__table__.columns[name]
+        query = query.where(column.in_(values))
     if ids is not None:
         query = query.where(model.id.in_(ids))
     if surfaces is not None:
@@ -194,13 +203,14 @@ def add_job_batches(app, SessionDep, storage):
               code_tag: str | None = None, method: str | None = None, limit: int = Query(10, ge=1, le=100)):
         model = STAGES.get(name)
         ids, surfaces = selection.get("ids"), selection.get("surfaces")
-        if (model is None or set(selection) - {"ids", "surfaces"}
+        if (model is None or set(selection) - {"ids", "surfaces", "filters"}
                 or (surfaces is not None and model not in SURFACES)
                 or (method and model is not ElectrostaticPartitioning)
                 or any(group is not None and (not isinstance(group, list) or not 1 <= len(group) <= 100)
                        for group in (ids, surfaces))):
             raise HTTPException(422, "Invalid batch selection")
-        return claim_jobs(session, model, ids, surfaces, code_tag, method, limit, request.client.host)
+        return claim_jobs(session, model, ids, surfaces, code_tag, method, limit, request.client.host,
+                          selection.get("filters"))
 
     @app.post("/job_batch/heartbeat")
     def heartbeat(session: SessionDep, ids: list[UUID]):

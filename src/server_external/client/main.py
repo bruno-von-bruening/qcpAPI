@@ -28,6 +28,7 @@ def main(
     evaluation_grid: str | None = None,
     batch_size: int = 1,
     num_subworkers: int = 1,
+    filters: dict | None = None,
 ) -> None:
     """Finish each batch and its follow-ups before claiming more jobs.
 
@@ -52,7 +53,7 @@ def main(
     # The generator stops on an empty queue or after the last requested ID.
     with mp.get_context("spawn").Pool(processes=num_subworkers) as pool:
         for (job, id, tags), messages in iter_job_batches(
-            address, chain, commands, method, record_ids, batch_size
+            address, chain, commands, method, record_ids, batch_size, filters
         ):
 
             # Keep cached inputs until the last follow-up finishes.

@@ -6,6 +6,38 @@ import sys
 from server_external.client.main import main as main_internal
 
 from .wrapper import add_client_args, existing_directory
+from .server_operations import filter_param
+from orm_import.database_declaration import ElectrostaticPartitioning
+from orm_import.utils import get_job_for_tag
+
+
+def lead_selection(parser, prop_chain, raw_filters, method):
+    # Keep family restrictions on the lead job, independent of any requested follow-ups.
+    fit_only = prop_chain == ["part_nokld"]
+    if "part_nokld" in prop_chain and not fit_only:
+        parser.error("part_nokld must be requested on its own")
+    if fit_only:
+        prop_chain = ["part"]
+    selection = get_job_for_tag(prop_chain[0])
+    lead = selection.model
+
+    # Match the operations syntax for repeated field values.
+    filters = {}
+    for item in raw_filters:
+        field, value = item.split("--", 1)
+        if lead is ElectrostaticPartitioning and field == "part_type":
+            field = "family"
+        if field not in lead.__table__.columns or not value:
+            parser.error(f"Invalid {lead.__name__} filter {item}")
+        filters.setdefault(field, []).append(value)
+
+    # Normalize partitioning aliases before requesting automatic follow-ups.
+    selection.validate_method(method)
+    automatic = lead is ElectrostaticPartitioning and len(prop_chain) == 1 and not fit_only
+    if lead is ElectrostaticPartitioning:
+        prop_chain = ["part", "kld"] if automatic else ["part", *prop_chain[1:]]
+    return prop_chain, automatic, selection.apply_filters(filters)
+
 
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
@@ -18,10 +50,12 @@ def main(argv=None):
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--resume-batch", help="Submit the completed results in an interrupted upload queue")
     action.add_argument("--property", "-p", dest="property_chain", nargs="+",
-        help="One property or a chain. Use part for automatic stockholder follow-ups, part_nokld for the native fit alone. For surface maps, e.g. "
+        help="One property or a chain. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
              "-p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF. Append kld to use the ESP integration grid.",
     )
     parser.add_argument("--evaluation-grid", help="Use lisa_default or a registered qcp_dens grid hash for follow-ups")
+    parser.add_argument("--filters", nargs="+", type=filter_param, default=[], metavar="FIELD__VALUE",
+                        help="Restrict the first table, e.g. --filters part_type__stockholder")
     parser.add_argument("--record-id", "--surface-id", nargs="+", dest="record_ids",
                         help="Select IDs in the first table. For esp_cmp use mesh IDs or all completed meshes")
     parser.add_argument("--batch-size", type=int, default=1, help="Maximum jobs per claim and upload (default 1)")
@@ -92,19 +126,16 @@ def main(argv=None):
     method      = args.method
     basis       = args.basis
 
-    prop_chain = args.property_chain
-    automatic = prop_chain == ["part"]
-    if 'part_nokld' in prop_chain:
-        if len(prop_chain) != 1:
-            parser.error('part_nokld must be requested on its own')
-        prop_chain = ['part']
-    elif automatic:
-        prop_chain = ['part', 'kld']
+    try:
+        prop_chain, automatic, filters = lead_selection(parser, args.property_chain, args.filters, method)
+    except ValueError as error:
+        parser.error(str(error))
 
     main_internal(
         args.config,
         num_threads, memory,
         max_iter, delay, scratch_dir=args.scratch_dir, do_test=do_test,
+        filters=filters,
         record_ids=args.record_ids, batch_size=args.batch_size, num_subworkers=args.num_subworkers,
         property_chain=prop_chain, automatic=automatic, evaluation_grid=args.evaluation_grid, method=method, keep_workdir=args.keep_workdir
     )

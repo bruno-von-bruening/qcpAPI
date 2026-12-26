@@ -1,5 +1,6 @@
 # NEW
 from . import *
+from orm_import.qcAPI_database import RecordStatus
 
 from .run_psi4_help import *
 
@@ -46,11 +47,11 @@ def run_psi4_base(
             )
         except Exception as ex: my_exception(f"Problem in recovering results",ex)
 
-        converged=1
+        converged = RecordStatus.succeeded
         message='SUCCESS in psi4 calculation'
     except Exception as ex:
         message='FAILED psi4 calculation'
-        converged=0
+        converged = RecordStatus.failed
         files={}
         tracker.add_error(str(ex))
         sub_entries=None

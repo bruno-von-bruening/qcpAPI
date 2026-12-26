@@ -1,4 +1,5 @@
 """DMP calculation population and independent native and recomputed ESP sources."""
+from orm_import.qcAPI_database import RecordStatus
 from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine
 
@@ -18,16 +19,16 @@ def test_dmp_sources(tmp_path):
         code = Code(code="fixture", reported_version="1")
         compound = Compound(inchikey="helium", elements=["He"], bonds=[])
         geom = Conformation(compound_id=compound.inchikey, elements=["He"], coordinates=[[0, 0, 0]])
-        wfn = Wave_Function(method="hf", basis="cc-pvdz", conformation_id=geom.id, code_tag=code.tag, status=1)
+        wfn = Wave_Function(method="hf", basis="cc-pvdz", conformation_id=geom.id, code_tag=code.tag, status=RecordStatus.succeeded)
         grid = grid_setup(radial_points=20, angular_scheme="fixed", angular_points=50)
         cam = grid_setup.from_camcasp_grid(radial_points=20, angular_points=50)
         db.add_all([code, compound, geom, wfn, grid, cam])
         db.flush()
-        surface = ISD_SRF(wave_function_id=wfn.id, code_tag=code.tag, status=1)
+        surface = ISD_SRF(wave_function_id=wfn.id, code_tag=code.tag, status=RecordStatus.succeeded)
         part = ElectrostaticPartitioning(wave_function_id=wfn.id, method="BSISA", code_tag=code.tag,
-                                         grid_id=cam.grid_hash, status=1)
+                                         grid_id=cam.grid_hash, status=RecordStatus.succeeded)
         dma = ElectrostaticPartitioning(wave_function_id=wfn.id, method="GDMA", code_tag=code.tag,
-                                        grid_id=cam.grid_hash, status=1)
+                                        grid_id=cam.grid_hash, status=RecordStatus.succeeded)
         db.add_all([part, dma, surface, FCHK_File(id=wfn.id, file_name="he.fchk", size=1, size_unit="KB")])
         db.flush()
         weights = ISA_Weights(id=part.id, coordinates_of_sites="0 0 0", types_of_sites="He",
@@ -55,7 +56,7 @@ def test_dmp_sources(tmp_path):
         request = client.post(url, json={"records": [dict(inputs, max_rank=0)]})
         owner, = request.json()["ids"]["succeeded"]
         result = db.get(Distributed_Multipoles, owner)
-        result.sqlmodel_update(dict(sites, status=1, convention="Stone"))
+        result.sqlmodel_update(dict(sites, status=RecordStatus.succeeded, convention="Stone"))
         db.commit()
         assert result.id > 0 and result.id != part.distributed_multipoles.id
         assert len(part.moment_sets) == 3 and part.distributed_multipoles.grid_id == cam.grid_hash
@@ -75,3 +76,35 @@ def test_dmp_sources(tmp_path):
             saved, = reply.json()["ids"]["succeeded"]
             explicit = dict(inputs, grid_id=lisa.grid_hash)
             assert client.post(endpoint, json={"records": [explicit]}).json()["ids"]["omitted"] == [saved]
+
+        # BS-ISA inherits the workflow's density preset even with another density grid present.
+        for options in ({}, {"grid_id": "inherit"}):
+            request = dict(partitioning_id=part.id, code_tag=code.tag, **options)
+            reply = client.post(url, json={"records": [request]})
+            previous, = reply.json()["ids"]["omitted"]
+            assert db.get(Distributed_Multipoles, previous).grid_id == lisa.grid_hash
+
+        # Each Horton fit should select just its own grid across scalar, list and automatic selectors.
+        db.refresh(weights)
+        fits = []
+        for grid_id in (grid.grid_hash, lisa.grid_hash):
+            fit = ElectrostaticPartitioning(wave_function_id=wfn.id, method="LISA", code_tag=code.tag,
+                                             grid_id=grid_id, status=RecordStatus.succeeded)
+            db.add(fit)
+            db.flush()
+            db.add(ISA_Weights(**{**weights.model_dump(), "id": fit.id}))
+            fits.append(fit)
+        db.commit()
+
+        request = dict(partitioning_id=[fit.id for fit in fits], code_tag=code.tag, max_rank=5)
+        reply = client.post(url, json={"records": [request]})
+        created = reply.json()["ids"]["succeeded"]
+        jobs = [db.get(Distributed_Multipoles, key) for key in created]
+        assert len(jobs) == 2
+        assert {(job.partitioning_id, job.grid_id) for job in jobs} == {(fit.id, fit.grid_id) for fit in fits}
+
+        # Repeating with explicit inheritance must reuse all three jobs.
+        automatic = dict(request, partitioning_id="inherit_all", grid_id="inherit")
+        reply = client.post(url, json={"records": [automatic]})
+        assert sorted(reply.json()["ids"]["omitted"]) == sorted([previous, *created])
+        assert not reply.json()["ids"]["succeeded"]

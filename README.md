@@ -167,13 +167,35 @@ to fit on local atomic grids, or `grid_algorithm: 1` for local numerical moments
 The settings hash includes these choices. The independent DMP and KLD stages
 reuse fitted weights regardless of the native `compute_on_grid` setting.
 
-The `part` client runs the following stages by default.
+The partitioning CLI queues a KLD for each stockholder fit during population,
+including reused fits missing a KLD. It registers the density worker separately
+and sends its `kld_code_tag` at the top level of the population request.
+Direct API callers should supply the same field to queue KLD during population.
+KLD waits (`-5`) for the fit and its ISA weights. Once ready, it becomes
+pending (`-1`). A fit-only client leaves this job queued.
+
+The `part`, `partitioning` and `ElectrostaticPartitioning` clients run the
+following stages by default.
 
 | Method | After the native calculation |
 |---|---|
 | BS-ISA | Distributed_Multipoles followed by KLD |
 | LISA or MBIS | KLD |
 | GDMA | None |
+
+Use `stockholder` or `electrostatic_partitioning_only_stockholder` to exclude
+GDMA. Both names also work for population with stockholder methods. Client
+filters apply to the first table before the server reserves any jobs. Repeating
+a field accepts any listed value. Different fields must all match.
+
+```bash
+# Equivalent selections for all pending stockholder fits.
+qcp_api client -p stockholder --config client.yaml
+qcp_api client -p part --filters part_type__stockholder --config client.yaml
+
+# Select only the two Horton methods. The ORM field for part_type is family.
+qcp_api client -p part --filters family__stockholder method__LISA method__MBIS --config client.yaml
+```
 
 Use `-p part Distributed_Multipoles kld` to request both evaluations explicitly. The registry
 reuses the density only for a matching wavefunction and grid. The density worker
@@ -203,13 +225,15 @@ Replace `GRID_HASH` with the density grid's hash. This option leaves the native
 CamCASP grid unchanged.
 
 To evaluate a saved solution independently, put the following in `dmp.yaml`.
-Replace 12 with the partitioning ID. You can also specify a single grid hash.
+Omitting `grid_id` from a DMP record is equivalent to `grid_id: inherit`.
+For BS-ISA this selects `lisa_default` because its native CamCASP grid cannot
+be used by the density worker. Supply a registered density grid hash to override it.
 
 ```yaml
 records:
-  - partitioning_id: 12
-    grid_id: lisa_default
-    max_rank: 5
+  - partitioning_id: 12  # Replace with the ID of the completed fit.
+    grid_id: inherit     # Use the fit's grid, or lisa_default for BS-ISA.
+    max_rank: 5          # Keep native moments and compute through rank five.
 ```
 
 ```bash
@@ -217,7 +241,7 @@ qcp_api populate -p Distributed_Multipoles --config client.yaml --files dmp.yaml
 qcp_api client -p Distributed_Multipoles --config client.yaml
 ```
 
-Default population and `inherit_all` pair completed stockholder solutions with
+Population without a records file and explicit `grid_id: inherit_all` pair completed stockholder solutions with
 their own checkpoint and compatible density grids. On the original grid, an
 existing native result satisfies the request if you omit `max_rank` or specify
 its exact rank. This includes migrated LISA and MBIS results. For example, to
@@ -225,9 +249,9 @@ request rank five wherever it is missing, use
 
 ```yaml
 records:
-  - partitioning_id: inherit_all
-    grid_id: inherit_all
-    max_rank: 5
+  - partitioning_id: inherit_all  # Select all completed stockholder fits.
+    grid_id: inherit_all          # Cross each fit with every compatible density grid.
+    max_rank: 5                   # Require rank five even for migrated rank-four fits.
 ```
 
 New evaluations default to rank 5. Use explicit parent IDs without
@@ -390,6 +414,28 @@ The population script is called through
 where the properties to add to the database is defined by the ```property``` keyword. 
 The script will then create entries for the tables associated to the property and either fill based on provided files or implicitly by inheriting information from existing tables (e.g. a wave functions can inherit molecular or distributed properties).
 
+
+### Job status and dependencies
+
+| Value | RecordStatus | Meaning |
+|---|---|---|
+| 2 | filled_by_another | Another calculation supplied the result |
+| 1 | succeeded | Calculation completed successfully |
+| 0 | failed | Calculation failed |
+| -1 | pending | Ready to claim |
+| -2 | running | Claimed by a worker |
+| -3 | ressources_unsufficient | Insufficient resources for this job |
+| -4 | no_run_intended | Placeholder with no independent run planned |
+| -5 | waiting_for_parent | A parent is unfinished or required ISA weights are outstanding |
+| -6 | failed_parent | A required parent failed, is absent or is itself missing a prerequisite |
+
+When the server commits a parent change, it rechecks the affected children
+and propagates status changes through their descendants. A failed or missing
+parent takes precedence over unfinished parents. All calculation parents must
+have positive status before the child can run. Only rows in states `-1`, `-5`
+and `-6` participate in this automatic transition. Server startup reconciles
+the queue after offline changes. A worker disappearing leaves its claims at
+`-2` until released or reset.
 
 ### Previewing a reset
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+from orm_import.qcAPI_database import RecordStatus
 from shlex import join
 
 from . import *
@@ -31,7 +32,7 @@ def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, 
     iso_dens_vals=[ record[isod_key] ]
     assert spac_key in record.keys()
     grid_spacings=[ record[spac_key] ]
-    converged=0
+    converged = RecordStatus.failed
     run_data=None
     # Run the configured surface script with its own runtime defaults.
     if tracker.no_error:
@@ -77,7 +78,7 @@ def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, 
 
 
             record['spacing']=the_spacing
-            record['status']=1
+            record['status'] = RecordStatus.succeeded
             record['num_faces']=num_faces
             record['num_vertices']=num_vertices
 
@@ -90,7 +91,7 @@ def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, 
                 working_directory=working_directory,
                 files_to_store=files_to_store,
             ))
-            converged=1
+            converged = RecordStatus.succeeded
         except Exception as ex:
             tracker.add_error(ex)
 

@@ -1,5 +1,6 @@
 """Plan SQLite schema updates and apply supported migrations atomically."""
 
+from orm_import.qcAPI_database import RecordStatus
 from contextlib import closing
 import json
 from math import comb
@@ -198,14 +199,14 @@ def restore_moments(connection, columns):
             wfn, grid, tag, stamp = connection.execute(
                 "SELECT wave_function_id,grid_id,code_tag,timestamp FROM electrostatic_partitioning WHERE id=?",
                 (parent,)).fetchone()
-            row.update(status=1, side_result_from=f"ElectrostaticPartitioning%{parent}", grid_id=grid,
+            row.update(status=RecordStatus.succeeded, side_result_from=f"ElectrostaticPartitioning%{parent}", grid_id=grid,
                        wave_function_id=wfn, code_tag=tag, timestamp=stamp, max_rank=max(json.loads(row["ranks"])))
         elif job is not None:
             fields = connection.execute(
                 "SELECT wave_function_id,grid_id,code_tag,timestamp,max_rank,partitioning_id,status "
                 "FROM dmp_calculation WHERE id=?", (job,)).fetchone()
             wfn, grid, tag, stamp, rank, parent, status = fields
-            if (grid, parent, status) != (row["grid_id"], row["partitioning_id"], 1):
+            if (grid, parent, status) != (row["grid_id"], row["partitioning_id"], RecordStatus.succeeded):
                 raise ValueError(f"Inconsistent source for multipole result {row['id']}")
             row.update(status=status, side_result_from="none", wave_function_id=wfn,
                        code_tag=tag, timestamp=stamp, max_rank=rank)

@@ -5,7 +5,7 @@ from typing import List
 
 from util.import_helper import val_call
 
-from orm_import.utils import get_object_for_tag
+from orm_import.utils import get_job_for_tag
 from server_external.populate.examples import population_example
 
 from .wrapper import add_client_args, add_property_arg, process_argv, process_client_args, get_property_args
@@ -32,7 +32,8 @@ def main(argv:List[str]|Namespace):
     args=par.parse_args(argv)
     # Use the same property for the example, producer checks and submission.
     try:
-        model = get_object_for_tag(get_property_args(args))
+        name = get_property_args(args)
+        model = get_job_for_tag(name).model
         if args.example:
             example = population_example(model)
             print(example, end="")
@@ -56,7 +57,7 @@ def main(argv:List[str]|Namespace):
     basis=args.basis
     do_test=args.test
 
-    main_internal(filenames, address, config_file, model, method, basis, do_test=do_test, force=args.force)
+    main_internal(filenames, address, config_file, name, method, basis, do_test=do_test, force=args.force)
 
 if __name__ == "__main__":
     main()

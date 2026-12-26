@@ -5,6 +5,7 @@
 from shlex import join
 
 from . import *
+from orm_import.qcAPI_database import RecordStatus
 from util.environment import file
 from qcp_global_utils.shell_processes.execution import  run_shell_command
 
@@ -51,7 +52,7 @@ def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker
     record_id=record['id']
     grid_fis=[surface_file]
 
-    converged=0
+    converged = RecordStatus.failed
     run_data=None
 
     tracker,work_dir, dens_file, grid_fis=setup_environment(tracker, record_id, worker_id, fchk_file, grid_fis )
@@ -129,7 +130,7 @@ def run_esp_surf(python_exc, script_exc, fchk_file, surface_file, record, worker
                     DNS_ESP_SRF_Stats.__name__: stats
                 },
             )
-            converged=1
+            converged = RecordStatus.succeeded
         except Exception as ex:
             if do_test:
                 raise Exception(f"Error in recovering results: {str(ex)}")

@@ -330,7 +330,7 @@ def run_stage(job):
     missing = [tag for tag in job.requires if tag not in completed]
     assert not missing, f"{job.tag} requires completed stages: {', '.join(missing)}"
     require_workers(job.workflow.workers, job.worker)
-    if job.client_property == "part":
+    if job.expects_kld:
         require_workers(job.workflow.workers, "qcp_dens")
 
     # Publish the tag only after the populated job succeeds and its outputs pass.
@@ -389,7 +389,7 @@ def complete_cascade_fixture(address, compound, wfn, partition_id):
                                  files={"file": ("fixture.bin", b"test fixture")}, timeout=10)
         response.raise_for_status()
     summary = {"id": job["id"], "messages": "fixture", "warnings": "", "errors": "", "machine": "localhost"}
-    response = requests.put(f"{address}/fill/{table}/{worker}", json={"main_record": {**job, "status": 1},
+    response = requests.put(f"{address}/fill/{table}/{worker}", json={"main_record": {**job, "status": RecordStatus.succeeded},
                             "sub_entries": {f"{table}_Run_Summary": summary}}, timeout=10)
     assert response.ok, response.text
 

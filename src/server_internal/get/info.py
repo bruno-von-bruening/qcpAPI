@@ -22,11 +22,8 @@ def info_functions(app, SessionDep):
 
             # Count rows by status without looking up their primary keys.
             the_object = get_object_for_tag(object)
-            records = filter_db(session, the_object, filter_args={})
-            counts = {
-                name: sum(1 for record in records if record.status == status)
-                for name, status in RecordStatus.to_dict().items()
-            }
+            totals = dict(session.exec(select(the_object.status, func.count()).group_by(the_object.status)).all())
+            counts = {status.name: totals.get(status, 0) for status in RecordStatus}
 
             # Count workers active within the delay window.
             num_active_workers = session.exec(

@@ -201,7 +201,7 @@ def selected_ids(address, chain, record_ids, size) -> Iterator[list[str | int] |
 
 
 def iter_job_batches(
-    address, chain, commands, method, record_ids, size,
+    address, chain, commands, method, record_ids, size, filters=None,
 ) -> Iterator[tuple[JobSelection, dict[str, None]]]:
     """Yield claims and warnings until the queue or requested IDs run out."""
     # Resolve each surface producer once per client.
@@ -217,13 +217,13 @@ def iter_job_batches(
     resume_surfaces = len(chain) > 1 and chain[0] in SURFACE_WORKERS
     for ids in selected_ids(address, chain, record_ids, size):
         with capture_job_warnings() as messages:
-            jobs = claim(address, chain[0], size, ids=ids, method=claim_method)
+            jobs = claim(address, chain[0], size, ids=ids, method=claim_method, filters=filters)
             if not jobs and ids is None:
                 return
 
             # Completed meshes can still have pending maps.
-            if jobs or resume_surfaces:
-                yield (jobs, ids, tags), messages
+            if jobs or (resume_surfaces and not filters):
+                yield (jobs, None if filters else ids, tags), messages
 
 
 class JobGroup:

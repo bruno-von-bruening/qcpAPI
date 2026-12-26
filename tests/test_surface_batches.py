@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine, select
 
 from orm_import.database_declaration import Code, Compound, Conformation, ISD_SRF, Wave_Function
-from orm_import.qcAPI_database import Worker
+from orm_import.qcAPI_database import RecordStatus, Worker
 from qcpAPI.bin import client
 from server_external.client.push_results.batch import UploadQueue
 from server_external.launch_server import app_setup
@@ -39,7 +39,8 @@ def test_claim_release_and_resume(tmp_path, monkeypatch):
         code = Code(code="fixture", reported_version="1")
         compound = Compound(inchikey="helium", elements=["He"], bonds=[])
         conf = Conformation(compound_id=compound.inchikey, elements=["He"], coordinates=[[0, 0, 0]])
-        wfn = Wave_Function(method="hf", basis="sto-3g", conformation_id=conf.id, code_tag=code.tag)
+        wfn = Wave_Function(method="hf", basis="sto-3g", conformation_id=conf.id, code_tag=code.tag,
+                            status=RecordStatus.succeeded)
         session.add_all([code, compound, conf, wfn])
         session.flush()
         for index in range(1, 4):

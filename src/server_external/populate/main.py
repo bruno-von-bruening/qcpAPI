@@ -1,4 +1,5 @@
-from util.producers import Producer, choose_partition_code
+from util.producers import PartitionMethod, Producer, choose_partition_code, partition_method
+from orm_import.utils import get_job_for_tag
 from pydantic import ConfigDict
 
 from . import *
@@ -92,22 +93,25 @@ def build_job_payload(content, method, basis):
     return {"records": [row.copy() for row in records]}
 
 
-def fill_job_code_tags(payload, prop, address, config, method):
+def fill_job_code_tags(payload, selection, address, config, method):
     """Fill missing code_tag fields with the registered producer's tag, in place."""
     from server_external.client.util import PROPERTY_WORKERS, get_python_exc_and_script
     from util.code_version import populate_code_tag
     from util.dependency_envo import check_dependencies
 
-    # Explicit tags need no local executable.
+    # Validate the selection even when an explicit tag skips producer lookup.
+    prop = selection.model
     by_producer = {}
     for inputs in payload.get("records", [payload]):
+        requested_method = inputs.get("method") or method
+        selection.validate_method(requested_method)
         if inputs.get("code_tag"):
             continue
 
         producer = PROPERTY_WORKERS[prop][0]
         # A mixed request can include CamCASP (DMA, BS-ISA) and Horton (LISA, MBIS) fits.
         if prop is ElectrostaticPartitioning:
-            producer = choose_partition_code(inputs.get("method") or method or "")
+            producer = choose_partition_code(requested_method or "")
         by_producer.setdefault(producer, []).append(inputs)
 
     # Check and register only the producers used by this request.
@@ -117,6 +121,14 @@ def fill_job_code_tags(payload, prop, address, config, method):
         tag = populate_code_tag(address, command)
         for inputs in records:
             inputs["code_tag"] = tag
+
+    # KLD has its own producer, even when the fit comes from CamCASP.
+    if prop is ElectrostaticPartitioning and any(
+        partition_method(row.get("method") or method or "") != PartitionMethod.GDMA
+        for row in payload.get("records", [payload])
+    ):
+        command = get_python_exc_and_script(config, Producer.DENSITY)
+        payload["kld_code_tag"] = populate_code_tag(address, command)
 
 
 @val_call
@@ -134,14 +146,14 @@ def main(
     geometry files and may require a separate request to create parent compounds.
     The remaining table-specific branches prepare arguments for the shared POST.
     """
-    if isinstance(prop, str):
-        prop=get_object_for_tag(prop)
+    selection = get_job_for_tag(prop)
+    prop = selection.model
 
     # Models with job_key() expose the unique job columns used by the shared population routine.
     if hasattr(prop, "job_key"):
         content = process_arguments(filenames)[0] if filenames else None
         payload = build_job_payload(content, method, basis)
-        fill_job_code_tags(payload, prop, address, config_file, method)
+        fill_job_code_tags(payload, selection, address, config_file, method)
         return post_populate(f"{address}/populate/{prop.__name__}?force={str(force).lower()}", json=payload)
     if prop.__name__ == "grid_setup":
         batches = [process_arguments([name])[0] for name in filenames] or [{}]

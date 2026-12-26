@@ -66,14 +66,14 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
                 if lead:
                     if prev_record is None:
                         raise HTTPException(status_code=HTTPStatus.CONFLICT, detail="Record does not exist")
-                    if prev_record.status == 1:
+                    if prev_record.status == RecordStatus.succeeded:
                         raise HTTPException(status_code=HTTPStatus.NO_CONTENT, detail="Record already converged")
             except HTTPException as ex: raise ex
             except Exception as ex: my_exception(f"Problem in finding previous record for {the_object.__name__}",ex)
 
             try:
                 if 'status' in entry.keys():
-                    fill=( entry['status']==1 )
+                    fill=( entry['status'] == RecordStatus.succeeded )
                 else: fill=False
                 record=the_object(**entry, fill=fill)
                 # Normalize JSON-backed moment fields before SQLAlchemy persists them.
