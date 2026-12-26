@@ -1,4 +1,11 @@
 
+from codecs import getincrementaldecoder
+from email.message import Message
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import httpx
+
 from . import *
 
 from util.http_util import pdtc_address, pdtc_address_tollerant
@@ -11,65 +18,39 @@ from orm_import.utils import get_object_for_tag
 def get_file(address: pdtc_address, object:str ,id: str|int, drop_name: str=None, binary:bool|None=None) -> file:
 
     
-    the_object=object
-    if drop_name is None:
-        drop_name=f"{object}_{id}"
-    
-    request_code=f"{address}/get_file/{the_object}?ids={id}"
-    response=requests.get(request_code)
-    status_code=response.status_code
-    if status_code!=HTTPStatus.OK:
-        raise Exception(f"{status_code}: {response.text}")
+    # Resolve the original suffix while retaining the caller's destination name.
+    url = f"{address}/get_file/{object}"
+    with requests.get(url, params={"ids": id}, stream=True, timeout=300) as response:
+        response.raise_for_status()
+        headers = Message()
+        headers["Content-Disposition"] = response.headers["content-disposition"]
+        filename = Path(headers.get_filename() or "").name
+        suffix = filename.partition(".")[2]
+        if not suffix:
+            raise ValueError(f"File name without extension: {filename}")
+        destination = Path(drop_name or f"{object}_{id}")
+        extension = filename.rsplit(".", 1)[1].lower()
+        if not destination.suffix:
+            destination = Path(f"{destination}.{suffix}")
+        elif destination.suffix[1:].lower() != extension:
+            raise ValueError(f"File extension mismatch for {destination} and {filename}")
 
-    # Get name of file
-    try:
-        d = response.headers['content-disposition']
-        fname = re.findall("filename=(.+)", d)[0].strip('\'').strip('\"')
-    except Exception as ex: raise Exception(f"Cannot get filename from response: {ex}")
+        # Preserve text validation across chunk boundaries and publish only complete files.
+        validate_text = extension not in {"gz", "xz"} if binary is None else binary
+        decoder = getincrementaldecoder("utf-8")() if validate_text else None
+        with TemporaryDirectory(dir=destination.parent) as temp:
+            path = Path(temp) / "download"
+            with path.open("wb") as target:
+                for chunk in response.iter_content(1024 * 1024):
+                    if decoder:
+                        decoder.decode(chunk)
+                    target.write(chunk)
+                if decoder:
+                    decoder.decode(b"", final=True)
+            path.replace(destination)
+    return str(destination)
 
-    # Get the extension of the file and if provided filename has an extension verify that they are identical
-    try:
-        def get_extension(fname):
-            ext=fname.split('.')
-            assert len(ext)>1, f"File name without extension {fname}!: {ext}"
-            ext=ext[-1]
-            return ext
-        extension=get_extension(fname)
-        #assert extension.upper() in ['JSON','YAML'], extension
-        if len(os.path.basename(drop_name).split('.'))>1:
-            provided_extension=get_extension(drop_name)
-            assert extension.upper()==provided_extension.upper(), f"Extension of file found on database and provided output file disagree: databse_extension={extension} provided_extension={provided_extension}"
-        else:
-            drop_name='.'.join(
-                [drop_name]+fname.split('.')[1:]
-            )
-    except Exception as ex: raise Exception(f"Problem in processing extension: {ex}")
-    
-    #raise Exception(response.content)
 
-    if binary is None:
-        if extension.lower() in ['json','mom','yaml','fchk','pol']: do_decode=True
-        elif extension.lower() in ['gz','xz']: do_decode=False
-        else:
-            default_decode=True
-            print(f"Do not know if extension {extension} should be interpreted as binary or not choosing {default_decode}")
-            do_decode=default_decode
-    else:
-        do_decode=binary
-    
-    try:
-        content=response.content
-        if do_decode: 
-            content=content.decode()
-            edit_code='w'
-        else:
-            edit_code='wb'
-        with open(drop_name,edit_code) as wr:
-            wr.write(content)
-    except Exception as ex: raise Exception(f"Probelm in processing file from content: {ex}")
-
-    return drop_name
-    
 @validate_call
 def get_row(
     address: pdtc_address, 
@@ -138,39 +119,16 @@ def upload_file(
 
     url=f"{srv_address}/upload_file/{table.__name__}/{id}"
 
-    # Post the files
-    with open(file,'rb') as rd:
-        files={"file": (rd.name, rd, "multipart/form-data")}
-        try:
-            response=requests.post(url=url, files=files)
-            error=None
-        except requests.exceptions.Timeout as ex:
-            error=f"Timeout of posting file {files}."
-            
-
-    if not error:
-        status_code=response.status_code
-        if status_code == HTTPStatus.OK: # desired
-            message, error = get_message_and_error(response)
-            print(
-                f"UPLOADED FILE with basename: \'{os.path.basename(file)}\'"+ 
-                # (' No message' if message is None else '') +
-                # (' No errors' if error is None else '') +
-                (f"\n  Message={message}" if message else "") +
-                (f"\n  Error={error}" if error else "")
-            )   
-            error=None
-        #elif status_code == HTTPStatus.NO_CONTENT:
-        #    print(f"Record already converged:\n Will not update record and proceed to next task.")
-        #    error=None
-        elif status_code == HTTPStatus.INTERNAL_SERVER_ERROR:
-            error=f"Error in processing"
-        elif status_code == HTTPStatus.UNPROCESSABLE_ENTITY: # error in function definition
-            error= f"Bad communication with function (check function argument)"
-        else:
-            error= f"Undescribed error"
-
-    if not error is None:
-        raise Exception(f"Error updating record ({url}) with code {status_code}: {error}\n{response.text}")
-    elif delete_old:
-        run_shell_command(f"rm {file}")
+    # Stream multipart data from disk instead of buffering the full upload.
+    with open(file, "rb") as source:
+        files = {"file": (Path(file).name, source, "application/octet-stream")}
+        response = httpx.post(url, files=files, timeout=300)
+    response.raise_for_status()
+    message, error = get_message_and_error(response)
+    if error is not None:
+        raise Exception(f"Error updating record ({url}) with code {response.status_code}: {error}\n{response.text}")
+    print(f"Uploaded {Path(file).name}")
+    if message:
+        print(message)
+    if delete_old:
+        Path(file).unlink()

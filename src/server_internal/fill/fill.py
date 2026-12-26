@@ -2,6 +2,7 @@ from .. import *
 import uuid
 from pathlib import Path
 
+from .uploads import stage_uploads
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.result_provenance import record_result_version
 from orm_import.qcAPI_database import File_Model
@@ -196,61 +197,7 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
     except Exception as ex:
         session.rollback()
         my_exception(f"Could not execute {wrapper_gen_fill}:",ex)
-@val_call
-def upload_file_ext(storage_info,file, the_model, id):
-    # where to drop (put info into extend_app of this function -> storage_info
-    # drop_path=generate_drop_path(**storage_info)
 
-    def make_drop_directory(storage_info, the_model) -> Tuple[str,str]:
-        root_directory=storage_info.storage_root_directory
-
-        is_run_data= ( the_model.__name__.lower().endswith('run_data') )
-        container='run_data' if is_run_data else 'files'
-
-        lower_path=(container,the_model.__name__)
-
-        # Check if there or make directory
-        total_path=root_directory
-        for member in lower_path:
-            # If the directory to store in does not exist raise an error. This mistake could mean something else is wrong.
-            assert os.path.isdir(total_path), f"Directory that you requested to store in does not exist (do not create automatically for safety):\n{total_path}"
-            new_path=os.path.join(total_path,member)
-            if not os.path.isdir(new_path):
-                os.mkdir(new_path)
-            total_path=new_path
-        
-        return root_directory, os.path.join(*lower_path)
-            
-    def make_file_name(file, the_model, id):
-        base=os.path.basename( file.filename )
-        extensions=base.split('.')
-        assert len(extensions)>1, f"No file extension in {base} (from {file.filename})"
-        ext='.'.join(extensions[1:])
-
-        file_name=f"{the_model.__name__}_id-{id}"+'.'+ext
-        return file_name
-    def drop_file(file: UploadFile, drop_path, file_name=None):
-        contents = file.file.read()
-        if file_name is None: file_name=os.path.basename(file.filename)
-        new_file=os.path.join(drop_path, file_name)
-        with open(new_file, 'wb') as wrb:
-            wrb.write(contents)
-        return new_file
-
-    drop_root,drop_sub_path=make_drop_directory(storage_info, the_model)
-    drop_path=os.path.join(drop_root, drop_sub_path)
-    file_name=make_file_name(file, the_model, id)
-
-    the_file=drop_file(file, drop_path, file_name=file_name)
-
-    # Pack the results and return
-    file_model=the_model(
-        path_to_container=drop_root,
-        path_in_container=drop_sub_path,
-        file_name=os.path.basename(the_file),
-    )
-    setattr(file_model, get_primary_key_name(the_model), id)
-    return file_model
 
 from util.config import qcAPI_storage_info
 def add_upload_functions(app, SessionDep,
@@ -259,7 +206,7 @@ def add_upload_functions(app, SessionDep,
     """ Http requests to be added to app """
 
     @app.put("/fill/{property}/{worker_id}")
-    async def fill(
+    def fill(
         data: dict, 
         worker_id: str, 
         property: str, 
@@ -305,6 +252,8 @@ def add_upload_functions(app, SessionDep,
                     entry = KLD.model_validate(entry).model_dump(mode="json")
                 except ValueError as ex:
                     raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(ex)) from ex
+            # Serialize ownership checks and the result update with concurrent claims.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             tracker=wrapper_gen_fill(entry, session, worker_id, property, tracker,
                                      request.app.state.version_key, sub_entries=sub_entries)
 
@@ -316,7 +265,7 @@ def add_upload_functions(app, SessionDep,
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Failed request: {analyse_exception(ex)}")
     @app.post("/kill_worker/{worker_id}")
-    async def kill_worker(
+    def kill_worker(
         worker_id: str,
         session: SessionDep, request: Request,
     ):
@@ -331,7 +280,7 @@ def add_upload_functions(app, SessionDep,
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Failed request: {analyse_exception(ex)}")
     @app.post("/upload_file/{the_property}/{id}")
-    async def upload_file(
+    def upload_file(
         the_property: str, 
         id: str,
         session: SessionDep, request: Request,
@@ -344,26 +293,11 @@ def add_upload_functions(app, SessionDep,
             the_model=get_object_for_tag(the_property)
             assert issubclass( the_model, File_Model ), f"{the_model} is not a subclass of {File_Model}"
 
-            try:
-                # Hold the SQLite write lock while writing the file and publishing its row.
+            # Copy the body before reserving SQLite's single writer.
+            with stage_uploads(storage_info, [file]) as staged:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                new_record=upload_file_ext(storage_info, file, the_model, id)
-            except Exception as ex: my_exception(f"Could not create the file", ex)
-            finally: file.file.close()
-
-            # Ideally this should include the deletion of the previous file, this would require a routine that could just be done by
-            # - prev_record.delete
-            try:
-                #new_record.timestamp = datetime.datetime.now().timestamp()
-                prev_record = session.get(the_model, id)
-                if prev_record is not None:
-                    update_record(session, prev_record, new_record)
-                    # In case the old file had a different name delete it!
-                    if os.path.realpath(prev_record.realpath)!=os.path.realpath(new_record.realpath):
-                        prev_record.delete_file()
-                else:
-                    create_record(session, new_record)
-            except Exception as ex: my_exception(f"Could not update the database", ex)
+                session.merge(staged[0].publish(the_model, id))
+                session.commit()
 
             return tracker.dump()
         except HTTPException as ex:

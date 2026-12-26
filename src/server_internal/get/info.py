@@ -6,13 +6,13 @@ def info_functions(app, SessionDep):
 
     # Root function some info when calling the server
     @app.get("/")
-    async def root(
+    def root(
         session: SessionDep,
     ):
         return {'message': 'qcAPI server is running'}
         
     @app.get("/info/{object}")
-    async def info(
+    def info(
         object : str ,
         session: SessionDep,
     ):

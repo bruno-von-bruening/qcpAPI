@@ -10,6 +10,7 @@ from warnings import warn
 
 from util.import_helper import val_call
 from server_external.launch_server import main as main_internal, make_auto_config_file, DEFAULT_CONFIG_FILE
+from util.config import DEFAULT_SERVER_THREADS
 
 from .wrapper import add_client_args, add_property_arg, process_argv, process_client_args, get_property_args
 
@@ -31,6 +32,8 @@ def main(argv:List[str]|Namespace):
     par=add_client_args(par, require_config=False)
 
     adar=par.add_argument
+    adar("--max-threads", "--num_threads", "-n", type=int,
+         help=f"Override max_threads for the server request pool (default {DEFAULT_SERVER_THREADS})")
     adar(
         '--edit','-e', action='store_true', help=f"Edit the config file with the default editor (if --config is not provided, will edit the auto-generated config file)", default=False
     )
@@ -40,6 +43,8 @@ def main(argv:List[str]|Namespace):
     
     # Parse arguments
     args=par.parse_args(argv)
+    if args.max_threads is not None and args.max_threads < 1:
+        par.error("--max-threads must be positive")
     address, config_file=process_client_args(args, require_config=False, server_running=False)
     edit=args.edit
     do_run=args.run
@@ -73,7 +78,7 @@ def main(argv:List[str]|Namespace):
         if not do_run:
             my_exit(f"No config file provided. Created a template config file at {config_file}. Please edit it and run again.")
 
-    main_internal(config_file)
+    main_internal(config_file, max_threads=args.max_threads)
 
 if __name__=='__main__':
     main()

@@ -81,7 +81,7 @@ def populate_main(
 def populate_functions(app, SessionDep): 
 
     @app.post("/populate/{object}")
-    async def do_populate(
+    def do_populate(
         object: str,
         session: SessionDep,
         ids: List[str|int|Literal['all']|None]=Query(None),

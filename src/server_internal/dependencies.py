@@ -10,6 +10,7 @@ from sqlalchemy import and_, case, exists, inspect, or_, update
 from orm_import.database_declaration import Distributed_Multipoles, ISA_Weights, KLD, Molecular_Polarizability
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.utils import object_mapper
+from .timing import cascade_finished
 
 
 QUEUED = (RecordStatus.pending, RecordStatus.waiting_for_parent, RecordStatus.failed_parent)
@@ -102,6 +103,7 @@ def refresh_dependencies(connection, changed=None):
         if keys and changed is not None:
             changed.setdefault(table, set()).update(keys)
     elapsed = perf_counter() - started
+    cascade_finished(elapsed)
     log.debug("Dependency update changed %d jobs in %.2f ms", count, elapsed * 1000)
     return count
 

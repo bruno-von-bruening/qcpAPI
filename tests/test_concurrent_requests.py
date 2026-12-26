@@ -1,0 +1,157 @@
+"""Exercise simultaneous HTTP requests against a file-backed SQLite queue."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier, Event
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import Session, create_engine
+
+from orm_import.database_declaration import Code, Compound, Conformation, ISD_SRF, Wave_Function
+from orm_import.qcAPI_database import RecordStatus
+from server_external.launch_server import app_setup
+from server_internal.fill import uploads
+from server_internal.populate import populate
+from util.config import qcAPI_storage_info
+
+
+@pytest.fixture
+def queue(tmp_path):
+    # Use distinct database connections so the requests compete for a real SQLite lock.
+    path = tmp_path / "jobs.db"
+    app = app_setup(path, qcAPI_storage_info(storage_root_directory=str(tmp_path)))
+    engine = create_engine(f"sqlite:///{path}")
+    try:
+        with TestClient(app) as api, Session(engine) as db:
+            code = Code(code="fixture", reported_version="1")
+            compound = Compound(inchikey="helium", elements=["He"], bonds=[])
+            geom = Conformation(compound_id=compound.inchikey, elements=["He"], coordinates=[[0, 0, 0]])
+            wfn = Wave_Function(method="hf", basis="sto-3g", conformation_id=geom.id,
+                                code_tag=code.tag, status=RecordStatus.succeeded)
+            db.add_all([code, compound, geom, wfn])
+            db.flush()
+            inputs = dict(wave_function_id=wfn.id, code_tag=code.tag)
+            db.add_all(ISD_SRF(id=i, spacing=i / 10, **inputs) for i in range(1, 5))
+            db.commit()
+            yield api, engine, inputs
+    finally:
+        engine.dispose()
+
+
+def test_simultaneous_claims(queue):
+    api, _, _ = queue
+    start = Barrier(8, timeout=10)
+
+    def claim(index):
+        # Both endpoints compete for the same four jobs.
+        start.wait()
+        if index % 2:
+            reply = api.get("/get_next/ISD_SRF")
+            reply.raise_for_status()
+            return [] if reply.status_code == 204 else [reply.json()]
+        reply = api.post("/job_batch/claim/ISD_SRF?limit=1", json={})
+        reply.raise_for_status()
+        return reply.json()
+
+    with ThreadPoolExecutor(max_workers=8) as clients:
+        jobs = [job for result in clients.map(claim, range(8)) for job in result]
+    assert sorted(job["record"]["id"] for job in jobs) == [1, 2, 3, 4]
+    assert len({job["worker_id"] for job in jobs}) == 4
+
+
+def test_info_while_population_waits_for_writer(queue, monkeypatch):
+    api, engine, inputs = queue
+    started = Event()
+    populate_main = populate.populate_main
+
+    def observed_population(*args, **kwargs):
+        started.set()
+        return populate_main(*args, **kwargs)
+
+    # Hold a reserved lock, which permits reads but delays the second writer.
+    monkeypatch.setattr(populate, "populate_main", observed_population)
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        with engine.begin() as writer:
+            writer.exec_driver_sql("BEGIN IMMEDIATE")
+            payload = {"records": [dict(method="MBIS", **inputs)]}
+            population = clients.submit(api.post, "/populate/ElectrostaticPartitioning", json=payload)
+            assert started.wait(timeout=5)
+
+            # Check ordering rather than an absolute response-time target.
+            info = clients.submit(api.get, "/info/ISD_SRF").result(timeout=3)
+            assert info.json()["pending"] == 4
+            assert not population.done()
+        assert population.result(timeout=5).is_success
+
+
+def test_slow_upload_does_not_block_claim(queue, monkeypatch, tmp_path):
+    api, _, inputs = queue
+    copying, resume = Event(), Event()
+    copy = uploads.copyfileobj
+
+    def pause(source, target, length):
+        copying.set()
+        assert resume.wait(timeout=8)
+        copy(source, target, length)
+
+    # Hold a multi-chunk upload midway through staging. A claim still needs the writer.
+    monkeypatch.setattr(uploads, "copyfileobj", pause)
+    url = f"/upload_file/FCHK_File/{inputs['wave_function_id']}"
+    content = b"checkpoint" * 250000
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        upload = clients.submit(api.post, url, files={"file": ("sample.fchk", content)})
+        try:
+            assert copying.wait(timeout=5)
+            claim = clients.submit(api.post, "/job_batch/claim/ISD_SRF?limit=1", json={})
+            assert len(claim.result(timeout=3).json()) == 1
+        finally:
+            resume.set()
+        assert upload.result(timeout=5).is_success
+
+    # Verify the original bytes, staging cleanup and the separate server-side copy timing.
+    result = api.get("/get_file/FCHK_File", params={"ids": inputs["wave_function_id"]})
+    assert result.content == content
+    assert not list((tmp_path / "files").glob(".upload-*"))
+    stats = api.get("/timings").json()["routes"]["POST /upload_file/FCHK_File"]
+    assert stats["ms"]["stage_files"]["mean"] > 0
+
+
+def test_failed_replacement_preserves_original(tmp_path):
+    from io import BytesIO
+    from fastapi import UploadFile
+    from orm_import.database_declaration import FCHK_File
+
+    # A rejected database update must remove only the newly published file.
+    storage = qcAPI_storage_info(storage_root_directory=str(tmp_path))
+    with uploads.stage_uploads(storage, [UploadFile(BytesIO(b"first"), filename="w.fchk")]) as files:
+        original = Path(files[0].publish(FCHK_File, "w").realpath)
+    with pytest.raises(RuntimeError, match="rollback"):
+        with uploads.stage_uploads(storage, [UploadFile(BytesIO(b"second"), filename="w.fchk")]) as files:
+            replacement = Path(files[0].publish(FCHK_File, "w").realpath)
+            assert replacement.read_bytes() == b"second"
+            raise RuntimeError("rollback")
+    assert original.read_bytes() == b"first"
+    assert not replacement.exists()
+
+
+def test_streamed_download_replaces_only_complete_files(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    import requests
+    from receiver.get_request import get_file
+
+    # Split a UTF-8 character between chunks to exercise incremental validation.
+    response = Mock(headers={"content-disposition": 'attachment; filename="input.fchk"'})
+    response.iter_content.return_value = [b"test \xc3", b"\xa9"]
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: nullcontext(response))
+    name = str(tmp_path / "input")
+    download = get_file.raw_function
+    path = Path(download("http://testserver", "FCHK_File", "key", drop_name=name))
+    assert path.read_text() == "test é"
+
+    # A truncated second download must leave the first one readable.
+    response.iter_content.return_value = [b"partial \xc3"]
+    with pytest.raises(UnicodeDecodeError):
+        download("http://testserver", "FCHK_File", "key", drop_name=name)
+    assert path.read_text() == "test é"

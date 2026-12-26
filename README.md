@@ -355,6 +355,8 @@ With the configs setup the server can be started as:
   qcp_api run -e # This will generate a example of the config the server need in the following and opens editor
   mv auto_config.yaml config.yaml # move this example 
   qcp_api run -c config.yaml
+  # Override the server's max_threads setting for this run.
+  qcp_api run -c config.yaml --max-threads 8
 ```
 
 Request a restart of a running server with `qcp_api restart -c config.yaml`.
@@ -436,6 +438,34 @@ have positive status before the child can run. Only rows in states `-1`, `-5`
 and `-6` participate in this automatic transition. Server startup reconciles
 the queue after offline changes. A worker disappearing leaves its claims at
 `-2` until released or reset.
+
+### Request timings
+
+The server runs blocking database routes in FastAPI's thread pool. Set
+`max_threads` in the server YAML (default 4) or pass `--max-threads`.
+This limits concurrent pool work. Scientific worker settings are independent. Each
+request has its own SQLModel session. SQLite still permits one writer at a
+time. Keep a single server process and run schema maintenance with workers
+stopped. No change to SQLite's journal mode is required.
+
+Run `curl http://127.0.0.1:8000/timings` to see the current minute and the
+previous 59 minutes, grouped by HTTP method, route and model. Each server
+process keeps its own counters in memory and starts fresh on restart.
+
+Each group reports request and error counts, bytes received and sent, SQL
+statement count and the mean, root mean square and maximum duration in
+milliseconds for each phase. Total time starts when the ASGI app receives
+the request. Dispatch measures time to database session setup excluding body
+reads. Receive and send measure time in the ASGI stream calls. Execute covers
+the remaining time. SQL, SQLite `BEGIN IMMEDIATE` and dependency cascade
+times overlap these phases. Upstream queuing and client network time are
+outside the measurement.
+
+Uploads stream from the client. The server copies each result to a private
+staging directory before acquiring the SQLite writer. The `stage_files` timing
+measures this copy within execution. Replacement uploads use a fresh path so
+an existing download or a linked side result can still read the old file.
+Earlier files can therefore remain on disk after a rerun.
 
 ### Previewing a reset
 

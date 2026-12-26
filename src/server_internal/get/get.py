@@ -8,7 +8,7 @@ from orm_import.qcAPI_database import File_Model
 def get_functions(app, SessionDep):
 
     @app.get("/get/{object}")
-    async def get(
+    def get(
         session     : SessionDep,
         object      : str,
         links       : List[str]=Query([]),
@@ -74,10 +74,11 @@ def get_functions(app, SessionDep):
         except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Problem in returning data: {analyse_exception(ex)}")
 
     @app.get("/get_status/{property}/{id}")
-    async def get_status(id: str, property: str, session: SessionDep, worker_id: str = None):
+    def get_status(id: str, property: str, session: SessionDep, worker_id: str = None):
         try:
             if worker_id is not None:
                 # update worker timestamp
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 worker = session.get(Worker, uuid.UUID(worker_id))
                 if worker is not None:
                     worker.timestamp = datetime.datetime.now().timestamp()
@@ -91,7 +92,7 @@ def get_functions(app, SessionDep):
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, analyse_exception(ex))
 
     @app.get("/get_next/{property}")
-    async def get_next(
+    def get_next(
         session: SessionDep, 
         request: Request,
         property: str,
@@ -115,7 +116,7 @@ def get_functions(app, SessionDep):
         except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, detail=f"Could not return results: {analyse_exception(ex)}")
     
     @app.get("/get_file/{file_type}")
-    async def get_file( session: SessionDep,
+    def get_file( session: SessionDep,
         file_type:str,
         ids: List[str|int]=Query([]),
     ) -> file_response:
@@ -151,9 +152,11 @@ def get_functions(app, SessionDep):
             
         if len(files) == 0:
             raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, f"No file found for ids={ids}")
-        else:
-            try:
-                return [ file_response(file) for file in files ][0]
-            except Exception as ex: my_exception(f"Error when trying to return files:", ex)
+
+        try:
+            # A slow download should not occupy a database connection.
+            session.close()
+            return file_response(files[0])
+        except Exception as ex: my_exception(f"Error when trying to return files:", ex)
     
     return app

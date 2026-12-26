@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from uuid import UUID
 
-import requests
+import httpx
 from sqlmodel import SQLModel
 from orm_import.qcAPI_database import RecordStatus
 
@@ -86,9 +86,10 @@ class UploadQueue:
                     path = directory / Path(name).name
                     files.append(("files", (path.name, stack.enter_context(path.open("rb")))))
 
+            # HTTPX streams the open files without assembling a batch-sized request body.
             # A failed request leaves the whole queue available for an idempotent retry.
             files.append(("manifest", ("batch.json", json.dumps(claims), "application/json")))
-            response = requests.post(f"{address}/job_batch/submit", files=files, timeout=300)
+            response = httpx.post(f"{address}/job_batch/submit", files=files, timeout=300)
             response.raise_for_status()
             return response.json()["errors"]
 
@@ -149,7 +150,7 @@ def recover(path, address):
         try:
             return queue.flush(address)
         except RuntimeError as error:
-            if not args.wait or not isinstance(error.__cause__, (requests.ConnectionError, requests.Timeout)):
+            if not args.wait or not isinstance(error.__cause__, httpx.TransportError):
                 raise
             print("Server unavailable. Retrying in 30 seconds.", flush=True)
             sleep(30)

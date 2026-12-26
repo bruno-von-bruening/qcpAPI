@@ -166,7 +166,7 @@ class deleter(BaseModel):
 def operation_functions(app, SessionDep, storage_info):
     storage_root = Path(storage_info.storage_root_directory).resolve()
     @app.post("/drop_table/{prop}")
-    async def drop_table(
+    def drop_table(
         prop: str,
         session: SessionDep,
         force: bool=False,
@@ -193,7 +193,7 @@ def operation_functions(app, SessionDep, storage_info):
 
 
     @app.post("/reset/{prop}")
-    async def reset(
+    def reset(
         prop: str,
         session: SessionDep,
         ids: List[str|int] = Query(None),
@@ -228,7 +228,8 @@ def operation_functions(app, SessionDep, storage_info):
                 count = session.exec(select(func.count()).select_from(query.subquery())).one()
                 return {"message": f"Matched {count} {model.__name__} records. Use --force to reset them to pending."}
 
-            # Commit all matched status changes together.
+            # Keep new claims from changing the selection before the reset commits.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             results = session.exec(query).all()
             for record in results:
                 record.status = RecordStatus.pending
@@ -240,7 +241,7 @@ def operation_functions(app, SessionDep, storage_info):
 
 
     @app.post("/delete/{prop}")
-    async def delete(
+    def delete(
         prop: str,
         session: SessionDep,
         force: bool=False,
@@ -260,6 +261,9 @@ def operation_functions(app, SessionDep, storage_info):
             if cascade:
                 delete_cascade(session, the_object, filters, force, storage_root, messanger)
                 return {"message": messanger.message}
+            # Lock before selecting IDs so a claim cannot race a filtered delete.
+            if force:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             ids=filter_db(session, the_object, filter_args=filters, only_ids=True)
             if len(ids)==0:
                 messanger.add_message(f"Found no entry of table {the_object.__name__} that matches your search ({str(filters)})")
@@ -276,13 +280,14 @@ def operation_functions(app, SessionDep, storage_info):
         return {'message':f"{messanger.message}"}
 
     @app.post("/clean_pending/{prop}")
-    async def clean_double(
+    def clean_double(
         prop: str,
         session: SessionDep,
         force:bool=False,
     ):
         try:
             the_object=get_object_for_tag(prop)
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             the_pending=session.exec(
                 select(the_object)
                 .where(the_object.status == RecordStatus.pending)
@@ -294,7 +299,7 @@ def operation_functions(app, SessionDep, storage_info):
         except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR,f"Could not execute {clean_double}: {analyse_exception(ex)}")
 
     @app.post("/clean_double/{prop}")
-    async def clean_double(
+    def clean_double(
         prop: str,
         session: SessionDep,
         force:bool=False,
@@ -302,6 +307,8 @@ def operation_functions(app, SessionDep, storage_info):
         try:
             the_object=get_object_for_tag(prop)
             messanger=message_tracker()
+            if force:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             to_delete=deleter()
             if the_object in (ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF,
                               MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF):

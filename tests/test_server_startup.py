@@ -136,6 +136,7 @@ def test_startup_timeout_pauses_for_metadata_prompts(tmp_path, monkeypatch):
 
     config = qcAPI_server_config.model_construct(
         database_file=str(db_file),
+        max_threads=3,
         storage_info=qcAPI_storage_info(storage_root_directory=str(tmp_path)),
     )
     clock = 100.0
@@ -150,11 +151,17 @@ def test_startup_timeout_pauses_for_metadata_prompts(tmp_path, monkeypatch):
         return "i" if len(prompts) == 1 else "y"
 
     async def serve_without_socket(server, sockets=None):
+        from anyio.to_thread import current_default_thread_limiter
+
         app = server.config.app
+        limiter = current_default_thread_limiter()
+        original = limiter.total_tokens
         async with app.router.lifespan_context(app):
+            assert limiter.total_tokens == 3
             server.started = True
             while not server.should_exit:
                 await asyncio.sleep(0.01)
+        assert limiter.total_tokens == original
 
     monkeypatch.setattr("builtins.input", answer)
     monkeypatch.setattr(uvicorn.Server, "serve", serve_without_socket)

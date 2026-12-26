@@ -1,7 +1,7 @@
 from unittest.mock import Mock
 
 import pytest
-import requests
+import httpx
 from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine, select
 
@@ -58,11 +58,11 @@ def test_claim_release_and_resume(tmp_path, monkeypatch):
 
         # A network interruption leaves durable claims. Unstarted jobs return to pending on retry.
         queue = UploadQueue.create(tmp_path, jobs, "http://testserver")
-        monkeypatch.setattr(requests, "post", Mock(side_effect=requests.ConnectionError("offline")))
+        monkeypatch.setattr(httpx, "post", Mock(side_effect=httpx.ConnectError("offline")))
         with pytest.raises(RuntimeError, match="resume-batch"):
             queue.flush("http://testserver")
         assert (queue.path / "claims.json").is_file()
-        monkeypatch.setattr(requests, "post", lambda url, files, timeout: api.post(url, files=files))
+        monkeypatch.setattr(httpx, "post", lambda url, files, timeout: api.post(url, files=files))
         queue.submit("http://testserver")
         queue.submit("http://testserver")
         assert api.get("/job_batch/surfaces?pending=true").json() == [1, 2, 3]

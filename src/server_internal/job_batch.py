@@ -1,6 +1,7 @@
 """Claim queued calculations together and commit each uploaded result independently."""
 
 import json
+import os
 import time
 import tarfile
 from pathlib import Path
@@ -17,7 +18,8 @@ from orm_import.database_declaration import (
 )
 from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.utils import get_object_for_tag
-from server_internal.fill.fill import upload_file_ext, wrapper_gen_fill
+from server_internal.fill.fill import wrapper_gen_fill
+from server_internal.fill.uploads import stage_uploads
 from server_internal.get.get_ext import create_worker, make_production_data, ready_jobs, return_data
 from util.trackers import track_http_request
 
@@ -83,7 +85,7 @@ def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, fil
     return jobs
 
 
-def submit_one(session, storage, version, item, files):
+def submit_one(session, version, item, files):
     # Validate ownership before touching any stored outputs.
     name, key = item["model"], item["id"]
     model = STAGES[name]
@@ -152,9 +154,9 @@ def submit_one(session, storage, version, item, files):
         raise ValueError(f"Unexpected outputs for {name} row {key}")
 
     # Files and the standard result handler share the same transaction.
-    session.merge(upload_file_ext(storage, files[0], get_object_for_tag(name + "_Run_Files"), key))
+    session.merge(files[0].publish(get_object_for_tag(name + "_Run_Files"), key))
     if output:
-        session.merge(upload_file_ext(storage, files[1], get_object_for_tag(output), output_id))
+        session.merge(files[1].publish(get_object_for_tag(output), output_id))
     wrapper_gen_fill(entry, session, item["worker_id"], name, track_http_request(), version, sub_entries=children)
 
 
@@ -163,7 +165,7 @@ def stream_inputs(paths):
     for index, path in enumerate(paths):
         with path.open("rb") as source:
             info = tarfile.TarInfo(str(index) + "".join(path.suffixes))
-            info.size = path.stat().st_size
+            info.size = os.fstat(source.fileno()).st_size
             yield info.tobuf()
             while chunk := source.read(1024 * 1024):
                 yield chunk
@@ -186,6 +188,8 @@ def add_job_batches(app, SessionDep, storage):
             if row is None:
                 raise HTTPException(404, f"Missing {name} row {key}")
             paths.append(Path(row.get_realpath(check=True)))
+        # Release the database connection before the network transfer.
+        session.close()
         return StreamingResponse(stream_inputs(paths), media_type="application/x-tar")
 
     @app.get("/job_batch/surfaces")
@@ -215,6 +219,7 @@ def add_job_batches(app, SessionDep, storage):
     @app.post("/job_batch/heartbeat")
     def heartbeat(session: SessionDep, ids: list[UUID]):
         # A queued job is still owned while its siblings occupy the subprocesses.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         workers = session.exec(select(Worker).where(Worker.id.in_(ids))).all()
         for worker in workers:
             worker.timestamp = time.time()
@@ -236,7 +241,9 @@ def add_job_batches(app, SessionDep, storage):
             if count not in (0, 1, 2):
                 raise HTTPException(422, "Invalid file count")
             try:
-                submit_one(session, storage, request.app.state.version_key, item, files[:count])
+                # Files stay private until the claim is rechecked under the writer lock.
+                with stage_uploads(storage, files[:count]) as staged:
+                    submit_one(session, request.app.state.version_key, item, staged)
             except Exception as exc:
                 session.rollback()
                 errors[item["worker_id"]] = str(exc)

@@ -4,7 +4,7 @@ import json
 import runpy
 import sys
 
-import requests
+import httpx
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -107,7 +107,7 @@ def test_recovery_script(tmp_path, monkeypatch, args):
     def upload(url, files, timeout):
         calls.append(url)
         if len(calls) == 1:
-            raise requests.ConnectionError("offline")
+            raise httpx.ConnectError("offline")
         item, = json.loads(files[-1][1][1])
         if args[0] == "retry":
             assert files[0][1][1].read() == b"output"
@@ -116,7 +116,7 @@ def test_recovery_script(tmp_path, monkeypatch, args):
             assert len(files) == 1 and item["discard"] and "data" not in item
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"errors": {}})
 
-    monkeypatch.setattr(requests, "post", upload)
+    monkeypatch.setattr(httpx, "post", upload)
     with pytest.raises(RuntimeError, match="recover.py"):
         queue.flush("http://testserver")
     assert (folder / "result").read_bytes() == b"output"

@@ -32,9 +32,9 @@ def test_delete_failed_partitioning_with_run_archive(tmp_path, case):
     async def delete_case():
         async with app.router.lifespan_context(app):
             with Session(engine) as session:
-                await exercise_delete(session)
+                exercise_delete(session)
 
-    async def exercise_delete(session):
+    def exercise_delete(session):
         nonlocal archive
         session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
         code = Code(code="test", reported_version="0.1")
@@ -55,8 +55,8 @@ def test_delete_failed_partitioning_with_run_archive(tmp_path, case):
 
         # Exercise an actual upload before deleting a file row directly.
         if case == "file":
-            await upload_route("ElectrostaticPartitioning_Run_Files", str(failed_id), session, None,
-                               UploadFile(BytesIO(b"archive"), filename="diagnostics.tar.xz"))
+            upload_route("ElectrostaticPartitioning_Run_Files", str(failed_id), session, None,
+                         UploadFile(BytesIO(b"archive"), filename="diagnostics.tar.xz"))
             uploaded = session.get(ElectrostaticPartitioning_Run_Files, failed_id)
             archive = Path(uploaded.realpath)
             assert archive.read_bytes() == b"archive"
@@ -77,13 +77,13 @@ def test_delete_failed_partitioning_with_run_archive(tmp_path, case):
         # A dependent job rolls back the archive row and leaves its file on disk.
         if case == "no_cascade":
             with pytest.raises(HTTPException) as conflict:
-                await delete_route("partitioning", session, force=True, filters=["status--0"], cascade=False)
+                delete_route("partitioning", session, force=True, filters=["status--0"], cascade=False)
             assert conflict.value.status_code == 409
         elif case == "file":
-            await delete_route("ElectrostaticPartitioning_Run_Files", session, force=True,
-                               filters=[f"id--{failed_id}"])
+            delete_route("ElectrostaticPartitioning_Run_Files", session, force=True,
+                         filters=[f"id--{failed_id}"])
         else:
-            await delete_route("partitioning", session, force=True, filters=["status--0"])
+            delete_route("partitioning", session, force=True, filters=["status--0"])
 
         # Direct file deletes preserve the parent and shared or external files stay on disk.
         assert (session.get(ElectrostaticPartitioning, failed_id) is not None) == (case in {"no_cascade", "file"})

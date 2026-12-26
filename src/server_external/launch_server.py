@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from typing import List
 
 from fastapi import FastAPI, HTTPException, Request,Depends
+from anyio.to_thread import current_default_thread_limiter
 import contextlib # allows to run e.g. with calling server trough a with statment.
 from sqlmodel import SQLModel, func, col, select,delete, Session,create_engine,update
 from sqlalchemy.orm import load_only
@@ -44,7 +45,7 @@ from server_internal.fill.fill import  add_upload_functions
 from server_internal.operations import operation_functions
 from server_internal.get.info import info_functions
 
-from util.config import load_server_config, qcAPI_server_config, qcAPI_storage_info
+from util.config import DEFAULT_SERVER_THREADS, load_server_config, qcAPI_server_config, qcAPI_storage_info
 import os
 from orm_import.result_provenance import register_server_version, server_version_key, upgrade_version_table
 from orm_import.database_declaration import Meta
@@ -111,8 +112,9 @@ def make_favicon(app):
     return app
 
 
-def app_setup(db_file, storage_info, *, startup_input=None):
+def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_SERVER_THREADS):
     from server_internal.dependencies import ensure_dependency_indexes, refresh_before_commit, refresh_dependencies, track_changes
+    from server_internal.timing import install_timings, session_started
     # Start a session
     def start_engine(db_file):
         sqlite_url = f"sqlite:///{db_file}"
@@ -211,6 +213,9 @@ def app_setup(db_file, storage_info, *, startup_input=None):
 
 
     def get_session():
+        # FastAPI dispatches synchronous database routes to its thread pool.
+        # Each request owns a session, including its dependency change tracker.
+        session_started()
         with Session(engine) as session:
             event.listen(session, "after_flush", track_changes)
             event.listen(session, "before_commit", refresh_before_commit)
@@ -245,10 +250,15 @@ def app_setup(db_file, storage_info, *, startup_input=None):
             session.commit()
 
         delete_all_workers()
-        # Release the old connection pool before the launcher starts another instance.
+
+        # Bound blocking work in this event loop and restore the host's limit at shutdown.
+        limiter = current_default_thread_limiter()
+        previous_limit = limiter.total_tokens
+        limiter.total_tokens = max_threads
         try:
             yield
         finally:
+            limiter.total_tokens = previous_limit
             engine.dispose()
 
     # SQL session
@@ -262,6 +272,7 @@ def app_setup(db_file, storage_info, *, startup_input=None):
     ### LAUNCH the server via uvicorn
     # Make the app
     app = FastAPI(lifespan=lifespan)
+    install_timings(app, engine)
     app.state.database_file = Path(db_file).resolve()
     app=make_app_functions(app, SessionDep, storage_info)
     app=make_favicon(app)
@@ -299,7 +310,8 @@ def start_server(
                 startup_deadline = deadline + (monotonic() - wait_started)
 
         app = app_setup(
-            db_file=sqlite_file_name, storage_info=storage_info, startup_input=read_startup_input
+            db_file=sqlite_file_name, storage_info=storage_info, startup_input=read_startup_input,
+            max_threads=config.max_threads,
         )
         conf = Config(app=app, host=config.host, port=config.port, log_level="info")
 
@@ -346,12 +358,17 @@ def start_server(
     except Exception as ex:
         raise Exception(f"Error starting server: {ex}")
 
-def main(config: pdtc_file | qcAPI_server_config):
+def main(config: pdtc_file | qcAPI_server_config, *, max_threads=None):
     """Serve until the launcher is stopped, restarting on request."""
     restart_actions = Queue(maxsize=1)
     while True:
+        # Reload edited YAML on restart and keep any command-line override.
+        current = load_server_config(config) if isinstance(config, str) else config
+        if max_threads is not None:
+            current = current.model_copy(update={"max_threads": max_threads})
+
         # Finish shutdown before database maintenance or rebinding the server.
-        with start_server(config, restart_actions=restart_actions) as thread:
+        with start_server(current, restart_actions=restart_actions) as thread:
             while thread.is_alive():
                 sleep(0.1)
         if restart_actions.empty():
