@@ -1,3 +1,4 @@
+from util.producers import HORTON_METHODS, PartitionMethod, Producer, choose_partition_code
 from pathlib import Path
 from tempfile import mkdtemp
 from shutil import copyfileobj
@@ -65,7 +66,7 @@ def prepare_wfn_script(
 def prepare_molpol_script(command, record:SQLModel, code:Code, conformation, compound, wave_function):
     geom=get_geometry(compound, conformation) # Pass either id or if conf and comp provided get that
 
-    if code.code=='run_psi4':
+    if code.code==Producer.PSI4:
         python_exc, psi4_script=command
         script=compute_polarizability_psi4
         return partial(script, python_exc, psi4_script, wave_function=wave_function, geom=geom, code=code)
@@ -74,14 +75,15 @@ def prepare_molpol_script(command, record:SQLModel, code:Code, conformation, com
 
 def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
     checkpoint = registry.checkpoint(record.wave_function_id, Path(tracker.working_dir))
-    if record.method in {"GDMA", "BSISA"}:
-        command = registry.commands["camcasp"]
+    producer = choose_partition_code(record.method)
+    command = registry.commands[producer]
+    if producer == Producer.CAMCASP:
         wfn = registry.resolve(Wave_Function, record.wave_function_id)
         grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
-        if record.method == "BSISA" and grid is None:
+        if record.method == PartitionMethod.BSISA and grid is None:
             grid = grid_setup.from_camcasp_grid()
         return partial(run_camcasp, *command, checkpoint=checkpoint, wfn=wfn, grid=grid)
-    python, horton_script = registry.commands["horton"]
+    python, horton_script = command
     grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
     return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid,
                    keep_density=registry.keep_density)
@@ -107,11 +109,11 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     sampled = registry.density_for_kld(partitioning, record.grid_id, inputs)
 
     # Run with the same registered producer as the queued job.
-    command = registry.commands["qcp_dens"]
+    command = registry.commands[Producer.DENSITY]
     register_code_version(command, tracker, record)
     return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
                    density_source="density ESP" if registry.join_maps else (
-                       "DMP" if partitioning.method == "BSISA" else "Horton"))
+                       "DMP" if partitioning.method == PartitionMethod.BSISA else "Horton"))
 
 
 # def must_be_wave_function(v):
@@ -141,7 +143,7 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
     if is_record_type(results.record, Wave_Function):
         conformation = registry.resolve(Conformation, results.record.conformation_id)
         script = prepare_wfn_script(
-            registry.commands["run_psi4"],
+            registry.commands[Producer.PSI4],
             compound=registry.resolve(Compound, conformation.compound_id),
             conformation=conformation,
             max_iter=max_iter,
@@ -174,14 +176,14 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         settings = results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
-        script=prepare_dispol_script(registry.commands["camcasp"], prod_data, serv_adr)
+        script=prepare_dispol_script(registry.commands[Producer.CAMCASP], prod_data, serv_adr)
     elif is_record_type(results.record, Molecular_Polarizability):
         kwargs= {}
         for k in [Compound,Conformation, Wave_Function, Code]:
             try:
                 kwargs[k.__name__.lower()]=results.sub_entries[k.__name__]
             except Exception as ex: raise Exception(f"Expected \'{k}\' in provided sub_entries, got: {list(results.sub_entries.keys())}")
-        script = prepare_molpol_script(registry.commands["run_psi4"], results.record, **kwargs)
+        script = prepare_molpol_script(registry.commands[Producer.PSI4], results.record, **kwargs)
     else:
         raise Exception(f"No routine defined for {UNIQUE_NAME}")
 
@@ -212,7 +214,7 @@ def prepare_dispol_script(
 def prepare(job, registry, settings: ClientSettings, max_iter):
     # Apply worker defaults to this tracker only. Sibling jobs share settings.
     record = job.record
-    horton = isinstance(record, ElectrostaticPartitioning) and record.method in ("LISA", "MBIS")
+    horton = isinstance(record, ElectrostaticPartitioning) and record.method in HORTON_METHODS
     density_worker = any(worker in DENSITY_COMMANDS for worker in PROPERTY_WORKERS.get(type(record), ()))
     tracker = Tracker(record_type=type(record), worker_id=job.worker_id, main_record_id=record.id,
                       **settings.model_dump())

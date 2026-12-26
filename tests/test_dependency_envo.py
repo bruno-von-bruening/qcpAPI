@@ -69,12 +69,13 @@ def test_audit_checks_local_executables_against_reference(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize(("name", "checked"), [
     ("wfn", {"run_psi4"}), ("Molecular_Polarizability", {"run_psi4"}),
-    ("ElectrostaticPartitioning", {"horton", "camcasp"}), ("dispol", {"camcasp"}),
+    ("dispol", {"camcasp"}),
     ("kld", {"qcp_dens"}), ("isosurf", {"qcp_dens"}), ("espdmp", {"qcp_dens"}),
     ("esprho", {"qcp_dens"}), ("espcmp", {"qcp_dens"}),
     ("Conformation", set()), ("grid_setup", set()),
 ])
 def test_populate_checks_only_matching_workers(tmp_path, monkeypatch, name, checked):
+    from orm_import.utils import get_object_for_tag
     from server_external.populate import main as implementation
 
     # An old density_esp entry must not displace the registered density dispatcher.
@@ -92,7 +93,12 @@ def test_populate_checks_only_matching_workers(tmp_path, monkeypatch, name, chec
     monkeypatch.setattr(dependency_envo, "executable_version", probe)
     monkeypatch.setattr(dependency_envo, "reference_config", lambda: config)
     monkeypatch.setattr(populate, "process_client_args", lambda *a, **kw: ("http://local", str(config)))
-    monkeypatch.setattr(implementation, "main", lambda *a, **kw: calls.append("submit"))
+    if hasattr(get_object_for_tag(name), "job_key"):
+        monkeypatch.setattr(client_util, "get_python_exc_and_script", lambda config, worker: worker)
+        monkeypatch.setattr("util.code_version.populate_code_tag", lambda address, command: command)
+        monkeypatch.setattr(implementation, "post_populate", lambda *a, **kw: calls.append("submit"))
+    else:
+        monkeypatch.setattr(implementation, "main", lambda *a, **kw: calls.append("submit"))
 
     # An example is offline. Submission probes only eligible producers before it runs.
     populate.main(["-p", "wfn", "--example"])
@@ -102,6 +108,43 @@ def test_populate_checks_only_matching_workers(tmp_path, monkeypatch, name, chec
         populate.main(["-p", name, "-c", str(config)])
     assert calls[-1] == "submit" and set(calls[:-1]) == checked
     assert [str(w.message).split()[0] for w in emitted] == calls[:-1]
+
+
+@pytest.mark.parametrize(("methods", "tags"), [
+    (["BSISA", "GDMA", "GDMA"], ["camcasp"] * 3),
+    (["LISA", "MBIS"], ["horton"] * 2),
+    (["BS-ISA", "LISA", "DMA"], ["camcasp", "horton", "camcasp"]),
+    ("BS_ISA", ["camcasp"]),
+    ("MBIS", ["horton"]),
+])
+def test_partitioning_checks_only_requested_producers(tmp_path, monkeypatch, methods, tags):
+    # Make every probe produce a mismatch, including any unrelated worker.
+    config = tmp_path / "client.yml"
+    config.write_text(yaml.safe_dump({"environment": {
+        key: {"python_env": key, "script": key, "expected_version": "1"}
+        for key in ("horton", "camcasp")
+    }}))
+    monkeypatch.setattr(populate, "process_client_args", lambda *a, **kw: ("http://local", str(config)))
+    monkeypatch.setattr(dependency_envo, "reference_config", lambda: config)
+    monkeypatch.setattr(dependency_envo, "configured_command", lambda entry: entry.python_env)
+    monkeypatch.setattr(dependency_envo, "executable_version", lambda command: (command, "2"))
+    monkeypatch.setattr(client_util, "get_python_exc_and_script", lambda config, worker: worker)
+    monkeypatch.setattr("util.code_version.populate_code_tag", lambda address, command: command)
+    submitted = {}
+    monkeypatch.setattr("server_external.populate.main.post_populate", lambda url, json: submitted.update(json))
+
+    # Cover explicit records and the CLI default request.
+    if isinstance(methods, list):
+        source = tmp_path / "part.yml"
+        source.write_text(yaml.safe_dump({"records": [{"method": method} for method in methods]}))
+        args = ["-f", str(source)]
+    else:
+        args = ["--method", methods]
+
+    with pytest.warns(UserWarning) as emitted:
+        populate.main(["-p", "part", "-c", str(config), *args])
+    assert sorted(str(w.message).split()[0] for w in emitted) == sorted(set(tags))
+    assert [row["code_tag"] for row in submitted.get("records", [submitted])] == tags
 
 
 def test_worker_config_rejects_old_version_key():
@@ -121,7 +164,9 @@ def test_generated_worker_recipes_use_registered_git_pins(monkeypatch):
 
     generator = run_path(str(root / "install" / "env_setup.py"))
     registry = yaml.safe_load((root / "install" / "env_setup.yml").read_text())["environment"]
-    recipes = [(path, yaml.safe_load(path.read_text())) for path in (root / "install" / "run_envos").glob("*.yaml")]
+    directory = root / "install" / "run_envos"
+    assert not list(directory.glob("*.yaml"))
+    recipes = [(path, yaml.safe_load(path.read_text())) for path in directory.glob("*.yml")]
     for name, entry in registry.items():
         _, remote, revision, commit, _ = worker_recipe(recipes, name, entry)
         assert commit.startswith(revision)

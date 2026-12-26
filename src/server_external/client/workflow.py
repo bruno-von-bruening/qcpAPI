@@ -1,5 +1,6 @@
 """Select batches of starting jobs and schedule their dependent calculations."""
 
+from util.producers import PartitionMethod, Producer, choose_partition_code, partition_method
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,7 +17,6 @@ from receiver.get_request import get_row
 from run_routines.part.run_partitioning import read_horton_manifest
 from run_routines.surfaces.workflow import SURFACE_WORKERS
 from server_internal.get.get_ext import return_data
-from util.camcasp import partition_method
 from util.code_version import populate_code_tag
 from util.config import load_worker_config
 from util.evaluation_grid import lisa_default_grid
@@ -45,7 +45,7 @@ def stockholder_jobs(address, commands, parents, model, size):
     response.raise_for_status()
 
     # Populate jobs only after their grids exist.
-    tag = populate_code_tag(address, commands["qcp_dens"])
+    tag = populate_code_tag(address, commands[Producer.DENSITY])
     records = [dict(partitioning_id=key, grid_id=grid.grid_hash, code_tag=tag) for key, grid in grids.items()]
     response = requests.post(f"{address}/populate/{model.__name__}", json={"records": records}, timeout=30)
     response.raise_for_status()
@@ -71,7 +71,7 @@ def claim_surface_kld(registry, surface_id, reference, size=1):
         return
 
     # One quadrature can serve several fits of the same wave function.
-    tag = populate_code_tag(registry.address, registry.commands["qcp_dens"])
+    tag = populate_code_tag(registry.address, registry.commands[Producer.DENSITY])
     by_grid = {row.grid_id: row for row in references if row.eval_type == "grid"}
     for grid_id, row in by_grid.items():
         sampled = registry.staging / f"density-{row.id}.npz"
@@ -127,7 +127,7 @@ def retain_fit(registry, tracker, result, stages, evaluation_grid, keep_workdir)
     tracker.archive_exclusions.extend(registry.stage_files(keep_sources=keep_workdir))
 
     # Cache samples under the grid Horton actually used.
-    grid = lisa_default_grid() if part.method == "BSISA" else grid_setup()
+    grid = lisa_default_grid() if part.method == PartitionMethod.BSISA else grid_setup()
     if density := result.run_data.files.get("density"):
         manifest = read_horton_manifest(Path(tracker.working_dir))
         grid = grid_setup.from_horton_grid(manifest["settings"]["grid"])
@@ -166,7 +166,7 @@ def configure_chain(property_chain, method, config_file):
         raise ValueError("Choose surface stages or part followed by Distributed_Multipoles and/or kld")
 
     # DMA supplies no stockholder weights.
-    if chain[0] is ElectrostaticPartitioning and method and partition_method(method) == "GDMA":
+    if chain[0] is ElectrostaticPartitioning and method and partition_method(method) == PartitionMethod.GDMA:
         chain = chain[:1]
 
     # Check local worker availability before contacting the server.
@@ -174,9 +174,12 @@ def configure_chain(property_chain, method, config_file):
     tags = []
     for model in chain:
         workers = PROPERTY_WORKERS.get(model, ())
+
+        # DMA and BS-ISA use CamCASP. LISA and MBIS use Horton.
+        # Without a method filter the client can claim fits from either producer.
         if model is ElectrostaticPartitioning and method:
             method = partition_method(method)
-            workers = ("camcasp",) if method in {"GDMA", "BSISA"} else ("horton",)
+            workers = (choose_partition_code(method),)
         tags.extend(workers)
     commands = worker_commands(config, tags)
 
@@ -267,7 +270,7 @@ class JobGroup:
                 registry.retain_map_output(model, row.id, path)
         elif isinstance(row, ElectrostaticPartitioning) and ISA_Weights.__name__ in result.sub_entries:
             # Only automatic BS-ISA adds DMP to the default KLD chain.
-            stages = [Distributed_Multipoles, KLD] if self.automatic and row.method == "BSISA" else self.chain[1:]
+            stages = [Distributed_Multipoles, KLD] if self.automatic and row.method == PartitionMethod.BSISA else self.chain[1:]
             self.parents[row.id] = retain_fit(registry, tracker, result, stages, self.evaluation_grid, self.keep_workdir)
         elif isinstance(row, Distributed_Multipoles) and registry.join_kld:
             # Pass any density sampled by DMP to KLD on the same grid.

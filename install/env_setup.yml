@@ -10,8 +10,8 @@ environment:
     horton:
         python_env: run_horton
         script: qcp_run_horton
-        expected_version: "0.2.0"
-        expected_revision: 3a1a782873f66c41a77cb6e5d7900c4e93d52489
+        expected_version: "0.2.2.dev3+g8dd80e0eb"
+        expected_revision: 8dd80e0ebad8189ec94f4dc0eba0eab5f342e331
     qcp_dens:
         python_env: qcp_dens
         script: qcp_dens

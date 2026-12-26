@@ -7,14 +7,26 @@ import sqlite3
 from orm_import.schema_cleanup import cleanup_database
 
 
+def print_update(changes, message=None):
+    # Show the same next step for file and server previews.
+    for change in changes:
+        print(change)
+    if message:
+        print(message)
+    elif not changes:
+        print("Schema and Meta are already current.")
+    else:
+        flags = "--apply --force" if any("--apply --force" in change for change in changes) else "--apply"
+        print(f"Preview only. No changes were made. Run qcp_api schema_update again with {flags}.")
+
+
 def update_file(parser, database, apply, *, force=False):
     # A preview uses a read-only connection. Applying rechecks the plan under a write lock.
     try:
-        for change in cleanup_database(database, apply=apply, force=force):
-            print(change)
+        changes = cleanup_database(database, apply=apply, force=force)
     except (sqlite3.Error, ValueError) as error:
         parser.exit(1, f"Schema cleanup blocked. {error}\n")
-    print("Schema verified and Meta is current." if apply else "Preview only. Use --apply to update the database.")
+    print_update(changes, "Schema verified and Meta is current." if apply else None)
 
 
 def main(argv=None):

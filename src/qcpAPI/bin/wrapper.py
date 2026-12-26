@@ -1,7 +1,14 @@
-from . import *
+import os
+import sys
+from argparse import ArgumentParser, ArgumentTypeError, Namespace
 
-from util.config import load_server_config, qcAPI_server_config
-from util.http_util import pdtc_address
+
+def existing_directory(path: str) -> str:
+    # Reject invalid paths before connecting to the server or spawning workers.
+    if not os.path.isdir(path):
+        raise ArgumentTypeError(f"Expected an existing directory, got {path!r}")
+    return path
+
 
 def process_argv(func):
     """Decorator: pre‑process argv so that --property is mapped to a unique tag."""
@@ -18,8 +25,6 @@ def process_argv(func):
         return func(new_argv, *args, **kwargs)
     return wrapper
 
-from argparse import ArgumentParser, Namespace
-
 def add_client_args(par: ArgumentParser, require_config: bool = False, *, allow_address: bool = True):
     # Offer a server address as an alternative only when the config is optional.
     options = par
@@ -34,6 +39,8 @@ def add_client_args(par: ArgumentParser, require_config: bool = False, *, allow_
 
 
 def server_config_address(config_file):
+    from util.config import load_server_config
+
     # Local servers bound to every interface are contacted through loopback.
     config = load_server_config(config_file)
     if config.host is None or config.port is None:
@@ -47,10 +54,10 @@ def add_property_arg(par:ArgumentParser):
 def get_property_args(pre_args:Namespace) -> str:
     return pre_args.property
 
-@val_call
 def process_client_args(
     pre_args:Namespace, require_config=False, server_running=True
-) -> tuple[str,None]|tuple[str, pdtc_file]|tuple[None,None]:
+) -> tuple[str | None, str | None]:
+    from util.config import qcAPI_server_config
     from util.http_util import check_address
     if require_config:
         conf=qcAPI_server_config(pre_args.config)

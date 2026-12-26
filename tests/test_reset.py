@@ -1,9 +1,12 @@
 from http import HTTPStatus
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine
 
-from orm_import.database_declaration import Code, Compound, Conformation, ElectrostaticPartitioning, Wave_Function
+from orm_import.database_declaration import (
+    Code, Compound, Conformation, DNS_ESP_SRF, ElectrostaticPartitioning, ISD_SRF, Wave_Function,
+)
 from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.cli import main
 from server_external.launch_server import app_setup
@@ -29,9 +32,11 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
 
         # Exercise the CLI preview against the same app used for the forced reset.
         from qcpAPI.bin import server_operations
-        monkeypatch.setattr(server_operations, "process_client_args", lambda args: ("http://testserver", None))
-        monkeypatch.setattr(server_operations, "check_address", lambda address: None)
-        monkeypatch.setattr(server_operations.requests, "post", client.post)
+        def post(url, *, params, timeout):
+            assert url.startswith(server_operations.LOCAL_SERVER + "/")
+            return client.post(url, params=params)
+
+        monkeypatch.setattr(server_operations.requests, "post", post)
         main(["operations", "reset", "-p", "partitioning", "--filters", "id__1012"])
         assert "Matched 1 ElectrostaticPartitioning records" in capsys.readouterr().out
 
@@ -50,4 +55,33 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
         session.expire_all()
         assert session.get(ElectrostaticPartitioning, 1012).status == RecordStatus.pending
         assert session.get(ElectrostaticPartitioning, 1013).status == RecordStatus.failed
+
+        # A negative status must reach the server intact and count only running maps.
+        for key, status in enumerate((RecordStatus.running, RecordStatus.failed), start=1):
+            surface = ISD_SRF(id=key, wave_function_id=wfn.id, code_tag=code.tag, spacing=key / 10)
+            session.add(surface)
+            session.flush()
+            session.add(DNS_ESP_SRF(id=key, wave_function_id=wfn.id, surface_id=key, code_tag=code.tag,
+                                    eval_type="dens-mat", status=status))
+        session.commit()
+        command = ["operations", "reset", "-p", "dns_esp_srf", "--filters"]
+        main([*command, "status__-2"])
+        assert "Matched 1 DNS_ESP_SRF records" in capsys.readouterr().out
+        main([*command, "status__-2", "id__2"])
+        assert "Matched 0 DNS_ESP_SRF records" in capsys.readouterr().out
+        main([*command, "status__-2", "status__0"])
+        assert "Matched 2 DNS_ESP_SRF records" in capsys.readouterr().out
+        session.expire_all()
+        assert session.get(DNS_ESP_SRF, 1).status == RecordStatus.running
+        assert session.get(DNS_ESP_SRF, 2).status == RecordStatus.failed
+
+        # Applying the same selection needs an explicit target and confirmation.
+        with pytest.raises(SystemExit) as error:
+            main([*command, "status__-2", "--force"])
+        assert error.value.code == 2
+        main([*command, "status__-2", "-a", "127.0.0.1:8000", "--force"])
+        assert "Reset 1 DNS_ESP_SRF records" in capsys.readouterr().out
+        session.expire_all()
+        assert session.get(DNS_ESP_SRF, 1).status == RecordStatus.pending
+        assert session.get(DNS_ESP_SRF, 2).status == RecordStatus.failed
     engine.dispose()

@@ -146,7 +146,7 @@ def main():
         for line in output.splitlines():
             if line.startswith("[LOC] Wrote "):
                 generated = Path(line.removeprefix("[LOC] Wrote ")).resolve()
-                if generated.parent == directory and generated.suffix == ".yaml":
+                if generated.parent == directory and generated.suffix == ".yml":
                     paths.append(str(generated))
 
     # Stage the refreshed inputs and outputs together after every step succeeds.

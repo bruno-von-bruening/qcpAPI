@@ -1,5 +1,6 @@
 """Compare the configured Code executables with their reference versions."""
 
+from util.producers import Producer
 from warnings import warn
 
 from server_external.client.util import DENSITY_OPERATIONS, PROPERTY_WORKERS, configured_command
@@ -7,14 +8,15 @@ from util.code_version import executable_version
 from util.config import load_worker_config, reference_config, resolve_worker_entries
 
 
-def check_dependencies(config_file, reference=None, *, model=None):
-    """Check configured producers for one property, or all entries for the standalone audit."""
-    if model is None:
+def check_dependencies(config_file, reference=None, *, model=None, workers=None):
+    """Audit the selected producers, a whole property, or all configured workers."""
+    if workers is None and model is None:
         entries = load_worker_config(str(config_file)).environment
     else:
         # Surface operations use the qcp_dens environment.
-        workers = PROPERTY_WORKERS.get(model, ())
-        names = {"qcp_dens" if name in DENSITY_OPERATIONS else name for name in workers}
+        if workers is None:
+            workers = PROPERTY_WORKERS.get(model, ())
+        names = {Producer.DENSITY if name in DENSITY_OPERATIONS else name for name in workers}
         entries = resolve_worker_entries(config_file, names)
 
     if not entries:

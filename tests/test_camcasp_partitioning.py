@@ -3,18 +3,62 @@ from pathlib import Path
 import tarfile
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import yaml
 from fastapi import HTTPException
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from orm_import.database_declaration import ElectrostaticPartitioning, FCHK_File, Wave_Function, grid_setup
-from run_routines.part.run_partitioning_camcasp import apply_camcasp_grid, partition_input
+from run_routines.part.run_partitioning_camcasp import apply_camcasp_grid, partition_input, read_weights
 from server_external.client.push_results.generic import pack_results_files
 from server_internal.populate.make_jobs_to_populate import camcasp_inputs, eligible_grids
 from server_internal.populate.populate import populate_main
 from util.camcasp import bsisa_settings, dma_settings, camcasp_settings
 from qcp_orm.util.partitioning_settings import partitioning_settings_hash
+
+
+@pytest.mark.parametrize("x, z, accepted", [
+    (4e-7, -10.07655160, True),    # Sign change across zero within the tolerance.
+    (6e-7, -10.07655160, True),    # Exactly 1e-6 bohr is allowed.
+    (8e-7, -10.07655160, False),   # 1.2e-6 bohr from the negative ISA value.
+    (0.0, -10.07655080, False),    # A large coordinate gives no extra tolerance.
+])
+def test_isa_coordinate_tolerance(tmp_path, x, z, accepted):
+    # Native CamCASP prints six decimals in COORDS and seven significant figures in SITES.
+    path = tmp_path / "long.ISA"
+    atom = """  BEGIN ATOM {tag}
+    TYPE H
+    UNITS BOHR
+    COORDS -0.000000 0.000000 {coord}
+    BEGIN ISA-SHAPE-FUNCTION
+      BEGIN BASIS
+        BEGIN SITES
+          1 {tag} 1.00 -0.4000000E-06 0.0000000E+00 {site} TYPE H
+        END SITES
+        BEGIN BASIS-FUNCTIONS
+          1 1 S 0 0 1
+          1 1.0 1.0
+        END BASIS-FUNCTIONS
+      END BASIS
+      BEGIN COEFFICIENTS
+        1 1.0
+      END COEFFICIENTS
+    END ISA-SHAPE-FUNCTION
+  END ATOM"""
+    path.write_text("\n".join([
+        "BEGIN ISA", "  ISA-CONVERGED TRUE",
+        atom.format(tag="H_15", coord="-10.076552", site="-0.1007655E+02"),
+        atom.format(tag="H_16", coord="10.076568", site="0.1007657E+02"),
+        "END ISA", "",
+    ]))
+    sites = SimpleNamespace(units=SimpleNamespace(LENGTH="BOHR"), coordinates=[[x, 0, z], [0, 0, 10.076568]])
+    if accepted:
+        weights = read_weights(path, 1, sites)
+        np.testing.assert_array_equal(weights.to_object().centers, sites.coordinates)
+    else:
+        with pytest.raises(ValueError, match="BS-ISA sites do not match the checkpoint"):
+            read_weights(path, 1, sites)
 
 
 @pytest.mark.parametrize("method", ["BSISA", "GDMA", "LISA"])

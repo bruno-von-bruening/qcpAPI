@@ -1,11 +1,12 @@
 #!/usr/bin/env python
 
-from . import *
+import os
+import sys
 
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from qcp_global_utils.multi_processing.multi_processing import spawn_workers, job
 
-from qcp_global_utils.pydantic.pydantic import file, pdtc_directory
+from qcp_global_utils.pydantic.pydantic import file as pdtc_file, pdtc_directory
 from functools import partial
 from shlex import quote
 
@@ -50,7 +51,7 @@ def main_core(config_file:pdtc_file, scratch_dir:pdtc_directory, prop:str,
         ) for worker_idx in range(num_processes)]
     spawn_workers(jobs, num_processes=num_processes)
 
-from .wrapper import process_argv, add_client_args,add_property_arg, get_property_args,process_client_args
+from .wrapper import add_client_args, add_property_arg, existing_directory, get_property_args, process_argv, process_client_args
 from argparse import ArgumentParser, Namespace
 
 DEFAULT_NUM_PROC=10
@@ -78,8 +79,8 @@ def main(argv:list|Namespace):
         '--memory_per_process', '--mem', type=float, default=None, help=f"Memory (in GB) to allocate for each process"
     )
     add(
-        "--scratch-dir", "--scratch_dir", required=True,
-        help="Local directory for job files, cached inputs and pending uploads"
+        "--scratch-dir", "--scratch_dir", type=existing_directory, required=True,
+        help="Existing local directory for job files, cached inputs and pending uploads"
     )
     add(
         '--method', '-m', help=f"Which method to select",

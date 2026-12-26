@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 
-from . import *
+import argparse
+import os
+import sys
 from server_external.client.main import main as main_internal
 
-from util.util import check_dir_exists
-from .wrapper import add_client_args
+from .wrapper import add_client_args, existing_directory
 
 def main(argv=None):
     argv = argv if argv is not None else sys.argv[1:]
@@ -37,8 +38,8 @@ def main(argv=None):
         "--memory", "-mem", type=float, help="Memory per worker in GiB. Horton and KLD enforce an explicit limit."
     )
     adar(
-        "--scratch-dir", "--scratch_dir", default=os.getcwd(),
-        help="Local directory for job files, cached inputs and pending uploads (default current directory)"
+        "--scratch-dir", "--scratch_dir", type=existing_directory, default=os.getcwd(),
+        help="Existing local directory for job files, cached inputs and pending uploads (default current directory)"
     )
     adar(
         '--test', action='store_true', help='Raise terminating error if error encountered during production'
@@ -90,8 +91,6 @@ def main(argv=None):
     # filter by property and specs
     method      = args.method
     basis       = args.basis
-
-    check_dir_exists(args.scratch_dir)
 
     prop_chain = args.property_chain
     automatic = prop_chain == ["part"]

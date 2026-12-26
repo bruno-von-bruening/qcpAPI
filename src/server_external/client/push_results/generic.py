@@ -1,5 +1,6 @@
 """Pack, upload, and clean up run files for any calculation."""
 
+from util.producers import CAMCASP_METHODS
 from pathlib import Path
 import re
 from shutil import copy2, copytree, rmtree
@@ -41,7 +42,7 @@ def pack_results_files(
 
     # DMA and DMA0 share the GDMA method. Other workers keep their existing archive policy.
     ignore = None
-    if isinstance(record, ElectrostaticPartitioning) and record.method in {"GDMA", "BSISA"}:
+    if isinstance(record, ElectrostaticPartitioning) and record.method in CAMCASP_METHODS:
         ignore = _ignore_camcasp_files
 
     # Pack the files in a temporary workspace.

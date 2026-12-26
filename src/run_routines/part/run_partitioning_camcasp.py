@@ -1,5 +1,6 @@
 """Run a checkpoint partition through run_camcasp's PART interface."""
 
+from util.producers import PartitionMethod
 import json
 from pathlib import Path
 from shlex import join
@@ -44,7 +45,7 @@ def apply_camcasp_grid(document: dict, grid: grid_setup | None) -> None:
 def partition_input(record, checkpoint, wfn, grid, *, template):
     # Apply only the scientific options stored on this calculation.
     settings = json.loads(record.settings)
-    method = "BS-ISA" if record.method == "BSISA" else "DMA"
+    method = "BS-ISA" if record.method == PartitionMethod.BSISA else "DMA"
     if template["part_method"] != method:
         raise ValueError("CamCASP template does not match the requested partitioning method")
     multipoles = dict(max_rank=settings.pop("max_rank"))
@@ -71,7 +72,8 @@ def read_weights(path, record_id, sites):
         raise ValueError("BS-ISA did not converge")
     solution = reader.dic
 
-    # ISA rounds bohr coordinates to six decimals. Retain the checkpoint grid centers.
+    # The reader combines the rounded COORDS and SITES fields. Keep the
+    # checkpoint centers after checking absolute displacements in bohr.
     sites.units.LENGTH = "BOHR"
     centers = np.asarray(sites.coordinates)
     if centers.shape != np.shape(solution["coordinates"]) or not np.allclose(
@@ -87,7 +89,7 @@ def run_camcasp(python, driver, tracker, record, *, checkpoint, wfn, grid):
     usage = {}
     try:
         # Generate the YAML in the worker environment which owns its defaults.
-        example = "BS-ISA" if record.method == "BSISA" else ("DMA0" if grid is None else "DMA")
+        example = "BS-ISA" if record.method == PartitionMethod.BSISA else ("DMA0" if grid is None else "DMA")
         source = example.lower().replace("-", "_") + ".yaml"
         template = worker_example([python, driver, "part", "--example", example], source, job="PART")
         document = partition_input(record, checkpoint, wfn, grid, template=template)
@@ -98,7 +100,7 @@ def run_camcasp(python, driver, tracker, record, *, checkpoint, wfn, grid):
                                 f"OMP_NUM_THREADS={tracker.num_threads or 1}", python, driver,
                                 "part", "--settings", "partition.yaml", "--exc"]),
                           stdout_file="camcasp.out", stderr_file="camcasp.err")
-        target = "part" if record.method == "BSISA" else "dma"
+        target = "part" if record.method == PartitionMethod.BSISA else "dma"
         storage = yaml.safe_load(Path(f"STORAGE_{checkpoint.stem}_{target}.yaml").read_text())
         usage = resource_summary(storage["resource_usage"])
         usage["timing_list"] = json.dumps(storage["timings"])
@@ -106,7 +108,7 @@ def run_camcasp(python, driver, tracker, record, *, checkpoint, wfn, grid):
         # Read the files indexed by this run, including any numbered ISA solution.
         outputs = storage["files"]
         sites = geometry(str(checkpoint))
-        if record.method == "BSISA":
+        if record.method == PartitionMethod.BSISA:
             children[ISA_Weights.__name__] = read_weights(Path(outputs["solution"]), record.id, sites)
         key = "grid_multipoles" if document["multipoles"].get("compute_on_grid") else "multipoles"
         moment_file = Path(outputs[key])

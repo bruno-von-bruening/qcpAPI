@@ -1,5 +1,6 @@
 # These function should return a list of entries that are then populated in the generic_populate function
 
+from util.producers import HORTON_METHODS
 from . import *
 from .util import pop_tracker
 
@@ -40,7 +41,7 @@ def register_code(session, data):
 
 def prep_part_pop(tracker: pop_tracker, ids, json: dict):
     method = json.get("method")
-    if not isinstance(method, str) or method.upper() not in {"MBIS", "LISA"}:
+    if not isinstance(method, str) or method.upper() not in HORTON_METHODS:
         raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method!r}")
     method = method.upper()
     basis = json.get("basis")

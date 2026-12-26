@@ -7,17 +7,17 @@ Runs calculations through a client/server model (REST API) centered around a SQL
 
 ## Installation
 
-Install dependencies via the provided conda environment:
+Create the qcpAPI Conda environment from the repository root.
+
 ```bash
-  conda env create -f install/qcAPI_env.yaml
-  python -m build && pip install . # 
+conda env create -f install/qcpAPI_env.yml
+conda activate qcpAPI_restore-run
 ```
-This will generate a conda environment name 'qcpAPI' (You might change that by providing an custom name via '-n')
 
 To install the pinned Psi4 worker, run this command from the repository root.
 
 ```bash
-conda env create -f install/run_envos/run_psi4_env.yaml
+conda env create -f install/run_envos/run_psi4_env.yml
 ```
 
 The `environment` section in `install/env_setup.yml` locates the executables used
@@ -32,10 +32,10 @@ its extension as the producer name.
 
 Run `python install/env_setup.py generate` from the qcpAPI environment to
 write each executable's reported version into `install/env_setup.yml`. Use
-`-c <registry.yaml>` to update a different registry. If a producer fails, its
+`-c <registry.yml>` to update a different registry. If a producer fails, its
 entry keeps its previous value, successful probes are saved, and the command exits 1.
 
-The same command generates worker Conda files in `run_envos/` beside the registry.
+The same command generates `*_env.yml` files in `run_envos/` beside the registry.
 For each worker, the generator looks for the source checkout recorded by pip in
 the worker environment. If that checkout contains the pinned commit, it reads
 the committed recipe locally. Otherwise it fetches the recipe from the remote.
@@ -89,16 +89,16 @@ grid constraint need a schema migration before inserting CamCASP grids.
 ```yaml
 records:
   - wave_function_id: inherit_all
-    method: BSISA
+    method: BSISA  # Fit weights and analytical moments on a CamCASP grid.
     basis: set2
     settings: {min_s_exp_h: 0.0, df_weight: 0.0, max_rank: 4}
   - wave_function_id: inherit_all
-    method: GDMA
+    method: GDMA  # Numerical DMA has no stockholder weights or KLD.
     settings: {switch: 3, becke_smoothing: 3, max_rank: 5}
   - wave_function_id: inherit_all
     method: GDMA
     settings: {switch: 0}
-    grid_id: null
+    grid_id: null  # Switch 0 uses no integration grid.
 ```
 
 Automatic population selects completed checkpoints. Only BS-ISA requires
@@ -390,6 +390,21 @@ The population script is called through
 where the properties to add to the database is defined by the ```property``` keyword. 
 The script will then create entries for the tables associated to the property and either fill based on provided files or implicitly by inheriting information from existing tables (e.g. a wave functions can inherit molecular or distributed properties).
 
+
+### Previewing a reset
+
+Count the running density ESP jobs on the local server at `http://127.0.0.1:8000`.
+The preview leaves their status unchanged. Supply `-a HOST:PORT` or `-c config.yaml`
+to select a different server.
+
+```bash
+qcp_api operations reset -p dns_esp_srf --filters status__-2
+```
+
+Status `-2` means running. Check that the selected jobs have stopped before
+resetting them to pending. Applying a reset requires an explicit server and
+`--force`. Different filter fields must all match. Repeating a field matches
+any of its supplied values.
 
 ### Spawning workers
 ```bash

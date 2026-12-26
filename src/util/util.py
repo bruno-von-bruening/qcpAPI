@@ -18,13 +18,6 @@ from qcp_global_utils.pydantic.pydantic import file as pdtc_file, directory as p
 FAVICON_KEY='QCAPI_FAVICON'
 
 
-OP_DELETE       = 'delete'
-OP_CLEAN_DOUBLE       = 'clean_double'
-OP_CLEAN_PENDING    ='clean_pending'
-OP_RESET        = 'reset'
-OP_DROP_TABLE  = 'drop_table'
-AVAILABLE_OPERATIONS=[ OP_DELETE , OP_CLEAN_DOUBLE, OP_CLEAN_PENDING, OP_RESET, OP_DROP_TABLE]
-
 NAME_BSISA='BSISA'
 NAME_LISA='LISA'
 NAME_GDMA='GDMA'

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import requests
 
-from .schema_cleanup import update_file
+from .schema_cleanup import print_update, update_file
 from .wrapper import server_config_address
 
 
@@ -34,11 +34,12 @@ def main(argv=None):
         params = {"force": True} if args.force else None
         response = requests.request(method, f"{address}/schema_update", params=params, timeout=10)
         if not response.ok:
-            parser.exit(1, f"Schema update request failed ({response.status_code}). {response.text}\n")
+            detail = response.text
+            if response.headers.get("content-type", "").startswith("application/json"):
+                detail = response.json().get("detail", detail)
+            parser.exit(1, f"Schema update request failed ({response.status_code}). {detail}\n")
         result = response.json()
     except (ValueError, requests.RequestException) as error:
         parser.exit(1, f"Could not request schema update. {error}\n")
 
-    for change in result["changes"]:
-        print(change)
-    print(result.get("message", "Preview only. Use --apply to update the database."))
+    print_update(result["changes"], result.get("message"))

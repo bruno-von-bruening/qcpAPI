@@ -73,6 +73,8 @@ def test_schema_cleanup_previews_and_updates_empty_tables(old_database, capsys):
     assert "Create electrostatic_partitioning" in preview
     assert "Recreate isa_weights" in preview
     assert "Remove partitioning" in preview
+    assert preview.rstrip().endswith("with --apply.")
+    assert "--force" not in preview
     assert old_database.read_bytes() == before
 
     # Apply once, then verify relationships, results and metadata.
@@ -151,10 +153,16 @@ def test_force_migrates_known_grid_only(tmp_path, capsys):
             ('gauss_legendre','becke',20,0,1,NULL,'fixed',NULL,50,'becke',3,'{}',0,'grid','legacy')""")
     before = path.read_bytes()
     main(args)
-    assert "--apply --force" in capsys.readouterr().out
+    assert "--apply --force" in capsys.readouterr().out.splitlines()[-1]
     for option in ("--force", "--apply"):
         with pytest.raises(SystemExit):
             main([*args, option])
+        error = capsys.readouterr().err
+        if option == "--apply":
+            assert "No changes were made to this database because --force was omitted" in error
+            assert "grid_setup requires --apply --force" in error
+    with pytest.raises(ValueError, match="No changes were made.*--force was omitted"):
+        cleanup_database(path, check_apply=True)
     assert path.read_bytes() == before
 
     # A failed validation after the copy must roll back the entire migration.

@@ -14,6 +14,22 @@ from server_external.client import job_batch
 from server_external.client.push_results.batch import UploadQueue, write_json
 
 
+@pytest.mark.parametrize("command", ["client", "spawn_workers"])
+@pytest.mark.parametrize("flag", ["--scratch-dir", "--scratch_dir"])
+def test_invalid_scratch_dir_stops_before_startup(tmp_path, capsys, command, flag):
+    from qcpAPI.cli import main
+
+    # Neither a missing path nor a regular file can hold job directories.
+    config = tmp_path / "client.yml"
+    config.write_text("{}")
+    for path in (tmp_path / "missing", config):
+        with pytest.raises(SystemExit) as error:
+            main([command, "-c", str(config), "-p", "part_nokld", flag, str(path)])
+        assert error.value.code == 2
+        message = capsys.readouterr().err
+        assert "--scratch-dir" in message and str(path) in message
+
+
 def test_prepare_before_compute_and_submit_once(monkeypatch, tmp_path):
     events = []
     jobs = [SimpleNamespace(worker_id=i, record=i) for i in range(3)]

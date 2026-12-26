@@ -1,3 +1,4 @@
+from util.producers import Producer, choose_partition_code
 from pydantic import ConfigDict
 
 from . import *
@@ -63,7 +64,7 @@ def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
     try:
         from util.code_version import executable_version
         from server_external.client.util import get_python_exc_and_script
-        python_exc,script=get_python_exc_and_script(config_file,'run_psi4')
+        python_exc, script = get_python_exc_and_script(config_file, Producer.PSI4)
         name, version = executable_version((python_exc, script))
         code = Code(code=name, reported_version=version)
         for rec in checked_d.records:
@@ -94,27 +95,28 @@ def build_job_payload(content, method, basis):
 def fill_job_code_tags(payload, prop, address, config, method):
     """Fill missing code_tag fields with the registered producer's tag, in place."""
     from server_external.client.util import PROPERTY_WORKERS, get_python_exc_and_script
-    from util.camcasp import partition_method
     from util.code_version import populate_code_tag
+    from util.dependency_envo import check_dependencies
 
-    # A default request has one top-level tag. Explicit records can each specify their own.
-    tags = {}
+    # Explicit tags need no local executable.
+    by_producer = {}
     for inputs in payload.get("records", [payload]):
         if inputs.get("code_tag"):
             continue
 
-        # Partitioning uses Horton for MBIS and LISA, and CamCASP for GDMA and BSISA.
         producer = PROPERTY_WORKERS[prop][0]
+        # A mixed request can include CamCASP (DMA, BS-ISA) and Horton (LISA, MBIS) fits.
         if prop is ElectrostaticPartitioning:
-            partitioning = partition_method(str(inputs.get("method", method)))
-            if partitioning in {"GDMA", "BSISA"}:
-                producer = "camcasp"
+            producer = choose_partition_code(inputs.get("method") or method or "")
+        by_producer.setdefault(producer, []).append(inputs)
 
-        # Probe --version and register the executable once per producer in this request.
-        if producer not in tags:
-            command = get_python_exc_and_script(config, producer)
-            tags[producer] = populate_code_tag(address, command)
-        inputs["code_tag"] = tags[producer]
+    # Check and register only the producers used by this request.
+    check_dependencies(config, workers=by_producer)
+    for producer, records in by_producer.items():
+        command = get_python_exc_and_script(config, producer)
+        tag = populate_code_tag(address, command)
+        for inputs in records:
+            inputs["code_tag"] = tag
 
 
 @val_call
@@ -334,8 +336,8 @@ def main(
 
             default_tag = None
             if any(not lot.code_tag for lot in lots):
-                if "run_psi4" in load_worker_config(config_file).environment:
-                    default_tag = populate_code_tag(address, get_python_exc_and_script(config_file, "run_psi4"))
+                if Producer.PSI4 in load_worker_config(config_file).environment:
+                    default_tag = populate_code_tag(address, get_python_exc_and_script(config_file, Producer.PSI4))
             for lot in lots:
                 lot.code_tag = lot.code_tag or default_tag
         kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids=conf_ids)

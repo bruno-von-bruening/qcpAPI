@@ -1,4 +1,5 @@
 """Prepare and collect an independent stockholder multipole evaluation."""
+from util.producers import Producer
 import json
 from functools import partial
 from pathlib import Path
@@ -20,7 +21,7 @@ def prepare_dmp(tracker, record, registry):
     inputs = Path(tracker.working_dir) / "inputs"
     inputs.mkdir(exist_ok=True)
     tracker.archive_exclusions.append(inputs.name)
-    command = registry.commands["qcp_dens"]
+    command = registry.commands[Producer.DENSITY]
     register_code_version(command, tracker, record)
     checkpoint = registry.checkpoint(record.wave_function_id, inputs)
     grid = registry.resolve(grid_setup, record.grid_id)

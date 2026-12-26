@@ -1,6 +1,6 @@
 
 
-from . import *
+from util.import_helper import val_call
 from .wrapper import process_argv, add_client_args, process_client_args, add_property_arg, get_property_args
 
 

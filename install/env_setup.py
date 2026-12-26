@@ -27,9 +27,9 @@ from util.dependency_envo import check_dependencies
 # Registry key, upstream repository and recipe at the pinned revision.
 RECIPES = {
     "run_psi4": ("run_psi4", "install/run_psi4_env.yml"),
-    "horton": ("run_horton", "install/run_horton_env.yaml"),
+    "horton": ("run_horton", "install/run_horton_env.yml"),
     "qcp_dens": ("qcp_density_operations", "install/qcp_dens_env.yml"),
-    "camcasp": ("run_camcasp", "install/run_camcasp_env.yaml"),
+    "camcasp": ("run_camcasp", "install/run_camcasp_env.yml"),
 }
 
 
@@ -100,7 +100,7 @@ def export_environment(name, settings, directory, pin, commit, recipe, content):
 
     # Publish the complete recipe beside the registry, using the upstream recipe's stem.
     directory.mkdir(exist_ok=True)
-    output = directory / Path(recipe).with_suffix(".yaml").name
+    output = directory / Path(recipe).with_suffix(".yml").name
     with TemporaryDirectory(dir=directory) as staging:
         staged = Path(staging) / output.name
         yaml.dump(environment, staged)
@@ -137,7 +137,7 @@ def find_conda_env_file(name, pin, python_env):
     git.append("git")
     def read_recipe(checkout, commit, location):
         # Workers have used both YAML extensions across releases.
-        alternate = str(Path(recipe).with_suffix(".yml" if recipe.endswith(".yaml") else ".yaml"))
+        alternate = str(Path(recipe).with_suffix(".yaml"))
         files = command_output(*git, "-C", checkout, "ls-tree", "--name-only", commit, "--", recipe, alternate).splitlines()
         path = recipe
         if recipe not in files:

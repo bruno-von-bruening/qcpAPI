@@ -358,7 +358,10 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
         if blockers:
             raise ValueError("\n".join(blockers))
         if migrations and (apply or check_apply) and not force:
-            raise ValueError(f"Migrating {', '.join(sorted(migrations))} requires --apply --force")
+            raise ValueError(
+                "No changes were made to this database because --force was omitted. "
+                f"Migrating {', '.join(sorted(migrations))} requires --apply --force."
+            )
 
         # Include metadata changes in the preview so the server can skip a no-op restart.
         meta = None if "meta" in missing | outdated else read_meta(connection)

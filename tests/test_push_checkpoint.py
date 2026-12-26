@@ -15,7 +15,7 @@ def test_push_worker_uses_pinned_release(tmp_path, monkeypatch, matches):
     recipes.mkdir(parents=True)
     entry = dict(python_env="sample_worker", script="sample_worker", expected_version="2.0", expected_revision="a" * 40)
     (install / "env_setup.yml").write_text(runner.yaml.safe_dump({"environment": {"sample_worker": entry}}))
-    (recipes / "sample_worker_env.yaml").write_text("name: sample_worker\n")
+    (recipes / "sample_worker_env.yml").write_text("name: sample_worker\n")
     python = tmp_path / "envs/test_sample_worker/bin/python"
     python.parent.mkdir(parents=True)
     python.touch()
@@ -41,11 +41,11 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
     flags = ["QCPAPI_SKIP_PIP_CHECKS", "QCPAPI_SKIP_ENV_BUILDS", "QCPAPI_SKIP_WORKER_BUILDS"]
     for flag in flags:
         monkeypatch.delenv(flag, raising=False)
-    project = tmp_path / "project.yaml"
+    project = tmp_path / "project.yml"
     project.write_text("name: qcpAPI_restore-run\ndependencies: []\n")
-    registry = tmp_path / "registry.yaml"
+    registry = tmp_path / "registry.yml"
     registry.write_text("environment: {run_psi4: {}}\n")
-    worker = tmp_path / "run_envos" / "psi4.yaml"
+    worker = tmp_path / "run_envos" / "psi4.yml"
     worker.parent.mkdir()
     worker.write_text("name: run_psi4\ndependencies: []\n")
     monkeypatch.setattr(sys, "argv", ["checker", str(project), "--registry", str(registry)])
@@ -73,7 +73,7 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
     monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / ".qcpapi-pre-push" / "commit-a"))
     with pytest.raises(KeyboardInterrupt):
         checker.main()
-    all_steps = ["git", "pip-project.yaml", "pip-psi4.yaml", project.name, worker.name]
+    all_steps = ["git", "pip-project.yml", "pip-psi4.yml", project.name, worker.name]
     assert calls == all_steps
 
     # Retry, repeat, change commits, then perform a manual check with no checkpoint.
@@ -93,7 +93,7 @@ def test_resume_aborted_environment_install(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as done:
         checker.main()
     assert done.value.code == 0
-    assert calls == ["pip-psi4.yaml", worker.name]
+    assert calls == ["pip-psi4.yml", worker.name]
 
     # Use a fresh registry to verify what each skip flag leaves pending.
     monkeypatch.setenv("QCPAPI_PRE_PUSH_CHECKPOINT", str(tmp_path / "quick" / "commit"))
@@ -140,7 +140,7 @@ def test_git_pin_registry_tracks_remote_revision_and_recipe(tmp_path, monkeypatc
     first = checker.PushCheckpoint(tmp_path / "first")
     remote = "ssh://git@example.test/run_horton.git"
     (first.directory / ("git-" + checker.sha256(remote.encode()).hexdigest())).touch()
-    pin = {"8554ee071": {("8554ee071" + "0" * 31, "install/env.yaml")}}
+    pin = {"8554ee071": {("8554ee071" + "0" * 31, "install/env.yml")}}
     calls = []
     monkeypatch.setattr(checker, "check_git", lambda url, refs, tmp: calls.append((url, refs)))
     checker.check_git_pins(first, remote, pin, tmp_path)
@@ -151,7 +151,7 @@ def test_git_pin_registry_tracks_remote_revision_and_recipe(tmp_path, monkeypatc
     # Only new pins need probing. A new repository or recipe must be verified independently.
     extra = {"c0ffee123": set()}
     checker.check_git_pins(later, remote, {**pin, **extra}, tmp_path)
-    changed = {"8554ee071": {("8554ee071" + "0" * 31, "other.yaml")}}
+    changed = {"8554ee071": {("8554ee071" + "0" * 31, "other.yml")}}
     checker.check_git_pins(later, remote, changed, tmp_path)
     checker.check_git_pins(later, "other", pin, tmp_path)
     assert calls == [(remote, extra), (remote, changed), ("other", pin)]

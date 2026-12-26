@@ -1,5 +1,6 @@
 """Scientific inputs shared by CamCASP population and execution."""
 
+from util.producers import PartitionMethod, partition_method
 import json
 from typing import Annotated, Literal
 
@@ -37,16 +38,11 @@ def bsisa_settings(*, aux_basis: Annotated[str, Field(min_length=1)] | None = No
                 min_s_exp_h=min_s_exp_h, df_weight=df_weight, max_rank=max_rank)
 
 
-def partition_method(method):
-    name = method.strip().upper()
-    return {"DMA": "GDMA", "BS-ISA": "BSISA", "BS_ISA": "BSISA"}.get(name, name)
-
-
 def default_camcasp_grid(method, **options):
     from orm_import.database_declaration import grid_setup
 
     # Keep the BS-ISA defaults independent of the numerical DMA grid.
-    if method == "GDMA":
+    if method == PartitionMethod.GDMA:
         options.update(radial_points=80, angular_points=590)
     return grid_setup.from_camcasp_grid(**options)
 
@@ -57,7 +53,7 @@ def camcasp_settings(method, settings, basis=None):
     if not isinstance(values, dict):
         raise ValueError("CamCASP settings must be an object")
     values = values.copy()
-    if partition_method(method) == "BSISA":
+    if partition_method(method) == PartitionMethod.BSISA:
         for choice in (basis, values.pop("isa_basis", None)):
             if choice is not None and values.setdefault("basis", choice) != choice:
                 raise ValueError("Conflicting BS-ISA basis sets")

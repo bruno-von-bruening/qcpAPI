@@ -1,5 +1,6 @@
 """Generate jobs from eligible inputs and store missing jobs and settings."""
 
+from util.producers import CAMCASP_METHODS, HORTON_METHODS, PartitionMethod, partition_method
 import json
 
 import numpy as np
@@ -12,7 +13,7 @@ from orm_import.database_declaration import (
     DNS_ESP_SRF, ElectrostaticPartitioning, FCHK_File, grid_setup, ISA_Weights, ISD_SRF,
     KLD, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Wave_Function,
 )
-from util.camcasp import camcasp_settings, check_dma_grid, default_camcasp_grid, partition_method
+from util.camcasp import camcasp_settings, check_dma_grid, default_camcasp_grid
 
 
 def eligible_grids(session, camcasp=False, method=None):
@@ -30,7 +31,7 @@ def camcasp_inputs(session, values, method):
     # Resolve smoothing before hashing, so omitted and explicit defaults coincide.
     values = values.copy()
     settings = camcasp_settings(method, values.get("settings", {}), values.pop("basis", None))
-    if method == "GDMA":
+    if method == PartitionMethod.GDMA:
         if "grid_id" in values:
             check_dma_grid(settings, values["grid_id"])
         if settings["switch"] == 0:
@@ -46,7 +47,7 @@ def camcasp_inputs(session, values, method):
         grid = session.get(grid_setup, values["grid_id"])
         if grid is None or grid.radial_transform != "euler_maclaurin":
             raise ValueError("Select a CamCASP grid")
-    if method == "GDMA":
+    if method == PartitionMethod.GDMA:
         if "becke_smoothing" in values.get("settings", {}) and settings["becke_smoothing"] != grid.becke_order:
             raise ValueError("Conflicting DMA and grid smoothing")
         settings["becke_smoothing"] = grid.becke_order
@@ -104,7 +105,7 @@ def surface_job_inputs(session, model, values):
         return dmp_inputs(session, values)
     if model is ElectrostaticPartitioning:
         method = partition_method(values.get("method", ""))
-        if method in {"GDMA", "BSISA"}:
+        if method in CAMCASP_METHODS:
             return camcasp_inputs(session, values, method)
 
     # Reject incompatible scalar selectors as well as filtering automatic crossings.
@@ -114,7 +115,7 @@ def surface_job_inputs(session, model, values):
             raise ValueError("This worker cannot use a CamCASP grid")
 
     # Record Horton's requested lmax in the job identity before checking for duplicates.
-    if model is ElectrostaticPartitioning and str(values.get("method", "")).upper() in {"MBIS", "LISA"}:
+    if model is ElectrostaticPartitioning and method in HORTON_METHODS:
         settings = values.get("settings", {})
         if isinstance(settings, str):
             settings = json.loads(settings)
@@ -182,7 +183,7 @@ def surface_job_inputs(session, model, values):
             raise ValueError("Store distributed multipoles before requesting all rank truncations")
 
         recipe = json.loads(source.settings)
-        highest = recipe.get("max_rank", recipe.get("lmax", 5 if source.method == "GDMA" else 4))
+        highest = recipe.get("max_rank", recipe.get("lmax", 5 if source.method == PartitionMethod.GDMA else 4))
         available = (1 << (highest + 1)) - 1
     values = values.copy()
     values["rank_mask"] = selected_rank_mask(values, available, model)
@@ -212,7 +213,7 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         if ids != "all":
             query = query.where(Wave_Function.id.in_(ids))
         # Only BS-ISA needs an automatic atomic auxiliary basis.
-        if model is ElectrostaticPartitioning and partition_method(method or "") == "BSISA":
+        if model is ElectrostaticPartitioning and method and partition_method(method) == PartitionMethod.BSISA:
             query = query.where(Wave_Function.basis.in_((
                 "cc-pvdz", "aug-cc-pvdz", "cc-pvtz", "aug-cc-pvtz", "d-aug-cc-pvtz", "aug-cc-pvqz",
             )))
@@ -221,7 +222,7 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
             if not method:
                 raise ValueError("Provide a partitioning method")
             method = partition_method(method)
-            if method in {"GDMA", "BSISA"} and cross_grids:
+            if method in CAMCASP_METHODS and cross_grids:
                 return [dict(wave_function_id=wfn, method=method, basis=basis,
                              grid_id=grid.grid_hash, code_tag=code_tag)
                         for grid in eligible_grids(session, camcasp=True, method=method) for wfn in wfns]
@@ -349,8 +350,8 @@ def expand_parent_inputs(session, model, records, defaults):
         # Expand wave functions alone for DMA0 and for a method-specific default grid.
         cross_grids = True
         method = partition_method(record.get("method", "")) if model is ElectrostaticPartitioning else None
-        if method in {"GDMA", "BSISA"}:
-            if method == "GDMA" and "grid_id" in record:
+        if method in CAMCASP_METHODS:
+            if method == PartitionMethod.GDMA and "grid_id" in record:
                 check_dma_grid(camcasp_settings(method, record.get("settings", {})), record["grid_id"])
             cross_grids = record.get("grid_id") is not None
             if not cross_grids:
@@ -379,7 +380,7 @@ def expand_parent_inputs(session, model, records, defaults):
 def job_already_present(session, model, row, key, force):
     # Prefer the requested version even when a different version was stored first.
     identity = {name: getattr(row, name) for name in key}
-    if getattr(row, "method", None) in {"GDMA", "BSISA"} and "settings" in identity:
+    if getattr(row, "method", None) in CAMCASP_METHODS and "settings" in identity:
         del identity["settings"]
         identity["settings_hash"] = row.settings_hash
     match = session.exec(select(model).filter_by(**identity)).one_or_none()

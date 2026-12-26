@@ -1,12 +1,14 @@
 #!/usr/bin/env python
 
-from . import *
+from argparse import ArgumentParser, Namespace
+from typing import List
+
+from util.import_helper import val_call
 
 from orm_import.utils import get_object_for_tag
 from server_external.populate.examples import population_example
 
 from .wrapper import add_client_args, add_property_arg, process_argv, process_client_args, get_property_args
-available_properties=list(prop_names.keys())
 
 
 
@@ -41,8 +43,11 @@ def main(argv:List[str]|Namespace):
     # Submission needs a configured server and workers.
     if not args.config:
         par.error('--config is required to submit records')
-    from util.dependency_envo import check_dependencies
-    check_dependencies(args.config, model=model)
+
+    # Job records select their producers after parsing the input files.
+    if not hasattr(model, "job_key"):
+        from util.dependency_envo import check_dependencies
+        check_dependencies(args.config, model=model)
 
     from server_external.populate.main import main as main_internal
     address, config_file=process_client_args(args, require_config=True)

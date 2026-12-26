@@ -1,3 +1,4 @@
+from util.producers import HORTON_METHODS
 import json
 import math
 from pathlib import Path
@@ -142,7 +143,7 @@ def exc_partitioning(
     files_for_entries = {}
     try:
         method = getattr(record.method, "value", record.method)
-        if method not in {"MBIS", "LISA"}:
+        if method not in HORTON_METHODS:
             raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method}")
 
         # Generate the method-specific controller and keep unrequested solver defaults.

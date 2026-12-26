@@ -24,7 +24,7 @@ def test_worker_registry(root):
     # Match each registered worker to the committed recipe by Conda environment name.
     install = root / "install"
     registry = yaml.safe_load((install / "env_setup.yml").read_text())
-    recipes = {yaml.safe_load(path.read_text())["name"]: path for path in (install / "run_envos").glob("*.yaml")}
+    recipes = {yaml.safe_load(path.read_text())["name"]: path for path in (install / "run_envos").glob("*.yml")}
     environments = Path(get_conda_base()) / "envs"
 
     # Reuse workers tested by their own repositories and build any missing test environments.

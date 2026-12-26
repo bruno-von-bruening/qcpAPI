@@ -1,3 +1,4 @@
+from util.producers import Producer
 from pathlib import Path
 
 from . import *
@@ -17,12 +18,12 @@ DENSITY_OPERATIONS = {*DENSITY_COMMANDS, "esp_comparison"}
 
 # Population uses the first worker by default.
 PROPERTY_WORKERS = {
-    Wave_Function: ("run_psi4",),
-    Molecular_Polarizability: ("run_psi4",),
-    ElectrostaticPartitioning: ("horton", "camcasp"),
-    Distributed_Polarisabilities: ("camcasp",),
-    KLD: ("qcp_dens",),
-    Distributed_Multipoles: ("qcp_dens",),
+    Wave_Function: (Producer.PSI4,),
+    Molecular_Polarizability: (Producer.PSI4,),
+    ElectrostaticPartitioning: (Producer.HORTON, Producer.CAMCASP),
+    Distributed_Polarisabilities: (Producer.CAMCASP,),
+    KLD: (Producer.DENSITY,),
+    Distributed_Multipoles: (Producer.DENSITY,),
     ISD_SRF: ("iso_density_surface",),
     DNS_ESP_SRF: ("density_esp",),
     MOL_ESP_SRF: ("molecular_esp",),
@@ -46,7 +47,7 @@ def configured_command(entry):
 
 def worker_commands(config, tags):
     # Resolve each registered producer once, including the shared density dispatcher.
-    producers = {tag: "qcp_dens" if tag in DENSITY_OPERATIONS else tag for tag in tags}
+    producers = {tag: Producer.DENSITY if tag in DENSITY_OPERATIONS else tag for tag in tags}
     entries = resolve_worker_entries(config, set(producers.values()))
     commands = {name: configured_command(entry) for name, entry in entries.items()}
     resolved = {tag: commands[name] for tag, name in producers.items()}
@@ -58,7 +59,7 @@ def worker_commands(config, tags):
         script = Path(run_espcmp.__file__).resolve()
         if not script.is_file():
             raise FileNotFoundError(script)
-        resolved["esp_comparison"] = (commands["qcp_dens"][0], str(script))
+        resolved["esp_comparison"] = (commands[Producer.DENSITY][0], str(script))
     return resolved
 
 

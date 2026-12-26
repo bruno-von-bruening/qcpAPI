@@ -230,7 +230,7 @@ def main():
         if args.registry:
             registry = args.registry.resolve()
             entries = yaml.load(registry)["environment"]
-            generated = {p: yaml.load(p) for p in (registry.parent / "run_envos").glob("*.yaml")}
+            generated = {p: yaml.load(p) for p in (registry.parent / "run_envos").glob("*.yml")}
             for worker, settings in entries.items():
                 try:
                     path, remote, revision, commit, filename = worker_recipe(generated.items(), worker, settings)
