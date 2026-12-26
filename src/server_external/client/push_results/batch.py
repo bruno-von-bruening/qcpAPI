@@ -10,6 +10,7 @@ from uuid import UUID
 
 import httpx
 from sqlmodel import SQLModel
+from util.http_util import retry_connect
 from orm_import.qcAPI_database import RecordStatus
 
 from . import finalize_diagnostics
@@ -96,7 +97,7 @@ class UploadQueue:
     def flush(self, address, *, discard=False):
         # Keep every pending result until a complete server response has arrived.
         try:
-            errors = self.submit(address, discard=discard)
+            errors = retry_connect(self.submit, address, discard=discard)
         except Exception as exc:
             raise RuntimeError(f"Recovery script {self.path / 'recover.py'} (--resume-batch {self.path}): {exc}") from exc
         self.acknowledge(errors)

@@ -1,7 +1,9 @@
 from unittest.mock import Mock, call
 
 import pytest
+import httpx
 import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from util import http_util
 
@@ -29,3 +31,31 @@ def test_upload_exhausts_retries(monkeypatch):
         http_util.check_address("localhost:9000", repeats=10)
     assert get.call_count == 10
     assert sleep.call_count == 9
+
+
+def test_retry_connect_only_before_delivery(monkeypatch):
+    # A refused connection is safe to retry even for a non-idempotent job claim.
+    sleep = Mock()
+    monkeypatch.setattr(http_util.time, "sleep", sleep)
+    refused = MaxRetryError(None, "/claim", NewConnectionError(None, "connection refused"))
+    claim = Mock(side_effect=[requests.ConnectionError(refused), "claimed"])
+    assert http_util.retry_connect(claim) == "claimed"
+    sleep.assert_called_once_with(1)
+
+    # Never replay a request with an ambiguous outcome.
+    for error in (requests.ConnectionError("reset during upload"), requests.ReadTimeout(), httpx.ReadError("EOF")):
+        submit = Mock(side_effect=error)
+        with pytest.raises(type(error)):
+            http_util.retry_connect(submit)
+        submit.assert_called_once()
+
+
+def test_retry_connect_has_a_limit(monkeypatch):
+    # Leave the recovery queue in charge once the restart window expires.
+    sleep = Mock()
+    monkeypatch.setattr(http_util.time, "sleep", sleep)
+    upload = Mock(side_effect=httpx.ConnectError("offline"))
+    with pytest.raises(httpx.ConnectError):
+        http_util.retry_connect(upload)
+    assert upload.call_count == 6
+    assert sleep.call_args_list == [call(delay) for delay in (1, 2, 4, 8, 15)]

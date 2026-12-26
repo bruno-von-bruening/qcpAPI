@@ -8,7 +8,7 @@ import httpx
 
 from . import *
 
-from util.http_util import pdtc_address, pdtc_address_tollerant
+from util.http_util import pdtc_address, pdtc_address_tollerant, retry_connect
 from util.requests import get_request
 from util.sql_util import get_primary_key, SQLModelMetaclass
 from orm_import.utils import get_object_for_tag
@@ -20,7 +20,7 @@ def get_file(address: pdtc_address, object:str ,id: str|int, drop_name: str=None
     
     # Resolve the original suffix while retaining the caller's destination name.
     url = f"{address}/get_file/{object}"
-    with requests.get(url, params={"ids": id}, stream=True, timeout=300) as response:
+    with retry_connect(requests.get, url, params={"ids": id}, stream=True, timeout=300) as response:
         response.raise_for_status()
         headers = Message()
         headers["Content-Disposition"] = response.headers["content-disposition"]
@@ -122,7 +122,7 @@ def upload_file(
     # Stream multipart data from disk instead of buffering the full upload.
     with open(file, "rb") as source:
         files = {"file": (Path(file).name, source, "application/octet-stream")}
-        response = httpx.post(url, files=files, timeout=300)
+        response = retry_connect(httpx.post, url, files=files, timeout=300)
     response.raise_for_status()
     message, error = get_message_and_error(response)
     if error is not None:

@@ -1,6 +1,7 @@
 """Input caching and selection for surface jobs."""
 import requests
 
+from util.http_util import retry_connect
 from orm_import.database_declaration import (
     ISD_SRF, ISD_SRF_File, FCHK_File, DNS_ESP_SRF, DNS_ESP_SRF_File,
     DMP_ESP_SRF, DMP_ESP_SRF_File, DMP_vs_DNS_ESP_SRF, MOL_ESP_SRF_File,
@@ -28,8 +29,8 @@ def surface_pages(address, size):
     # Resume completed meshes without materializing the full table.
     after = 0
     while True:
-        response = requests.get(f"{address}/job_batch/surfaces", params=dict(after=after, limit=size),
-                                timeout=30)
+        response = retry_connect(requests.get, f"{address}/job_batch/surfaces", params=dict(after=after, limit=size),
+                                 timeout=30)
         response.raise_for_status()
         ids = response.json()
         if not ids:

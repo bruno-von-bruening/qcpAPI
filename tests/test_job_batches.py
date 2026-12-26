@@ -107,7 +107,8 @@ def test_recovery_script(tmp_path, monkeypatch, args):
     def upload(url, files, timeout):
         calls.append(url)
         if len(calls) == 1:
-            raise httpx.ConnectError("offline")
+            # A lost response requires explicit recovery after the request was sent.
+            raise httpx.ReadError("offline")
         item, = json.loads(files[-1][1][1])
         if args[0] == "retry":
             assert files[0][1][1].read() == b"output"

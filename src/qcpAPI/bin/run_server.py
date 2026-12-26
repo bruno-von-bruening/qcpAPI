@@ -78,7 +78,17 @@ def main(argv:List[str]|Namespace):
         if not do_run:
             my_exit(f"No config file provided. Created a template config file at {config_file}. Please edit it and run again.")
 
-    main_internal(config_file, max_threads=args.max_threads)
+    def reload_server(database):
+        # Re-import the installed packages after shutdown, preserving the launcher PID.
+        command = [sys.executable, "-m", "qcpAPI", "run", "-c", config_file]
+        if args.max_threads is not None:
+            command.extend(["--max-threads", str(args.max_threads)])
+        environment = dict(os.environ, QCPAPI_RESTART_DATABASE=os.path.realpath(database))
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execve(sys.executable, command, environment)
+
+    main_internal(config_file, max_threads=args.max_threads, on_restart=reload_server)
 
 if __name__=='__main__':
     main()

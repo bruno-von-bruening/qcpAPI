@@ -1,5 +1,6 @@
 """Pack, upload, and clean up run files for any calculation."""
 
+from util.http_util import retry_connect
 from util.producers import CAMCASP_METHODS
 from pathlib import Path
 import re
@@ -101,7 +102,7 @@ def push_results_generic(
             upload_file(tracker.server_address, file_model, file_id, file)
 
     # Keep the worker directory available if the result submission fails.
-    response = requests.put(fill_url, json=data)
+    response = retry_connect(requests.put, fill_url, json=data)
     if not 200 <= response.status_code < 300:
         raise requests.HTTPError(
             f"Result upload to {fill_url} returned HTTP {response.status_code}: {response.text}", response=response,

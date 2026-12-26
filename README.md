@@ -359,9 +359,23 @@ With the configs setup the server can be started as:
   qcp_api run -c config.yaml --max-threads 8
 ```
 
-Request a restart of a running server with `qcp_api restart -c config.yaml`.
-The launcher finishes shutdown, reloads the configuration, and starts a fresh
-server instance in the same process.
+Use `qcp_api restart -c config.yaml` for a compatible upgrade. The launcher
+finishes in-flight requests, replaces its Python interpreter, and reloads the
+installed packages and configuration. It keeps the process ID and any
+`--max-threads` override. When reopening the same database, it checks the
+schema and updates the version metadata. Use the same database, storage
+directory and server address for workers that are still running.
+
+Worker IDs and running jobs survive startup. Updated clients retry connection
+failures before delivery with up to 30 seconds of backoff. A lost response
+after a claim or upload may mean the server already committed it. Check the
+queue before retrying manually. The first upgrade from a launcher that clears
+workers requires a manual stop and start after draining jobs. Older clients
+can also fail if they contact the server during the interruption.
+
+If workers have stopped permanently, `qcp_api restart -c config.yaml --reset-workers`
+invalidates **all** claims and requeues running jobs according to their parent
+states. Stop the workers first. Resetting claims leaves their processes running.
 
 ### Updating an older SQLite database
 
@@ -397,11 +411,13 @@ reevaluations and updates ESP references and provenance. Older Cartesian
 quadrupoles are reordered to lower triangular order. Rows explicitly marked
 with historical Cartesian scaling require conversion before migration.
 
-With a running server, use its configuration instead. The server previews its
-own database, shuts down before applying changes, and starts again afterward.
-Check the server log for the update result. If the schema and `Meta` are
-already current, the server keeps running. Add `--force` alongside `--apply`
-when the preview requires it.
+With a running server, the preview uses the versions loaded by that server.
+Metadata-only changes apply online. Structural updates require an empty worker
+registry. The server checks again after shutdown, applies changes in a transaction
+and starts again. Check the server log for the outcome. Add `--force` alongside
+`--apply` when the preview requires it. For upgrades that need a different
+schema than the running code, drain jobs and use the new installation's
+offline `--file` command before starting it.
 
 ```bash
 qcp_api schema_update -c config.yaml

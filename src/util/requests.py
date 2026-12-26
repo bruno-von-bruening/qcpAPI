@@ -1,3 +1,4 @@
+from util.http_util import retry_connect
 from . import *
 
 import requests
@@ -6,7 +7,7 @@ from http import HTTPStatus
 @validate_call
 def get_request(request_code:str):
     
-    response=requests.get(request_code)
+    response = retry_connect(requests.get, request_code)
     
     status_code=response.status_code
     if status_code==HTTPStatus.OK:

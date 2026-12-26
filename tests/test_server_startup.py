@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import socket
@@ -17,7 +18,8 @@ import yaml
 import qcpAPI
 import qcp_orm
 import uvicorn
-from orm_import.database_declaration import Meta
+from orm_import.database_declaration import Code, Compound, Conformation, ISD_SRF, Meta, Wave_Function
+from orm_import.qcAPI_database import RecordStatus
 from server_external import launch_server
 from server_external.launch_server import app_setup
 from util.config import qcAPI_server_config, qcAPI_storage_info
@@ -252,3 +254,88 @@ def test_schema_update_cli_applies_after_shutdown(live_server):
     assert "scheduled" in run_cli("schema_update", "-c", str(config), "--apply")
     wait_ready(metadata_and_tables_are_current)
     assert "already current" in run_cli("schema_update", "-c", str(config), "--apply")
+
+
+def test_structural_update_rechecks_claims_after_shutdown(tmp_path):
+    from orm_import.schema_cleanup import OfflineUpdateRequired, cleanup_database
+
+    # A worker can claim a job after the preview but before the last request drains.
+    database = tmp_path / "jobs.db"
+    database.touch()
+    cleanup_database(database, apply=True)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE partitioning (id INTEGER PRIMARY KEY)")
+    with pytest.raises(OfflineUpdateRequired):
+        cleanup_database(database, apply=True, check_apply=True, metadata_only=True)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO worker (id, hostname, timestamp) VALUES (hex(randomblob(16)), 'local', 1)")
+    with pytest.raises(ValueError, match="worker claims"):
+        cleanup_database(database, apply=True, check_apply=True)
+    assert "Remove partitioning" in cleanup_database(database)
+
+
+def test_restart_preserves_claims_and_explicit_reset_requeues(live_server):
+    config, settings, address, run_cli, wait_ready = live_server
+    database = settings["database_file"]
+
+    # Reserve one surface through each of the two client protocols.
+    engine = create_engine(f"sqlite:///{database}")
+    with Session(engine) as session:
+        code = Code(code="fixture", reported_version="1")
+        compound = Compound(inchikey="helium", elements=["He"], bonds=[])
+        geom = Conformation(compound_id=compound.inchikey, elements=["He"], coordinates=[[0, 0, 0]])
+        wave = Wave_Function(method="hf", basis="sto-3g", conformation_id=geom.id,
+                             code_tag=code.tag, status=RecordStatus.succeeded)
+        session.add_all([code, compound, geom, wave])
+        session.flush()
+        session.add_all(ISD_SRF(id=i, spacing=i / 10, wave_function_id=wave.id, code_tag=code.tag)
+                        for i in (1, 2))
+        session.commit()
+    engine.dispose()
+    single = requests.get(f"{address}/get_next/ISD_SRF?record_id=1", timeout=5).json()
+    batch, = requests.post(f"{address}/job_batch/claim/ISD_SRF?limit=1", json={}, timeout=5).json()
+    workers = [single["worker_id"], batch["worker_id"]]
+
+    def last_started():
+        with closing(sqlite3.connect(database)) as db:
+            return db.execute("SELECT max(last_started) FROM qcpapi_version").fetchone()[0]
+
+    # Online metadata maintenance should neither recycle the server nor drop reservations.
+    started = last_started()
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE meta SET qcpAPI_version='previous'")
+    assert "without restarting" in run_cli("schema_update", "-c", str(config), "--apply")
+    assert last_started() == started
+    with closing(sqlite3.connect(database)) as db, db:
+        assert db.execute("SELECT qcpAPI_version FROM meta").fetchone() == (qcpAPI.__version__,)
+        db.execute("CREATE TABLE partitioning (id INTEGER PRIMARY KEY)")
+    blocked = requests.post(f"{address}/schema_update?force=true", timeout=5)
+    assert blocked.status_code == 409 and "worker claims" in blocked.text
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("DROP TABLE partitioning")
+        db.execute("UPDATE meta SET qcpAPI_version='previous'")
+
+    # Reconnect to the same database. Both reservations and the original timestamp survive.
+    run_cli("restart", "-c", str(config))
+    wait_ready(lambda: last_started() > started)
+    assert requests.post(f"{address}/job_batch/heartbeat", json=workers, timeout=5).json() == 2
+    assert requests.get(f"{address}/get_next/ISD_SRF", timeout=5).status_code == 204
+    data = {"main_record": {**single["record"], "status": RecordStatus.succeeded}, "sub_entries": {}}
+    reply = requests.put(f"{address}/fill/ISD_SRF/{workers[0]}", json=data, timeout=5)
+    assert reply.ok, reply.text
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT timestamp FROM isd_srf WHERE id=2").fetchone() == (batch["record"]["timestamp"],)
+
+    # The explicit reset releases only unfinished work and invalidates the old batch token.
+    started = last_started()
+    run_cli("restart", "-a", address, "--reset-workers")
+    wait_ready(lambda: last_started() > started)
+    assert requests.post(f"{address}/job_batch/heartbeat", json=workers, timeout=5).json() == 0
+    info = requests.get(f"{address}/info/ISD_SRF", timeout=5).json()
+    assert info["succeeded"] == info["pending"] == 1
+    replacement, = requests.post(f"{address}/job_batch/claim/ISD_SRF?limit=1", json={}, timeout=5).json()
+    assert replacement["record"]["id"] == 2
+    old = dict(model="ISD_SRF", id=2, worker_id=workers[1], timestamp=batch["record"]["timestamp"], count=0)
+    response = requests.post(f"{address}/job_batch/submit", files={"manifest": ("batch.json", json.dumps([old]))},
+                             timeout=5)
+    assert "Expired claim" in response.json()["errors"][workers[1]]

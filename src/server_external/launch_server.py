@@ -1,4 +1,5 @@
 import datetime, copy
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from queue import Queue
@@ -12,18 +13,13 @@ from typing import List
 from fastapi import FastAPI, HTTPException, Request,Depends
 from anyio.to_thread import current_default_thread_limiter
 import contextlib # allows to run e.g. with calling server trough a with statment.
-from sqlmodel import SQLModel, func, col, select,delete, Session,create_engine,update
+from sqlmodel import SQLModel, func, col, select, Session,create_engine,update
 from sqlalchemy.orm import load_only
 from fastapi.encoders import jsonable_encoder
 from http import HTTPStatus
 
 from util.import_helper import *
 
-from orm_import.qcAPI_database import (
-    #Status,
-    Worker,
-    RecordStatus,
-)
 # from data_base.database_declaration import (
 #     Compound,
 #     Conformation,
@@ -224,17 +220,22 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
     # lifespan window (will run at begining and end of server's life) https://fastapi.tiangolo.com/advanced/events/
     def create_db_and_tables():
         SQLModel.metadata.create_all(engine)
-    def delete_all_workers():
-        with Session(engine) as session:
-            # session.query(Worker).delete()
-            session.exec(delete(Worker))
-            session.commit()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # Check the upload root before changing the database or accepting jobs.
         storage_root = storage_info.storage_root_directory
         if not os.path.isdir(storage_root):
             raise ValueError(f"storage_info.storage_root_directory must be an existing directory: {storage_root!r}")
+
+        # Only a restart of this database can update version metadata unattended.
+        previous = os.environ.pop("QCPAPI_RESTART_DATABASE", None)
+        if previous == os.path.realpath(db_file):
+            from orm_import.schema_cleanup import OfflineUpdateRequired, cleanup_database
+            try:
+                cleanup_database(db_file, apply=True, metadata_only=True)
+            except OfflineUpdateRequired as error:
+                raise RuntimeError("Schema changes require an explicit schema_update: " + ", ".join(error.args)) from error
 
         create_db_and_tables()
         update_meta_table(engine)
@@ -248,8 +249,6 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
             ensure_dependency_indexes(session.connection())
             refresh_dependencies(session.connection())
             session.commit()
-
-        delete_all_workers()
 
         # Bound blocking work in this event loop and restore the host's limit at shutdown.
         limiter = current_default_thread_limiter()
@@ -358,7 +357,7 @@ def start_server(
     except Exception as ex:
         raise Exception(f"Error starting server: {ex}")
 
-def main(config: pdtc_file | qcAPI_server_config, *, max_threads=None):
+def main(config: pdtc_file | qcAPI_server_config, *, max_threads=None, on_restart=None):
     """Serve until the launcher is stopped, restarting on request."""
     restart_actions = Queue(maxsize=1)
     while True:
@@ -375,5 +374,14 @@ def main(config: pdtc_file | qcAPI_server_config, *, max_threads=None):
             return
         action = restart_actions.get_nowait()
         if action is not None:
-            action()
+            try:
+                action()
+            except Exception:
+                # The transaction rolled back. Serve the original schema with the loaded code.
+                logging.getLogger("uvicorn.error").exception("Maintenance rolled back for %s", current.database_file)
+                continue
+
+        # Only the public CLI owns its interpreter. Embedded launchers can loop in place.
+        if on_restart is not None:
+            on_restart(current.database_file)
 

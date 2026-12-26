@@ -6,6 +6,7 @@ from threading import Event, Thread
 
 import requests
 
+from util.http_util import retry_connect
 from orm_import.qcAPI_database import RecordStatus
 from server_internal.get.get_ext import return_data
 from util.job_warnings import capture_job_warnings
@@ -29,7 +30,7 @@ def claim(address, model, size, *, ids=None, method=None, surfaces=None, tag=Non
         return [job] if job else []
 
     # Reserve rows and fetch their metadata in one request.
-    response = requests.post(f"{address}/job_batch/claim/{model.__name__}",
+    response = retry_connect(requests.post, f"{address}/job_batch/claim/{model.__name__}",
                              json={"ids": ids, "surfaces": surfaces, **({"filters": filters} if filters else {})},
                              params={"method": method, "code_tag": tag, "limit": size}, timeout=60)
     response.raise_for_status()

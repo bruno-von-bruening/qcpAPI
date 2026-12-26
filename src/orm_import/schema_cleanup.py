@@ -297,6 +297,10 @@ def apply_cleanup(connection, existing, current, missing, outdated, obsolete, mi
     for (view,) in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'view'"):
         connection.execute(f"SELECT * FROM {quote_identifier(view)} LIMIT 0")
 
+    write_meta(connection, meta, versions)
+
+
+def write_meta(connection, meta, versions):
     # Preserve the original creation time and other metadata on an existing row.
     if meta is None:
         now = time()
@@ -311,8 +315,12 @@ def apply_cleanup(connection, existing, current, missing, outdated, obsolete, mi
         )
 
 
+class OfflineUpdateRequired(ValueError):
+    """The live update found structural changes that require exclusive access."""
+
+
 def cleanup_database(database: str | Path, *, apply: bool = False, force: bool = False,
-                     check_apply: bool = False) -> list[str]:
+                     check_apply: bool = False, metadata_only: bool = False) -> list[str]:
     # Hold a write lock from inspection through commit so row counts cannot change.
     mode = "rw" if apply else "ro"
     current = current_definitions()
@@ -331,12 +339,12 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
             columns = {row[1] for row in connection.execute(f"PRAGMA table_info({quote_identifier(table)})")}
             if "avr" in columns and "mean" not in columns:
                 renamed.append(f"Rename {table}.avr to mean")
-                if apply:
+                if apply and not metadata_only:
                     connection.execute(f"ALTER TABLE {quote_identifier(table)} RENAME COLUMN avr TO mean")
                 existing[table][key] = re.sub(r"\bavr\b", "mean", existing[table][key])
 
         # Compare the remaining schema changes after accounting for the column rename.
-        if renamed and apply:
+        if renamed and apply and not metadata_only:
             existing = definitions(connection)
         # Add the CamCASP index in place when the partitioning table already exists.
         index = ("index", "uq_camcasp_settings")
@@ -375,10 +383,19 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
         ]
         if add_index and parent not in outdated:
             changes.append("Create index uq_camcasp_settings")
-            if apply:
+            if apply and not metadata_only:
                 connection.execute(index_sql)
+
+        # Check reservations again under the write lock after the listener drains.
+        if changes and check_apply and "worker" in existing:
+            if connection.execute("SELECT 1 FROM worker LIMIT 1").fetchone():
+                raise ValueError("Finish or reset worker claims before applying structural changes")
+        if metadata_only and changes:
+            raise OfflineUpdateRequired(*changes)
         if meta is None or meta[1:] != versions:
             changes.append(f"Record qcpAPI {versions[0]} and qcp_orm {versions[1]} in Meta")
-        if apply:
+        if apply and metadata_only:
+            write_meta(connection, meta, versions)
+        elif apply:
             apply_cleanup(connection, existing, current, missing, outdated, obsolete, migrations, meta, versions)
     return changes

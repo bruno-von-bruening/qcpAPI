@@ -1,19 +1,33 @@
 from . import *
+import httpx
 import requests
+from urllib3.exceptions import NewConnectionError
 
-def check_address(address):
-    import requests
-    try:
-        response=requests.get(address)
-    except Exception as ex:
-        raise Exception(f"Cannot communicate with address ({address}):\n {ex}")
+
+def retry_connect(request, *args, **kwargs):
+    """Wait through a short restart only when the request never reached the server."""
+    # A read failure could mean that a claim or fill has already committed.
+    for delay in (1, 2, 4, 8, 15, None):
+        try:
+            return request(*args, **kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout, requests.ConnectionError) as error:
+            if isinstance(error, requests.ConnectionError) and not isinstance(error, requests.ConnectTimeout):
+                cause = error.args[0] if error.args else None
+                if not isinstance(getattr(cause, "reason", cause), NewConnectionError):
+                    raise
+            if delay is None:
+                raise
+            time.sleep(delay)
 
 
 @val_call
 def check_server_responsiveness(address:str, timemout:float|int=6, negate=False):
     """ If negate I actually expect the command to succeed """
     try:
-        response=requests.get(address, timeout=timemout)
+        if negate:
+            response = requests.get(address, timeout=timemout)
+        else:
+            response = retry_connect(requests.get, address, timeout=timemout)
     except requests.exceptions.Timeout as ex:
         raise ex
     except Exception as ex:

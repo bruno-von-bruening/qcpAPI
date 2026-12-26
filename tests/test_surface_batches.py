@@ -58,7 +58,7 @@ def test_claim_release_and_resume(tmp_path, monkeypatch):
 
         # A network interruption leaves durable claims. Unstarted jobs return to pending on retry.
         queue = UploadQueue.create(tmp_path, jobs, "http://testserver")
-        monkeypatch.setattr(httpx, "post", Mock(side_effect=httpx.ConnectError("offline")))
+        monkeypatch.setattr(httpx, "post", Mock(side_effect=httpx.ReadError("lost response")))
         with pytest.raises(RuntimeError, match="resume-batch"):
             queue.flush("http://testserver")
         assert (queue.path / "claims.json").is_file()

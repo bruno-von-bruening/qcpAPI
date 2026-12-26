@@ -1,3 +1,4 @@
+from util.http_util import retry_connect
 from util.producers import HORTON_METHODS, PartitionMethod, Producer, choose_partition_code
 from pathlib import Path
 from tempfile import mkdtemp
@@ -262,7 +263,7 @@ def prefetch(jobs, registries):
     keys = [(model.__name__, key) for model, key in needed]
     owner = registries[jobs[0].worker_id]
     directory = Path(mkdtemp(dir=owner.staging))
-    with requests.post(f"{owner.address}/job_batch/inputs", json=keys, stream=True, timeout=300) as response:
+    with retry_connect(requests.post, f"{owner.address}/job_batch/inputs", json=keys, stream=True, timeout=300) as response:
         response.raise_for_status()
         with tarfile.open(fileobj=response.raw, mode="r|") as archive:
             for index, (member, (key, consumers)) in enumerate(zip(archive, needed.items(), strict=True)):

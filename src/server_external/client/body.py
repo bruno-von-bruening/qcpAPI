@@ -1,3 +1,4 @@
+from util.http_util import retry_connect
 from . import *
 
 from qcp_global_utils.shell_processes.process_resources import monitor_process_resources
@@ -51,7 +52,13 @@ def wait_for_job_completion(tracker:Tracker, record:SQLModel, res, delay) ->Tupl
             self.last_checked=time.time()
     
     def check_job_already_done(clock:my_clock, force_print=False):
-        response = requests.get(f"{tracker.server_address}/get_status/{type(record).__name__}/{get_primary_key(record)}?worker_id={tracker.worker_id}")
+        # A missed heartbeat should not terminate the local calculation.
+        url = f"{tracker.server_address}/get_status/{type(record).__name__}/{get_primary_key(record)}"
+        try:
+            response = requests.get(url, params={"worker_id": tracker.worker_id}, timeout=30)
+        except (requests.ConnectionError, requests.Timeout) as error:
+            print_flush(f"Could not refresh job claim: {error}")
+            return False
         if response.status_code != HTTPStatus.OK:
             print_flush(
                 f"Error getting record status. Got status code: {response.status_code} , text={response.text}"
@@ -131,7 +138,7 @@ def get_next_record(
         request_code = f"get_next/{property}"
         the_request = f"{serv_adr}/{request_code}"
         params = {"method": method, "for_production": for_production, "record_id": record_id}
-        response = requests.get(the_request, params=params)
+        response = retry_connect(requests.get, the_request, params=params)
         status_code=response.status_code
         
         # Break because there are no jobs left

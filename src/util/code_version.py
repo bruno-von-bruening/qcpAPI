@@ -6,6 +6,7 @@ from warnings import warn
 
 import requests
 
+from util.http_util import retry_connect
 from orm_import.database_declaration import Code, Wave_Function
 
 
@@ -45,7 +46,7 @@ def executable_version(executable, tracker=None):
 def populate_code_tag(address, executable):
     # Identify the same executable at population and execution.
     name, version = executable_version(executable)
-    response = requests.post(f"{address}/populate/Code", json={"code": name, "reported_version": version}, timeout=30)
+    response = retry_connect(requests.post, f"{address}/populate/Code", json={"code": name, "reported_version": version}, timeout=30)
     response.raise_for_status()
     return response.json()["tag"]
 
@@ -72,7 +73,7 @@ def register_code_version(executable, tracker, record, expected=None):
             raise ValueError(f"Worker {name} {version} does not match claimed producer {claimed}")
         return code
 
-    response = requests.post(f"{tracker.server_address}/populate/Code",
+    response = retry_connect(requests.post, f"{tracker.server_address}/populate/Code",
                              json=code.model_dump(mode="json"), timeout=30)
     response.raise_for_status()
     saved = Code.model_validate(response.json())

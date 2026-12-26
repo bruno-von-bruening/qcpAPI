@@ -1,5 +1,6 @@
 """Select batches of starting jobs and schedule their dependent calculations."""
 
+from util.http_util import retry_connect
 from util.producers import PartitionMethod, Producer, choose_partition_code, partition_method
 import json
 from collections.abc import Iterator
@@ -41,13 +42,13 @@ def stockholder_jobs(address, commands, parents, model, size):
         return
 
     unique = {grid.grid_hash: grid.model_dump(mode="json") for grid in grids.values()}
-    response = requests.post(f"{address}/populate/grid_setup", json={"records": list(unique.values())}, timeout=30)
+    response = retry_connect(requests.post, f"{address}/populate/grid_setup", json={"records": list(unique.values())}, timeout=30)
     response.raise_for_status()
 
     # Populate jobs only after their grids exist.
     tag = populate_code_tag(address, commands[Producer.DENSITY])
     records = [dict(partitioning_id=key, grid_id=grid.grid_hash, code_tag=tag) for key, grid in grids.items()]
-    response = requests.post(f"{address}/populate/{model.__name__}", json={"records": records}, timeout=30)
+    response = retry_connect(requests.post, f"{address}/populate/{model.__name__}", json={"records": records}, timeout=30)
     response.raise_for_status()
     population = response.json()
     print_flush(population["message"])
@@ -77,7 +78,7 @@ def claim_surface_kld(registry, surface_id, reference, size=1):
         sampled = registry.staging / f"density-{row.id}.npz"
         if sampled.is_file():
             registry.sampled_densities[row.wave_function_id, grid_id] = sampled
-        response = requests.post(f"{registry.address}/populate/KLD",
+        response = retry_connect(requests.post, f"{registry.address}/populate/KLD",
                                  json={"code_tag": tag, "density_map_id": row.id}, timeout=30)
         response.raise_for_status()
         population = response.json()
@@ -106,7 +107,7 @@ def surface_jobs(registry, stages, leads, size):
 
         worker, = PROPERTY_WORKERS[model]
         tag = registry.producer_tags[worker]
-        response = requests.post(f"{registry.address}/populate/{model.__name__}", params={"ids": surfaces},
+        response = retry_connect(requests.post, f"{registry.address}/populate/{model.__name__}", params={"ids": surfaces},
                                  json={"code_tag": tag}, timeout=120)
         response.raise_for_status()
         print_flush(response.json()["message"])
