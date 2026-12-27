@@ -18,10 +18,10 @@ from qcp_global_utils.pydantic.pydantic import file as pdtc_file, directory as p
 FAVICON_KEY='QCAPI_FAVICON'
 
 
-NAME_BSISA='BSISA'
-NAME_LISA='LISA'
-NAME_GDMA='GDMA'
-NAME_MBIS='MBIS'
+NAME_BSISA='bsisa'
+NAME_LISA='lisa'
+NAME_GDMA='gdma'
+NAME_MBIS='mbis'
 
 
 from rdkit import Chem
@@ -93,9 +93,9 @@ def auto_inchi(
 print_flush = partial(print, flush=True)
 
 @validate_call
-def make_upper(string:str):
-    return string.upper()
-part_method_choice=Annotated[ Literal['MBIS','LISA','GISA','GDMA','BSISA'], BeforeValidator(make_upper)]
+def make_lower(string:str):
+    return string.lower()
+part_method_choice=Annotated[ Literal['mbis','lisa','gisa','gdma','bsisa'], BeforeValidator(make_lower)]
 
 
 

@@ -8,7 +8,7 @@ from sqlmodel import delete
 from . import *
 from orm_import.database_declaration import ElectrostaticPartitioning_Run_Files, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF
 from orm_import.qcAPI_database import File_Model
-from util.sql_util import get_primary_key, get_duplicate_entries
+from util.sql_util import get_primary_key, get_duplicate_entries, normalize_filter
 
 from orm_import.utils import object_mapper, get_object_for_tag
 @validate_call
@@ -217,6 +217,7 @@ def operation_functions(app, SessionDep, storage_info):
             for name, value in selected.items():
                 if name not in model.model_fields:
                     raise ValueError(f"Unknown {model.__name__} filter {name}")
+                value = normalize_filter(model, name, value)
                 column = getattr(model, name)
                 query = query.where(column.in_(value) if isinstance(value, list) else column == value)
         except (ValueError, KeyError) as error:

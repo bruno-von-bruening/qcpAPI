@@ -54,7 +54,11 @@ def camcasp_settings(method, settings, basis=None):
         raise ValueError("CamCASP settings must be an object")
     values = values.copy()
     if partition_method(method) == PartitionMethod.BSISA:
+        if isinstance(values.get("basis"), str):
+            values["basis"] = values["basis"].lower()
         for choice in (basis, values.pop("isa_basis", None)):
+            if isinstance(choice, str):
+                choice = choice.lower()
             if choice is not None and values.setdefault("basis", choice) != choice:
                 raise ValueError("Conflicting BS-ISA basis sets")
         return bsisa_settings(**values)

@@ -58,7 +58,7 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
     main(["-p", "part", "--example"])
     example = capsys.readouterr().out
     record, = yaml.safe_load(example)["records"]
-    assert record["method"] == "LISA" and record["settings"] == {"basis": "gbasis0", "lmax": 5}
+    assert record["method"] == "lisa" and record["settings"] == {"basis": "gbasis0", "lmax": 5}
 
     # Submit the generated file and verify the selected inputs in the actual row.
     environment = version_only_worker(tmp_path, "horton")

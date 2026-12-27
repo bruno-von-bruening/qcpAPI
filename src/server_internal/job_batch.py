@@ -22,6 +22,7 @@ from server_internal.fill.fill import wrapper_gen_fill
 from server_internal.fill.uploads import stage_uploads
 from server_internal.get.get_ext import create_worker, make_production_data, queued_jobs, return_data
 from util.trackers import track_http_request
+from util.sql_util import normalize_filter
 
 
 SURFACES = (
@@ -44,7 +45,7 @@ def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, fil
                 or not all(isinstance(value, str) and value for value in values)):
             raise HTTPException(422, f"Invalid {model.__name__} filter {name}")
         column = model.__table__.columns[name]
-        query = query.where(column.in_(values))
+        query = query.where(column.in_(normalize_filter(model, name, values)))
     if ids is not None:
         query = query.where(model.id.in_(ids))
     if surfaces is not None:
@@ -53,7 +54,7 @@ def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, fil
     if code_tag:
         query = query.where(model.code_tag == code_tag)
     if method:
-        query = query.where(model.method == method)
+        query = query.where(model.method == normalize_filter(model, "method", method))
 
     # One transaction reserves the block. Each row has its own worker ID.
     jobs = []

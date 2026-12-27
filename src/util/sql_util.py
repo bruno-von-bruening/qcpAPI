@@ -13,6 +13,17 @@ from sqlmodel.main import SQLModelMetaclass
 
 #my_model= Annotated[SQLModel, BeforeValidator(check_sqlmodel)]
 
+def normalize_filter(model, field, value):
+    # Normalize scientific names only. IDs, file paths and code tags retain their case.
+    from orm_import.database_declaration import ElectrostaticPartitioning, Wave_Function
+
+    if model is Wave_Function:
+        return model.normalize_filter_value(field, value)
+    if model is ElectrostaticPartitioning and field == "method":
+        return [item.lower() for item in value] if isinstance(value, list) else value.lower()
+    return value
+
+
 def sqlmodel_formatter(input):
     if isinstance(input, dict):
         return input
@@ -119,7 +130,7 @@ def filter_db_query(object, filter_args: my_dict, only_ids:bool=False):
                     )
                 else:
                     assert isinstance(value[0], the_type ), f"Excpected data type {str(field_type)} but filters (list of values) gives values as {type(value)}: {value[0]}"
-                    query=query.where( the_field.in_(val))
+                    query=query.where( the_field.in_(value))
                 return query    
             except Exception as ex: my_exception(f"Could not add filter to query",ex)
 
@@ -127,8 +138,7 @@ def filter_db_query(object, filter_args: my_dict, only_ids:bool=False):
             # Check if field exists for given key and get this field
             field,field_type=get_field(object, key)
 
-            # 
-            query=add_to_query(query, field, field_type, val)
+            query = add_to_query(query, field, field_type, normalize_filter(object, key, val))
 
         return query
     except Exception as ex:

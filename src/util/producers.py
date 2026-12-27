@@ -12,11 +12,11 @@ class Producer(str, Enum):
 
 
 class PartitionMethod(str, Enum):
-    LISA = "LISA"
-    GISA = "GISA"
-    MBIS = "MBIS"
-    GDMA = "GDMA"
-    BSISA = "BSISA"
+    LISA = "lisa"
+    GISA = "gisa"
+    MBIS = "mbis"
+    GDMA = "gdma"
+    BSISA = "bsisa"
 
     __str__ = str.__str__
 
@@ -41,9 +41,9 @@ CAMCASP_METHODS = frozenset(method for method, code in PARTITION_CODES.items() i
 
 
 def partition_method(method: str) -> PartitionMethod:
-    # CamCASP calls GDMA "DMA". Store all spellings of BS-ISA as BSISA.
-    name = method.strip().upper()
-    aliases = {"DMA": PartitionMethod.GDMA, "BS-ISA": PartitionMethod.BSISA, "BS_ISA": PartitionMethod.BSISA}
+    # CamCASP calls GDMA "DMA". Store all spellings of BS-ISA as bsisa.
+    name = method.strip().lower()
+    aliases = {"dma": PartitionMethod.GDMA, "bs-isa": PartitionMethod.BSISA, "bs_isa": PartitionMethod.BSISA}
     return aliases.get(name) or PartitionMethod(name)
 
 

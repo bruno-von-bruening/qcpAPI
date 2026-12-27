@@ -421,6 +421,13 @@ When the preview lists a data migration, use both flags with the updated ORM.
 qcp_api schema_update --file path/to/database.db --apply --force
 ```
 
+Install the matching qcp_orm and qcpAPI changes together. The partitioning
+migration stores method and basis names in lowercase, including named auxiliary
+bases. Basis file paths keep their case. The migration preserves wave-function
+and partitioning IDs and recalculates settings hashes. If two rows would become
+the same job, the preview reports their IDs and the update stops without merging
+them. Use the new settings hash for any affected lookup.
+
 The migration preserves native moment and ESP map IDs and records each
 partitioning as the producer of its native moments. It copies the wave function,
 grid and code tag, and updates the grid constraints for CamCASP. Intermediate
@@ -523,8 +530,10 @@ The CLI checks the server once with a two-second timeout before sending the requ
 
 ```bash
 qcp_api operations reset -c config.yaml -p dns_esp_srf --filters status__-2
+qcp_api operations reset -c config.yaml -p electrostatic_partitioning --filters method__bsisa status__-2
 ```
 
+Table aliases, methods and named wave-function bases accept either case.
 Status `-2` means running. Check that the selected jobs have stopped before
 resetting them to pending. Applying a reset requires an explicit server and
 `--force`. Different filter fields must all match. Repeating a field matches

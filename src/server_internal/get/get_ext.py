@@ -201,7 +201,7 @@ def create_new_worker(session, request, property, method=None, for_production=Tr
         if UNIQUE_NAME not in {NAME_WFN, NAME_PART, NAME_IDSURF, NAME_ESPRHO, NAME_ESPDMP,
                                MOL_ESP_SRF.__name__, MOL_vs_DNS_ESP_SRF.__name__, NAME_ESPCMP, NAME_DISPOL, NAME_MOLPOL, KLD.__name__, Distributed_Multipoles.__name__}:
             raise ValueError(f"Cannot process property {property!r}")
-        prop_args = {"method": method.upper()} if UNIQUE_NAME == NAME_PART and method else {}
+        prop_args = {"method": method.lower()} if UNIQUE_NAME == NAME_PART and method else {}
 
         # Reserve the SQLite writer before selecting a pending job, including for untargeted claims.
         if record_id is not None:

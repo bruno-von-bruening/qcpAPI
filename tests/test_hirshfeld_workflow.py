@@ -61,7 +61,7 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
     run_cli(config, "populate", table, "--files", str(inputs))
     partitioning = get_record(address, table)
     assert partitioning["wave_function_id"] == wave_function_id
-    assert partitioning["method"] == "MBIS"
+    assert partitioning["method"] == "mbis"
 
     scratch = str(config.parent / "scratch")
     property_tag = "part" if checkpoint is not None else "part_nokld"

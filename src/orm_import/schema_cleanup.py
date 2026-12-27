@@ -14,8 +14,8 @@ from qcpAPI import __version__
 from .pre_dmp import PRE_DMP, PRE_ORDERING, SEPARATE_ORDERING, SPLIT_DMP
 
 
-# Only the previous method constraint changes. Preserve every existing fit and its ID.
-PRE_GISA = """CREATE TABLE electrostatic_partitioning (
+# Recognize the uppercase layouts before and after GISA support.
+LEGACY_PARTITIONING = """CREATE TABLE electrostatic_partitioning (
     status INTEGER NOT NULL,
     timestamp FLOAT NOT NULL,
     side_result_from VARCHAR NOT NULL,
@@ -37,6 +37,9 @@ PRE_GISA = """CREATE TABLE electrostatic_partitioning (
     FOREIGN KEY(grid_id) REFERENCES grid_setup (grid_hash),
     FOREIGN KEY(wave_function_id) REFERENCES wave_function (id)
 )"""
+
+
+GISA_PARTITIONING = LEGACY_PARTITIONING.replace("'BSISA')", "'BSISA','GISA')")
 
 
 COLUMN_BACKFILL = {
@@ -112,7 +115,7 @@ def plan_cleanup(connection, existing, current):
         if connection.execute(f"SELECT 1 FROM {quote_identifier(table)} LIMIT 1").fetchone():
             known = [PRE_DMP[table]] if table in PRE_DMP else []
             if table == "electrostatic_partitioning":
-                known.append(PRE_GISA)
+                known.extend((LEGACY_PARTITIONING, GISA_PARTITIONING))
             if table == "distributed_multipoles":
                 known.extend([SEPARATE_ORDERING, SEPARATE_ORDERING.replace("normalization", "convention"),
                               PRE_ORDERING, SPLIT_DMP[table], SPLIT_DMP[table].replace("normalization", "convention")])
@@ -279,6 +282,27 @@ def merge_job_history(connection):
     connection.execute("DROP TABLE temp.job_ids")
 
 
+def prepare_partitioning(connection):
+    from qcp_orm.util.partitioning_settings import canonical_settings, partitioning_settings_hash
+
+    # Normalize a temporary copy before rebuilding the immutable scientific identity.
+    connection.create_function("canonical_settings", 1, canonical_settings)
+    connection.create_function("settings_digest", 1, partitioning_settings_hash)
+    connection.execute("CREATE TEMP TABLE saved_electrostatic_partitioning AS SELECT * FROM electrostatic_partitioning")
+    connection.execute("""
+        UPDATE saved_electrostatic_partitioning
+        SET method = lower(method), settings = canonical_settings(settings), settings_hash = settings_digest(settings)
+    """)
+
+    # Report conflicts during preview as well as application, including jobs without grids.
+    collision = connection.execute("""
+        SELECT group_concat(id) FROM saved_electrostatic_partitioning
+        GROUP BY wave_function_id, method, settings, grid_id, code_tag HAVING count(*) > 1 LIMIT 1
+    """).fetchone()
+    if collision:
+        raise ValueError(f"Lowercase names would merge electrostatic_partitioning IDs {collision[0]}")
+
+
 def restore_rows(connection, table):
     # Copy all original columns and supply only the new provenance fields.
     additions = COLUMN_BACKFILL[table].copy()
@@ -299,7 +323,7 @@ def restore_rows(connection, table):
 
 def apply_cleanup(connection, existing, current, missing, outdated, obsolete, migrations, meta, versions):
     # Preserve registered data before rebuilding tables inside the same transaction.
-    for table in migrations:
+    for table in migrations - {"electrostatic_partitioning"}:
         connection.execute(f"CREATE TEMP TABLE saved_{table} AS SELECT * FROM {table}")
     for table in sorted(outdated | obsolete):
         connection.execute(f"DROP TABLE {quote_identifier(table)}")
@@ -392,6 +416,9 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
             else:
                 migrations.add("distributed_multipoles")
                 renamed.append("Merge dmp_calculation jobs, summaries and archive links into distributed_multipoles")
+        if parent in migrations:
+            prepare_partitioning(connection)
+            renamed.append("Lowercase partitioning methods and named bases, preserving IDs and refreshing settings hashes")
         if blockers:
             raise ValueError("\n".join(blockers))
         if migrations and (apply or check_apply) and not force:

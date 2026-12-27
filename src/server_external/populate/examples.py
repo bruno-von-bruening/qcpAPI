@@ -77,7 +77,7 @@ records:
 # Numerical DMA defaults to 80 x 590 and BSISA to 40 x 434.
 records:
   - wave_function_id: inherit_all  # Or supply a list of completed wave function IDs.
-    method: LISA                  # Use the stockholder alias to exclude GDMA.
+    method: lisa                  # Use the stockholder alias to exclude GDMA.
     # grid_id: "6ab4789d491c1bc9"  # Optional registered Horton grid for this fit and its KLD.
     settings:
       basis: gbasis0

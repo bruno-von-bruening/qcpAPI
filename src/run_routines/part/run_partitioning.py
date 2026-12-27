@@ -175,8 +175,8 @@ def exc_partitioning(
             raise ValueError(f"Horton partitioning supports {', '.join(sorted(HORTON_METHODS))}, got {method}")
 
         # Generate the method-specific controller and keep unrequested solver defaults.
-        config = worker_example([python, horton_script, "--method", method, "--example"],
-                                "horton_wpart_controller.yml", method=method)
+        config = worker_example([python, horton_script, "--method", method.upper(), "--example"],
+                                "horton_wpart_controller.yml", method=method.upper())
         settings = json.loads(record.settings)
         changes = {key: settings[key] for key in ("basis", "solver", "lmax") if key in settings}
         hardware = {"num_threads": tracker.num_threads}

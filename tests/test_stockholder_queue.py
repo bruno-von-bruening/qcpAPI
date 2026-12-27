@@ -91,7 +91,7 @@ def test_queued_kld_waits_for_weights(tmp_path, method):
         result = api.post(claim + "ElectrostaticPartitioning", json=selection)
         row, = result.json()
         assert row["record"]["id"] == job.partitioning_id
-        assert db.exec(select(ElectrostaticPartitioning).filter_by(method="GDMA")).one().status == RecordStatus.pending
+        assert db.exec(select(ElectrostaticPartitioning).filter_by(method="gdma")).one().status == RecordStatus.pending
 
         # Neither the single nor batch endpoint can claim the KLD until both prerequisites exist.
         event.listen(db, "after_flush", track_changes)

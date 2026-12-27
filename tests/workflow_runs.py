@@ -65,6 +65,8 @@ class IndividualRun:
             actual = self.record[key]
             if key == "settings":
                 actual = json.loads(actual)
+            if self.table == ElectrostaticPartitioning.__name__ and key == "method":
+                expected = expected.lower()
             assert actual == expected, key
         with open_run_archive(self.address, self.table, self.id) as (archive, directory):
             payload = json.load(archive.extractfile(f"{directory}/results_for_database.json"))

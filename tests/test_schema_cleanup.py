@@ -270,7 +270,7 @@ def test_migrate_populated_multipole_sources(tmp_path, split):
 def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
     from sqlmodel import Session, create_engine, select
     from orm_import import database_declaration as m
-    from orm_import.schema_cleanup import PRE_GISA, cleanup_database
+    from orm_import.schema_cleanup import LEGACY_PARTITIONING, cleanup_database
     from server_internal.populate.populate import populate_main
 
     # Restore the previous method constraint around an existing LISA fit with children.
@@ -279,8 +279,9 @@ def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
         table = "electrostatic_partitioning"
         original = db.execute(f"SELECT * FROM {table}").fetchall()
         db.execute(f"DROP TABLE {table}")
-        db.execute(PRE_GISA)
-        db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?,?,?,?,?,?,?)", original)
+        db.execute(LEGACY_PARTITIONING)
+        legacy = [(*row[:7], row[7].upper(), *row[8:]) for row in original]
+        db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?,?,?,?,?,?,?)", legacy)
 
     # The migration needs explicit consent and preserves fit IDs and child references.
     with pytest.raises(ValueError, match="electrostatic_partitioning"):
@@ -355,3 +356,42 @@ def test_inherit_migrated_moments(tmp_path, forced):
         assert session.get(m.Distributed_Multipoles, key).side_result_from == "none"
         assert session.get(m.DMP_ESP_SRF, 5).partitioning_id == 7
     engine.dispose()
+
+
+@pytest.mark.parametrize("collision", [False, True])
+@pytest.mark.parametrize("method", ["LISA", "GISA"])
+def test_lowercase_partitioning_preserves_ids(tmp_path, collision, method):
+    from hashlib import sha256
+    from orm_import.schema_cleanup import GISA_PARTITIONING, LEGACY_PARTITIONING, cleanup_database
+
+    # Include existing weights and a dependent multipole job in the migration.
+    path, grid, wave = legacy_moment_database(tmp_path, split=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        row = db.execute("SELECT * FROM electrostatic_partitioning WHERE id=7").fetchone()
+        db.execute("DROP TABLE electrostatic_partitioning")
+        db.execute(GISA_PARTITIONING if method == "GISA" else LEGACY_PARTITIONING)
+        for key, basis in [(7, "GBasis0"), (8, "gbasis0")][:1 + collision]:
+            settings = json.dumps({"basis": basis}, separators=(",", ":"))
+            db.execute("INSERT INTO electrostatic_partitioning VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                       (*row[:3], key, *row[4:7], method, "stockholder", settings, sha256(settings.encode()).hexdigest()[:32]))
+
+    # A conflict must leave even a forced migration untouched.
+    before = path.read_bytes()
+    if collision:
+        for apply in (False, True):
+            with pytest.raises(ValueError, match="IDs 7,8"):
+                cleanup_database(path, apply=apply, force=True)
+        assert path.read_bytes() == before
+        return
+
+    assert any("Lowercase" in line for line in cleanup_database(path))
+    assert path.read_bytes() == before
+    cleanup_database(path, apply=True, force=True)
+    assert not cleanup_database(path)
+    with closing(sqlite3.connect(path)) as db:
+        settings = '{"basis":"gbasis0"}'
+        assert db.execute("SELECT id,wave_function_id,grid_id,method,settings,settings_hash "
+                          "FROM electrostatic_partitioning").fetchone() == (
+            7, wave, grid, method.lower(), settings, sha256(settings.encode()).hexdigest()[:32])
+        assert db.execute("SELECT id FROM isa_weights").fetchone() == (7,)
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()

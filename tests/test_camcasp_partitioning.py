@@ -94,6 +94,7 @@ def test_camcasp_settings_identity():
     assert dma != dma_settings(switch=2.5)
     isa = camcasp_settings("BSISA", {"isa_basis": "set2"})
     assert isa == bsisa_settings()
+    assert isa == camcasp_settings("bsisa", {"basis": "Set2"}, basis="SET2")
     assert isa != bsisa_settings(atom_aux_basis="aug-cc-pVTZ")
     for field in ("aux_basis", "atom_aux_basis"):
         with pytest.raises(ValueError, match=field):
@@ -148,7 +149,7 @@ def test_apply_recovered_grid_to_yaml():
 
 def example_input(record, checkpoint, wfn, grid):
     # Exercise the actual example format captured from the worker.
-    name = "bs_isa" if record.method == "BSISA" else ("dma0" if grid is None else "dma")
+    name = "bs_isa" if record.method == "bsisa" else ("dma0" if grid is None else "dma")
     source = Path(__file__).parent / "supplementary_files" / "camcasp" / f"{name}.yaml"
     return partition_input(record, checkpoint, wfn, grid, template=yaml.safe_load(source.read_text()))
 
@@ -157,7 +158,7 @@ def test_bsisa_molecular_integration(tmp_path):
     # The algorithm choice belongs in the job identity and the worker's grid block.
     grid = grid_setup.from_camcasp_grid(radial_points=20, angular_points=50)
     wfn = SimpleNamespace(method="pbe0", basis="aug-cc-pvdz")
-    record = SimpleNamespace(method="BSISA", settings=json.dumps(bsisa_settings()))
+    record = SimpleNamespace(method="bsisa", settings=json.dumps(bsisa_settings()))
     job = example_input(record, tmp_path / "water.fchk", wfn, grid)
     assert job["grid"]["algorithms"] == {"isa": 0}
     assert job["multipoles"] == {"max_rank": 4, "compute_on_grid": False, "grid_algorithm": 0}

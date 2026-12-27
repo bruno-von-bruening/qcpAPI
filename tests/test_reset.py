@@ -42,6 +42,11 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
         main(["operations", "reset", "-p", "partitioning", "--filters", "id__1012", *target])
         assert "Matched 1 ElectrostaticPartitioning records" in capsys.readouterr().out
 
+        # Aliases and method filters accept either case.
+        for method in ("mbis", "MBIS"):
+            main(["operations", "reset", "-p", "ELECTROSTATIC_PARTITIONING", *target, "--filters", f"method__{method}"])
+            assert "Matched 1 ElectrostaticPartitioning records" in capsys.readouterr().out
+
         # Preview with and without filters, then confirm only the selected row.
         assert "Matched 2 " in client.post("/reset/partitioning").json()["message"]
         assert "Matched 0 " in client.post("/reset/partitioning", params={"ids": 999}).json()["message"]
