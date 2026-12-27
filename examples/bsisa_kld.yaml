@@ -1,0 +1,5 @@
+records:
+  # Select completed BS-ISA fits with weights. Leave other partitionings alone.
+  - partitioning_id: inherit_all
+    method: BSISA
+    grid_id: lisa_default  # Match the density grid inherited by BS-ISA DMP jobs.

@@ -1,0 +1,5 @@
+records:
+  # Evaluate every completed stockholder fit with weights and a checkpoint.
+  - partitioning_id: inherit_all
+    grid_id: inherit  # Keep the fit grid. BS-ISA uses lisa_default.
+    max_rank: 5       # Preserve the native rank-four moments.

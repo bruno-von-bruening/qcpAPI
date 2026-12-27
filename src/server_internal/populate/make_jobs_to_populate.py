@@ -352,18 +352,20 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
     # KLD needs a partitioning in the same family as the stockholder weights.
     if model is KLD:
         family = ISA_Weights.model_fields["family"].default
+        eligible = select(ISA_Weights.id).join(ElectrostaticPartitioning).where(
+            ElectrostaticPartitioning.family == family, ElectrostaticPartitioning.status == RecordStatus.succeeded)
+        if method is not None:
+            eligible = eligible.where(ElectrostaticPartitioning.method == partition_method(method))
+
         if density_map_id is not None:
             # Restrict the joined calculation to the reference map's wave function and quadrature.
             reference = session.get(DNS_ESP_SRF, density_map_id)
             if reference is None or reference.status != RecordStatus.succeeded or reference.eval_type != "grid":
                 raise ValueError("KLD requires a completed grid-based density ESP")
-            eligible = select(ISA_Weights.id).join(ElectrostaticPartitioning).where(
-                ElectrostaticPartitioning.wave_function_id == reference.wave_function_id,
-                ElectrostaticPartitioning.family == family, ElectrostaticPartitioning.status == RecordStatus.succeeded)
+            eligible = eligible.where(ElectrostaticPartitioning.wave_function_id == reference.wave_function_id)
             return [{"partitioning_id": key, "grid_id": reference.grid_id, "code_tag": code_tag}
                     for key in session.exec(eligible)]
-        partitions = session.exec(select(ISA_Weights.id).join(ElectrostaticPartitioning).where(
-            ElectrostaticPartitioning.family == family, ElectrostaticPartitioning.status == RecordStatus.succeeded)).all()
+        partitions = session.exec(eligible).all()
         return [{"partitioning_id": part, "grid_id": grid.grid_hash, "code_tag": code_tag}
                 for grid in eligible_grids(session) for part in partitions]
     if model is DNS_ESP_SRF:
@@ -474,6 +476,9 @@ def expand_parent_inputs(session, model, records, defaults):
         options = {key: value for key, value in record.items() if key not in selectors}
         candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"),
                                       cross_grids=cross_grids)
+        # The method selects KLD parents and is not part of the KLD job identity.
+        if model is KLD:
+            options.pop("method", None)
         if model is Distributed_Polarisabilities and options:
             raise ValueError(f"Unexpected distributed polarisability inputs: {sorted(options)}")
         for candidate in candidates:

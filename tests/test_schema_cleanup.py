@@ -358,6 +358,46 @@ def test_inherit_migrated_moments(tmp_path, forced):
     engine.dispose()
 
 
+def test_queue_evaluations_after_camcasp(tmp_path):
+    from sqlmodel import Session, create_engine
+    from orm_import import database_declaration as m
+    from orm_import.schema_cleanup import cleanup_database
+    from server_internal.populate.populate import populate_main
+
+    # Start with a migrated LISA fit and add one completed BS-ISA fit.
+    path, _, wave = legacy_moment_database(tmp_path, split=False)
+    cleanup_database(path, apply=True, force=True)
+    engine = create_engine(f"sqlite:///{path}")
+    with Session(engine) as session:
+        tag = session.get(m.ElectrostaticPartitioning, 7).code_tag
+        isa = m.ElectrostaticPartitioning(method="BSISA", wave_function_id=wave,
+                                          status=RecordStatus.succeeded, code_tag=tag)
+        session.add(isa)
+        session.flush()
+        session.add(m.ISA_Weights(**dict(session.get(m.ISA_Weights, 7).model_dump(), id=isa.id)))
+        key = isa.id
+        session.commit()
+
+        # Use the same input files as the CLI. Replaying must reuse the jobs.
+        def queue(model, name):
+            source = Path(__file__).resolve().parents[1] / "examples" / name
+            payload = yaml.safe_load(source.read_text())
+            payload["records"][0]["code_tag"] = tag
+            return populate_main(model, session, json=payload)["ids"]
+
+        kld, = queue(m.KLD, "bsisa_kld.yaml")["succeeded"]
+        jobs = queue(m.Distributed_Multipoles, "rank5_dmp.yaml")["succeeded"]
+        assert queue(m.KLD, "bsisa_kld.yaml")["omitted"] == [kld]
+        assert queue(m.Distributed_Multipoles, "rank5_dmp.yaml")["omitted"] == jobs
+        rows = [session.get(m.Distributed_Multipoles, job) for job in jobs]
+        assert sorted(row.partitioning_id for row in rows) == [7, key]
+        assert all(row.max_rank == 5 for row in rows)
+        target = session.get(m.KLD, kld)
+        assert target.partitioning_id == key
+        assert target.grid_id == next(row.grid_id for row in rows if row.partitioning_id == key)
+    engine.dispose()
+
+
 @pytest.mark.parametrize("collision", [False, True])
 @pytest.mark.parametrize("method", ["LISA", "GISA"])
 def test_lowercase_partitioning_preserves_ids(tmp_path, collision, method):

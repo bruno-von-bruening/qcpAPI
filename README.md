@@ -197,6 +197,18 @@ Each fit supplies native moments through rank 5 and shares its sampled
 density with its own KLD. Separate fits evaluate the density independently.
 This batch leaves completed CamCASP jobs untouched.
 
+### Queue evaluations after CamCASP
+
+```bash
+# Queue KLD only for completed BS-ISA fits with weights.
+qcp_api populate -c config.yaml -p KLD -f examples/bsisa_kld.yaml
+# Evaluate rank five on each eligible stockholder fit's inherited grid.
+qcp_api populate -c config.yaml -p Distributed_Multipoles -f examples/rank5_dmp.yaml
+```
+
+The KLD selector `method` filters the completed parents of `partitioning_id: inherit_all`.
+BS-ISA uses `lisa_default` for both jobs. Existing rank-four moments remain available.
+
 ### Choosing a partitioning client
 
 The `part`, `partitioning` and `ElectrostaticPartitioning` clients run the
