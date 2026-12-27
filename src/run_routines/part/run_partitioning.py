@@ -30,17 +30,45 @@ from . import molecular_radial_basis
 HORTON_MANIFESTS = ("store_results.yml", "store_results.yaml", "results.json")
 
 
+def _compact_gdma_sites(moment_file, count):
+    # Only the compact GDMA format omits x and y. Full XYZ sites may also lie on the z axis.
+    with Path(moment_file).open(encoding="utf-8-sig") as source:
+        rows = (line.partition("!")[0].lower().split() for line in source)
+        headers = [fields for fields in rows if "rank" in fields]
+    return len(headers) == count and all(len(fields) == 4 and fields[2] == "rank" for fields in headers)
+
+
+def _match_camcasp_sites(moments, moment_file, site_geometry):
+    # Match the checkpoint before assigning atom types to the indexed CamCASP sites.
+    site_geometry.units.LENGTH = moments.length_units
+    expected = np.asarray(site_geometry.coordinates, dtype=float)
+    observed = moments.atom_coordinates
+    if expected.shape != observed.shape:
+        raise ValueError("CamCASP site count differs from the checkpoint geometry")
+
+    # GDMA's planes routine tests the transverse spread in bohr, independently for x and y.
+    # A compact punch stores only z, so recover the omitted coordinates from the checkpoint.
+    if not observed[:, :2].any() and _compact_gdma_sites(moment_file, len(expected)):
+        xy = expected[:, :2]
+        spread = len(xy) * np.sum((xy - xy.mean(axis=0)) ** 2, axis=0)
+        if not np.all(spread < 1e-8):
+            raise ValueError("Compact GDMA sites require a checkpoint linear along z")
+        observed = observed.copy()
+        observed[:, :2] = xy
+
+    # Every explicitly printed coordinate must still match at the original tolerance.
+    if not np.allclose(expected, observed, atol=1e-7, rtol=0):
+        raise ValueError("GDMA site coordinates differ from the checkpoint geometry")
+    moments.atom_coordinates = observed
+    moments.atom_types = site_geometry.atom_types
+
+
 def read_distributed_moments(moment_file, partitioning_id, site_geometry=None):
     # Parse the MOM file in qcp_objects and let qcp_orm encode it for storage.
     moments = DistributedMultipoleMoments(moment_file)
 
     if site_geometry is not None:
-        # CamCASP labels sites by atom index. Match the checkpoint before assigning atom types.
-        site_geometry.units.LENGTH = moments.length_units
-        if (np.shape(site_geometry.coordinates) != moments.atom_coordinates.shape
-                or not np.allclose(site_geometry.coordinates, moments.atom_coordinates, atol=1e-7, rtol=0)):
-            raise ValueError("GDMA site coordinates differ from the checkpoint geometry")
-        moments.atom_types = site_geometry.atom_types
+        _match_camcasp_sites(moments, moment_file, site_geometry)
     return Distributed_Multipoles.from_object(moments, partitioning_id=partitioning_id)
 
 

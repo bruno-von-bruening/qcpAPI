@@ -1,3 +1,8 @@
+# v0.3.6 Compact GDMA output
+
+- Restore omitted transverse coordinates from the checkpoint for linear GDMA sites.
+- Preserve the reader error and traceback when CamCASP output cannot be loaded.
+
 # v0.3.5 GISA scheduling
 
 - Schedule GISA with either radial basis and run KLD on the fit density.

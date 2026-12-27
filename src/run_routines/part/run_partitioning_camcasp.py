@@ -4,6 +4,7 @@ from util.producers import PartitionMethod
 import json
 from pathlib import Path
 from shlex import join
+import traceback
 
 import numpy as np
 import yaml
@@ -117,7 +118,19 @@ def run_camcasp(python, driver, tracker, record, *, checkpoint, wfn, grid):
         files[MOM_File.__name__] = str(moment_file.resolve())
         record.status = RecordStatus.succeeded
     except Exception as exc:
-        tracker.add_error(f"Could not complete {record.method}: {exc}")
+        # Older MOM readers put the parse failure only in the exception chain.
+        detail = str(exc) or type(exc).__name__
+        cause = exc.__cause__
+        if cause is not None and detail.endswith(":"):
+            detail += f" {str(cause) or type(cause).__name__}"
+        tracker.add_error(f"Could not complete {record.method}: {detail}")
+
+        # Keep the traceback in the archived job even after scratch cleanup.
+        try:
+            with Path("camcasp.err").open("a", encoding="utf-8") as log:
+                traceback.print_exc(file=log)
+        except OSError as error:
+            tracker.add_warning(f"Could not save CamCASP traceback: {error}")
         record.status = RecordStatus.failed
         children.clear()
     run_data = my_run_data(run_directory=tracker.working_dir, resource_usage=usage)
