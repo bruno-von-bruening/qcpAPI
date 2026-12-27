@@ -17,6 +17,28 @@ from server_internal.dependencies import refresh_before_commit, track_changes
 from util.config import qcAPI_storage_info
 
 
+def test_gisa_roundoff_is_local_to_evaluation():
+    from unittest.mock import Mock
+    from run_routines.worker_config import evaluation_solution
+    from util.producers import PartitionMethod
+
+    # A tiny negative tail can dominate far from the molecule. Keep the original solution.
+    weights = ISA_Weights(id=1, coordinates_of_sites="0 0 0 ; 0 0 1", types_of_sites="H H",
+                          functions_per_site="2 2", decay_factors="1 ; 2 | 1 ; 2", decay_orders="2 ; 2 | 2 ; 2",
+                          normalizations="1 ; 1 | 1 ; 1", coefficients="1 -1.73e-18 ; 1 -1e-10")
+    tracker = Mock()
+    solution = evaluation_solution(weights, PartitionMethod.GISA, tracker)
+    assert solution.basis_expansions[0].coefficients == [1, 0.0]
+    tracker.add_warning.assert_called_once()
+    assert weights.to_object().basis_expansions[0].coefficients == [1, -1.73e-18]
+
+    # Signed expansions and larger negative values are outside this roundoff correction.
+    original = evaluation_solution(weights, PartitionMethod.BSISA, tracker)
+    assert original.basis_expansions[0].coefficients == [1, -1.73e-18]
+    assert solution.basis_expansions[1].coefficients == [1, -1e-10]
+    tracker.add_warning.assert_called_once()
+
+
 def test_stockholder_alias_scope(tmp_path):
     # A restricted job alias must never resolve to the whole table in a reset.
     with pytest.raises(ValueError):

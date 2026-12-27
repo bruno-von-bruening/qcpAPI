@@ -48,6 +48,27 @@ def density_config(command, job, **changes):
     return edit_config(config, changes)
 
 
+def evaluation_solution(weights, method, tracker):
+    from util.producers import PartitionMethod
+
+    # Match run_horton's Fortran moment kernel at the nonnegative quadprog boundary.
+    # Work on a fresh object so the fitted coefficients in the database remain exact.
+    solution = weights.to_object()
+    if method != PartitionMethod.GISA:
+        return solution
+
+    rounded = []
+    for site in solution.basis_expansions:
+        for index, coefficient in enumerate(site.coefficients):
+            if -1e-14 <= coefficient < 0:
+                rounded.append(coefficient)
+                site.coefficients[index] = 0.0
+    if rounded:
+        tracker.add_warning(f"Rounded {len(rounded)} GISA coefficients to zero for integration "
+                            f"(minimum {min(rounded):.6g}).")
+    return solution
+
+
 def stockholder_config(command, job, tracker, grid, checkpoint, density, output, **targets):
     directory = Path(tracker.working_dir)
     hardware = {"threads": tracker.num_threads or 1}

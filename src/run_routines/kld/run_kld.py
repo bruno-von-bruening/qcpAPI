@@ -4,7 +4,7 @@ from shlex import join
 from warnings import warn
 
 import yaml
-from run_routines.worker_config import stockholder_config
+from run_routines.worker_config import evaluation_solution, stockholder_config
 from qcp_global_utils.shell_processes.execution import run_shell_command
 from orm_import.database_declaration import ISA_Weights
 from orm_import.qcAPI_database import RecordStatus
@@ -17,7 +17,7 @@ from qcp_orm.linked_tables.linked_tables import KLD, grid_setup
 
 def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
             grid: grid_setup, *, command, density_file: Path | None = None,
-            worker_version: str | None = None, density_source: str = "Horton") -> tuple[Tracker, job_results]:
+            method: str | None = None, worker_version: str | None = None, density_source: str = "Horton") -> tuple[Tracker, job_results]:
     """Evaluate KLD from the local checkpoint and the partitioning's fitted weights."""
     checkpoint = Path(fchk_file).resolve(strict=True)
     if weights.id != record.partitioning_id:
@@ -33,7 +33,7 @@ def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
     # Generate the worker input beside its output and log files.
     directory = Path(tracker.working_dir)
     solution = directory / "solution.json"
-    solution.write_text(weights.to_object().model_dump_json(indent=2))
+    solution.write_text(evaluation_solution(weights, method, tracker).model_dump_json(indent=2))
     output = directory / "RESULTS_KLD.yaml"
     config = directory / "KLD.yaml"
     stockholder_config(command, "KLD", tracker, grid, checkpoint, density_file, output.name)

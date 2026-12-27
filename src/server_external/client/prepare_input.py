@@ -113,7 +113,7 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     command = registry.commands[Producer.DENSITY]
     register_code_version(command, tracker, record)
     return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
-                   density_source="density ESP" if registry.join_maps else (
+                   method=partitioning.method, density_source="density ESP" if registry.join_maps else (
                        "DMP" if partitioning.method == PartitionMethod.BSISA else "Horton"))
 
 
