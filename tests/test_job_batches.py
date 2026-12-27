@@ -1,6 +1,7 @@
 """Exercise delivery without any scientific model or server."""
 from orm_import.qcAPI_database import RecordStatus
 import json
+from contextlib import contextmanager
 import runpy
 import sys
 
@@ -13,6 +14,36 @@ import pytest
 from util.run_utils import ClientSettings
 from server_external.client import job_batch
 from server_external.client.push_results.batch import UploadQueue, write_json
+
+
+def test_single_transfers_refresh_claim(monkeypatch, tmp_path):
+    # Protect downloads and uploads without duplicating the calculation's own polling.
+    events = []
+    job = SimpleNamespace(worker_id="single")
+    group = SimpleNamespace(size=1, keep_workdir=False, retain=lambda *args: None)
+    settings = ClientSettings(server_address="local", scratch_dir=str(tmp_path))
+
+    @contextmanager
+    def heartbeat(address, jobs, delay):
+        assert jobs == [job]
+        events.append("start")
+        yield
+        events.append("stop")
+
+    def load(*args):
+        events.append("load")
+        return [], {job.worker_id: None}
+
+    def compute(*args):
+        events.append("poll")
+        yield job, object()
+
+    monkeypatch.setattr(job_batch, "heartbeat", heartbeat)
+    monkeypatch.setattr(job_batch, "load_jobs", load)
+    monkeypatch.setattr(job_batch, "run_jobs", compute)
+    monkeypatch.setattr(job_batch, "process_job_results", lambda *args, **kwargs: events.append("upload"))
+    job_batch.process_block(None, [job], group, settings, 100, 60, [])
+    assert events == ["start", "load", "stop", "poll", "start", "upload", "stop"]
 
 
 @pytest.mark.parametrize("command", ["client", "spawn_workers"])

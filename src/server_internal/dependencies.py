@@ -13,7 +13,7 @@ from orm_import.utils import object_mapper
 from .timing import cascade_finished
 
 
-QUEUED = (RecordStatus.pending, RecordStatus.waiting_for_parent, RecordStatus.failed_parent)
+QUEUED = (RecordStatus.pending, RecordStatus.worker_lost, RecordStatus.waiting_for_parent, RecordStatus.failed_parent)
 log = logging.getLogger(__name__)
 
 
@@ -52,7 +52,9 @@ def dependency_plan():
         if not parents:
             continue
         graph.add(table, *parents)
+        # A healthy parent must not promote a lost worker's job ahead of fresh work.
         target = case((or_(*missing), RecordStatus.failed_parent), (or_(*waiting), RecordStatus.waiting_for_parent),
+                      (table.c.status == RecordStatus.worker_lost, RecordStatus.worker_lost),
                       else_=RecordStatus.pending)
         plans[table] = parents, target
     return {table: plans[table] for table in graph.static_order() if table in plans}

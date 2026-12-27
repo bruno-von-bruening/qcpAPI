@@ -2,24 +2,29 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
+from time import monotonic, sleep
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine
 
 from orm_import.database_declaration import Code, Compound, Conformation, ISD_SRF, Wave_Function
-from orm_import.qcAPI_database import RecordStatus
+from orm_import.qcAPI_database import RecordStatus, Worker
 from server_external.launch_server import app_setup
 from server_internal.fill import uploads
 from server_internal.populate import populate
+from server_internal.worker_claims import expire_claims
+from util.config import DEFAULT_WORKER_TIMEOUT
 from util.config import qcAPI_storage_info
 
 
 @pytest.fixture
-def queue(tmp_path):
+def queue(tmp_path, request):
     # Use distinct database connections so the requests compete for a real SQLite lock.
     path = tmp_path / "jobs.db"
-    app = app_setup(path, qcAPI_storage_info(storage_root_directory=str(tmp_path)))
+    app = app_setup(path, qcAPI_storage_info(storage_root_directory=str(tmp_path)),
+                    worker_timeout=getattr(request, "param", DEFAULT_WORKER_TIMEOUT))
     engine = create_engine(f"sqlite:///{path}")
     try:
         with TestClient(app) as api, Session(engine) as db:
@@ -36,6 +41,94 @@ def queue(tmp_path):
             yield api, engine, inputs
     finally:
         engine.dispose()
+
+
+def age_claims(engine, *jobs):
+    # Age both ends of each reservation, as if no heartbeat had arrived since yesterday.
+    with Session(engine) as db:
+        for job in jobs:
+            worker = db.get(Worker, UUID(job["worker_id"]))
+            row = db.get(ISD_SRF, job["record"]["id"])
+            worker.timestamp = row.timestamp = worker.timestamp - 86400
+        db.commit()
+
+
+def test_retry_priority_and_expired_upload(queue):
+    api, engine, inputs = queue
+    old = api.get("/get_next/ISD_SRF?record_id=1").json()
+    batch = api.post("/job_batch/claim/ISD_SRF", json={"ids": [2, 3]}).json()
+    age_claims(engine, old, *batch)
+
+    # Renew one claim. Leave the other two to expire together.
+    assert api.post("/job_batch/heartbeat", json=[batch[1]["worker_id"]]).json() == 1
+    assert expire_claims(engine, 600) == 2
+    assert expire_claims(engine, 600) == 0
+    counts = api.get("/info/ISD_SRF").json()
+    assert counts["worker_lost"] == 2 and counts["running"] == counts["pending"] == 1
+
+    # Even though the retried jobs are older, reserve the fresh job first.
+    jobs = api.post("/job_batch/claim/ISD_SRF?limit=2", json={}).json()
+    assert [job["record"]["id"] for job in jobs] == [4, 1]
+    assert api.get("/get_next/ISD_SRF").json()["record"]["id"] == 2
+    assert api.get("/get_next/ISD_SRF").status_code == 204
+
+    # A late owner cannot publish files, finish the job or release the replacement.
+    token = old["worker_id"]
+    response = api.post(f"/upload_file/FCHK_File/{inputs['wave_function_id']}?worker_id={token}",
+                        files={"file": ("sample.fchk", b"stale")})
+    assert response.status_code == 412
+    payload = {"main_record": {**old["record"], "status": RecordStatus.failed}, "sub_entries": {}}
+    assert api.put(f"/fill/ISD_SRF/{token}", json=payload).status_code == 412
+    assert api.post(f"/kill_worker/{token}").is_success
+    assert api.get("/info/ISD_SRF").json()["running"] == 4
+
+
+def test_lost_worker_with_filters_and_parent_change(queue):
+    api, engine, inputs = queue
+    first = api.get("/get_next/ISD_SRF?record_id=1").json()
+    api.post(f"/kill_worker/{first['worker_id']}").raise_for_status()
+    assert api.get("/get_next/ISD_SRF").json()["record"]["id"] != 1
+
+    # Only matching pending jobs outrank a retry.
+    retry, = api.post("/job_batch/claim/ISD_SRF", json={"filters": {"id": ["1"]}}).json()
+    assert retry["record"]["id"] == 1
+    age_claims(engine, retry)
+    with Session(engine) as db:
+        db.get(Wave_Function, inputs["wave_function_id"]).status = RecordStatus.failed
+        db.commit()
+    assert expire_claims(engine, 600) == 1
+    assert api.get("/get_status/ISD_SRF/1").json() == RecordStatus.failed_parent
+    assert api.get("/get_next/ISD_SRF?record_id=1").status_code == 204
+
+
+def test_expiration_preserves_finished_and_legacy_jobs(queue):
+    api, engine, _ = queue
+    done, legacy = api.post("/job_batch/claim/ISD_SRF?limit=2", json={}).json()
+    age_claims(engine, done, legacy)
+    with Session(engine) as db:
+        # A side result arrived and an old single client has only a host address.
+        db.get(ISD_SRF, done["record"]["id"]).status = RecordStatus.filled_by_another
+        db.get(Worker, UUID(legacy["worker_id"])).hostname = "localhost:1234"
+        db.commit()
+    assert expire_claims(engine, 600) == 0
+    assert api.post("/job_batch/heartbeat", json=[legacy["worker_id"]]).json() == 1
+    counts = api.get("/info/ISD_SRF").json()
+    assert counts["filled_by_another"] == counts["running"] == 1
+    assert counts["worker_lost"] == 0
+
+
+@pytest.mark.parametrize("queue", [1], indirect=True)
+def test_background_expiration(queue):
+    # No incoming claim is needed for an idle server to notice a dead client.
+    api, engine, _ = queue
+    job = api.get("/get_next/ISD_SRF?record_id=1").json()
+    age_claims(engine, job)
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        if api.get("/get_status/ISD_SRF/1").json() == RecordStatus.worker_lost:
+            break
+        sleep(0.1)
+    assert api.get("/get_status/ISD_SRF/1").json() == RecordStatus.worker_lost
 
 
 def test_simultaneous_claims(queue):

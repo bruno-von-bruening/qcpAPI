@@ -469,14 +469,23 @@ The script will then create entries for the tables associated to the property an
 | -4 | no_run_intended | Placeholder with no independent run planned |
 | -5 | waiting_for_parent | A parent is unfinished or required ISA weights are outstanding |
 | -6 | failed_parent | A required parent failed, is absent or is itself missing a prerequisite |
+| -7 | worker_lost | The previous worker stopped responding or released an interrupted single job |
 
 When the server commits a parent change, it rechecks the affected children
 and propagates status changes through their descendants. A failed or missing
 parent takes precedence over unfinished parents. All calculation parents must
-have positive status before the child can run. Only rows in states `-1`, `-5`
-and `-6` participate in this automatic transition. Server startup reconciles
-the queue after offline changes. A worker disappearing leaves its claims at
-`-2` until released or reset.
+have positive status before the child can run. The server rechecks rows in
+states `-1`, `-5`, `-6` and `-7` at startup and when their parents change.
+An eligible retry keeps its lower priority.
+
+Single and batch requests claim matching pending jobs first. Any remaining
+batch slots can take matching `worker_lost` jobs. The server checks for stale
+heartbeats every minute or sooner if the timeout is shorter. Set
+`worker_timeout: 600` in the server YAML to use the default ten minutes.
+Allow enough time for several client heartbeats (`--delay`, default 60 seconds)
+and temporary disconnects. Expiration invalidates the old claim. It cannot
+stop a calculation on a disconnected machine. Older single claims without a
+job identifier require a manual reset after confirming the worker stopped.
 
 ### Request timings
 

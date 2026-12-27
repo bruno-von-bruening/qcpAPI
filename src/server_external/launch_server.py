@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from typing import List
 
 from fastapi import FastAPI, HTTPException, Request,Depends
+from anyio import create_task_group
 from anyio.to_thread import current_default_thread_limiter
 import contextlib # allows to run e.g. with calling server trough a with statment.
 from sqlmodel import SQLModel, func, col, select, Session,create_engine,update
@@ -41,7 +42,8 @@ from server_internal.fill.fill import  add_upload_functions
 from server_internal.operations import operation_functions
 from server_internal.get.info import info_functions
 
-from util.config import DEFAULT_SERVER_THREADS, load_server_config, qcAPI_server_config, qcAPI_storage_info
+from server_internal.worker_claims import monitor_claims
+from util.config import DEFAULT_SERVER_THREADS, DEFAULT_WORKER_TIMEOUT, load_server_config, qcAPI_server_config, qcAPI_storage_info
 import os
 from orm_import.result_provenance import register_server_version, server_version_key, upgrade_version_table
 from orm_import.database_declaration import Meta
@@ -108,7 +110,8 @@ def make_favicon(app):
     return app
 
 
-def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_SERVER_THREADS):
+def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_SERVER_THREADS,
+              worker_timeout=DEFAULT_WORKER_TIMEOUT):
     from server_internal.dependencies import ensure_dependency_indexes, refresh_before_commit, refresh_dependencies, track_changes
     from server_internal.timing import install_timings, session_started
     # Start a session
@@ -255,7 +258,13 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
         previous_limit = limiter.total_tokens
         limiter.total_tokens = max_threads
         try:
-            yield
+            # Stop the monitor before disposing the database on shutdown or restart.
+            async with create_task_group() as tasks:
+                tasks.start_soon(monitor_claims, engine, worker_timeout)
+                try:
+                    yield
+                finally:
+                    tasks.cancel_scope.cancel()
         finally:
             limiter.total_tokens = previous_limit
             engine.dispose()
@@ -310,7 +319,7 @@ def start_server(
 
         app = app_setup(
             db_file=sqlite_file_name, storage_info=storage_info, startup_input=read_startup_input,
-            max_threads=config.max_threads,
+            max_threads=config.max_threads, worker_timeout=config.worker_timeout,
         )
         conf = Config(app=app, host=config.host, port=config.port, log_level="info")
 

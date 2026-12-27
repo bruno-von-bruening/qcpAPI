@@ -3,6 +3,7 @@ import uuid
 from pathlib import Path
 
 from .uploads import stage_uploads
+from server_internal.worker_claims import release_claim
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.result_provenance import record_result_version
 from orm_import.qcAPI_database import File_Model
@@ -130,9 +131,8 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
                 tracker=fill(tracker, the_model, v, lead=False)
         except Exception as ex: my_exception(f"Problem in filling sub_entries:",ex)
 
-    try:
-        kill_the_worker(session=session, worker_id=worker_id)
-    except Exception as ex: my_exception(f"Problem in killing worker:",ex)
+    # Preserve the precondition error for uploads from an expired claim.
+    kill_the_worker(session=session, worker_id=worker_id)
 
     try:
         UNIQUE_NAME=get_unique_tag(property)
@@ -272,7 +272,11 @@ def add_upload_functions(app, SessionDep,
         try:
             tracker=track_http_request()
 
-            kill_the_worker(session=session, worker_id=worker_id)
+            # An interrupted single run must release its row as well as its worker.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            worker = session.get(Worker, uuid.UUID(worker_id))
+            if worker is not None:
+                release_claim(session, worker)
             session.commit()
             return tracker.dump()
         except HTTPException as ex:
@@ -285,6 +289,7 @@ def add_upload_functions(app, SessionDep,
         id: str,
         session: SessionDep, request: Request,
         file: UploadFile = File(...),
+        worker_id: uuid.UUID | None = None,
     ):
         try:
             tracker=track_http_request()
@@ -296,6 +301,9 @@ def add_upload_functions(app, SessionDep,
             # Copy the body before reserving SQLite's single writer.
             with stage_uploads(storage_info, [file]) as staged:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                # Direct clients upload before /fill. Check the claim before replacing a file.
+                if worker_id is not None and session.get(Worker, worker_id) is None:
+                    raise HTTPException(HTTPStatus.PRECONDITION_FAILED, "Worker claim expired")
                 session.merge(staged[0].publish(the_model, id))
                 session.commit()
 

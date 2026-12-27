@@ -173,10 +173,12 @@ class config_base(BaseModel):
 #     def database_extension(cls, value: str) -> str:
 #         return value.replace('.db','')+'.db'
 DEFAULT_SERVER_THREADS = 4
+DEFAULT_WORKER_TIMEOUT = 600
 
 
 class qcAPI_server_config(config_base,controller_model):
     max_threads: int = Field(default=DEFAULT_SERVER_THREADS, ge=1)
+    worker_timeout: int = Field(default=DEFAULT_WORKER_TIMEOUT, ge=1)
     database_file: file|str # does not need to be a file 
     storage_info: qcAPI_storage_info
     

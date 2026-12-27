@@ -20,7 +20,7 @@ from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.utils import get_object_for_tag
 from server_internal.fill.fill import wrapper_gen_fill
 from server_internal.fill.uploads import stage_uploads
-from server_internal.get.get_ext import create_worker, make_production_data, ready_jobs, return_data
+from server_internal.get.get_ext import create_worker, make_production_data, queued_jobs, return_data
 from util.trackers import track_http_request
 
 
@@ -35,7 +35,7 @@ STAGES = {model.__name__: model for model in (
 def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, filters=None):
     # Lock before selection so two clients cannot claim the same pending row.
     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-    query = ready_jobs(select(model).where(model.status == RecordStatus.pending), model)
+    query = select(model)
     # Repeated values are alternatives within one column. Different columns must all match.
     if filters is not None and not isinstance(filters, dict):
         raise HTTPException(422, "Expected a mapping of filter fields to values")
@@ -54,14 +54,12 @@ def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, fil
         query = query.where(model.code_tag == code_tag)
     if method:
         query = query.where(model.method == method)
-    query = query.order_by(model.timestamp, model.id)
 
     # One transaction reserves the block. Each row has its own worker ID.
     jobs = []
-    for row in session.exec(query.limit(limit)).all():
-        # Keep the association on the existing worker even when a heartbeat changes its timestamp.
+    for row in queued_jobs(session, query, model, limit):
         name = model.__name__
-        worker = create_worker(session, f"{host}/{name}/{row.id}", row)
+        worker = create_worker(session, host, row)
         data = return_data(worker_id=str(worker), record=row, record_type=name)
         make_production_data(data)
         # Supply related objects with the claim, including sources used by potential maps.

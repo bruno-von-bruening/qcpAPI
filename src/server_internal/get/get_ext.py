@@ -132,6 +132,16 @@ def ready_jobs(query, model):
     return query
 
 
+def queued_jobs(session, query, model, limit):
+    # Separate indexed lookups avoid sorting the whole table by a priority expression.
+    ordered = ready_jobs(query, model).order_by(model.timestamp, model.id)
+    jobs = session.exec(ordered.where(model.status == RecordStatus.pending).limit(limit)).all()
+    if len(jobs) < limit:
+        retry = ordered.where(model.status == RecordStatus.worker_lost)
+        jobs.extend(session.exec(retry.limit(limit - len(jobs))).all())
+    return jobs
+
+
 @validate_call
 def get_next_record(session, object, prop_args:my_dict={}):
     """ Get the next record to be processed
@@ -149,10 +159,11 @@ def get_next_record(session, object, prop_args:my_dict={}):
     for mandatory_key in ['status', 'timestamp']+list(prop_args.keys()):
         if mandatory_key not in keys: raise Exception(f"Key {mandatory_key} not in available keys ({keys}) or {object}")
 
-    # Apply dependency checks before selecting the oldest pending job.
+    # Apply the same selection and priority as the batch endpoint.
     from util.sql_util import filter_db_query
-    query = filter_db_query(object, filter_args={**prop_args, "status": RecordStatus.pending})
-    return session.exec(ready_jobs(query, object).order_by(object.timestamp).limit(1)).first()
+    query = filter_db_query(object, filter_args=prop_args)
+    jobs = queued_jobs(session, query, object, 1)
+    return jobs[0] if jobs else None
 
 @validate_call
 def create_worker(session,host_address, record):
@@ -164,7 +175,9 @@ def create_worker(session,host_address, record):
     try:
         # Create new worker
         timestamp = datetime.datetime.now().timestamp()
-        worker = Worker(hostname=host_address, timestamp=timestamp)
+        # Preserve the batch claim format for single jobs too, independently of heartbeat time.
+        owner = f"{host_address}/{type(record).__name__}/{record.id}"
+        worker = Worker(hostname=owner, timestamp=timestamp)
         session.add(worker)
 
         # Update record

@@ -5,13 +5,15 @@ from enum import IntEnum
 from qcp_orm.data_holders.execution import RecordStatus
 
 # Keep the status names available for clients still using the released ORM.
-if not hasattr(RecordStatus, "failed_parent"):
+if not hasattr(RecordStatus, "worker_lost"):
     class _CompatibleStatus(IntEnum):
         @classmethod
         def to_dict(cls):
             return {status.name: status.value for status in cls}
 
-    RecordStatus = _CompatibleStatus("RecordStatus", {**RecordStatus.to_dict(), "waiting_for_parent": -5, "failed_parent": -6})
+    RecordStatus = _CompatibleStatus("RecordStatus", {
+        "waiting_for_parent": -5, "failed_parent": -6, "worker_lost": -7, **RecordStatus.to_dict(),
+    })
 
 
 class Worker(SQLModel, table=True):

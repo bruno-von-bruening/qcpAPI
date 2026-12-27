@@ -80,7 +80,7 @@ def pack_results_files(
 
         # Run files share the primary key of the calculation.
         run_files_model = get_object_for_tag(f"{model.__name__}_Run_Files")
-        upload_file(tracker.server_address, run_files_model, key, str(archive))
+        upload_file(tracker.server_address, run_files_model, key, str(archive), worker_id=tracker.worker_id)
     return None
 
 
@@ -99,7 +99,7 @@ def push_results_generic(
             if isinstance(file, SQLModel):
                 file_id = get_primary_key(file)
                 file = file.realpath
-            upload_file(tracker.server_address, file_model, file_id, file)
+            upload_file(tracker.server_address, file_model, file_id, file, worker_id=tracker.worker_id)
 
     # Keep the worker directory available if the result submission fails.
     response = retry_connect(requests.put, fill_url, json=data)

@@ -1,6 +1,6 @@
 """Execution and result delivery for a bounded block of claimed jobs."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from shutil import rmtree
 from threading import Event, Thread
 
@@ -110,8 +110,10 @@ def result_delivery(jobs, settings: ClientSettings, keep_workdir, queued, delay)
     address = settings.server_address
     if not queued:
         def direct(tracker, result, warnings):
-            process_job_results(tracker, result, address, tracker.worker_id, do_test=settings.test,
-                                delete_local=not keep_workdir, client_warnings=warnings)
+            # Status polling stops before compression and large result transfers.
+            with heartbeat(address, jobs, delay):
+                process_job_results(tracker, result, address, tracker.worker_id, do_test=settings.test,
+                                    delete_local=not keep_workdir, client_warnings=warnings)
         try:
             yield direct
         except KeyboardInterrupt:
@@ -150,7 +152,9 @@ def process_block(pool, jobs, group, settings: ClientSettings, max_iter, delay, 
 
     # Start tracking claims before the first download.
     with result_delivery(jobs, settings, group.keep_workdir, queued, delay) as deliver:
-        tasks, registries = load_jobs(jobs, group, settings, max_iter)
+        # A queued batch already has a heartbeat. Single jobs start polling after preparation.
+        with nullcontext() if queued else heartbeat(settings.server_address, jobs, delay):
+            tasks, registries = load_jobs(jobs, group, settings, max_iter)
 
         try:
             for tracker, result in run_jobs(pool, tasks, delay, queued):

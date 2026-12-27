@@ -115,9 +115,12 @@ def upload_file(
     id: str|int,
     file: pdtc_file,
     delete_old: bool=False,
+    worker_id: str | None = None,
 ):
 
     url=f"{srv_address}/upload_file/{table.__name__}/{id}"
+    if worker_id is not None:
+        url += f"?worker_id={worker_id}"
 
     # Stream multipart data from disk instead of buffering the full upload.
     with open(file, "rb") as source:
