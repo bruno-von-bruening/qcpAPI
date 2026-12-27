@@ -1,9 +1,11 @@
 records:
-  # Fit each completed wave function on the default Horton grid.
+  # Fit each completed wave function on the shared LISA and MBIS grid.
   - wave_function_id: inherit_all
     method: GISA
+    grid_id: 6ab4789d491c1bc9
     settings: {basis: gbasis0, solver: quadprog, lmax: 5}
   # Repeat with the CamCASP-derived radial basis, still using Horton.
   - wave_function_id: inherit_all
     method: GISA
+    grid_id: 6ab4789d491c1bc9
     settings: {basis: set2-11-ravqz, solver: quadprog, lmax: 5}

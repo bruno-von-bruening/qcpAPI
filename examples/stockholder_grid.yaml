@@ -1,0 +1,9 @@
+records:
+  # Treutler-Ahlrichs grid used by the LISA and MBIS reference fits.
+  - radial_quadrature: gauss_chebyshev_2
+    radial_transform: treutler-ahlrichs
+    radial_points: 300
+    radial_scale: 1.0
+    angular_scheme: pruned
+    angular_preset: insane
+    rotate: 37  # Keep the original rotation seed.

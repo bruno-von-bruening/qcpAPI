@@ -306,7 +306,7 @@ def surface_job_inputs(session, model, values):
 
 
 def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None,
-                     cross_grids=True):
+                     cross_grids=None):
     """Generate jobs from the eligible parents, inside the population transaction."""
 
     # Partitionings and surfaces use completed wave functions with a stored checkpoint.
@@ -324,12 +324,17 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
             if not method:
                 raise ValueError("Provide a partitioning method")
             method = partition_method(method)
-            if method in CAMCASP_METHODS and cross_grids:
+            if method in CAMCASP_METHODS and cross_grids is not False:
                 return [dict(wave_function_id=wfn, method=method, basis=basis,
                              grid_id=grid.grid_hash, code_tag=code_tag)
                         for grid in eligible_grids(session, camcasp=True, method=method) for wfn in wfns]
-            return [{"wave_function_id": wfn, "method": method, "settings": {"basis": basis} if basis is not None else {}, "code_tag": code_tag}
-                    for wfn in wfns]
+
+            # Preserve Horton's implicit grid unless the record selects registered grids.
+            settings = {"basis": basis} if basis is not None else {}
+            fits = [dict(wave_function_id=wfn, method=method, settings=settings, code_tag=code_tag) for wfn in wfns]
+            if method in HORTON_METHODS and cross_grids:
+                return [dict(fit, grid_id=grid.grid_hash) for grid in eligible_grids(session) for fit in fits]
+            return fits
         return [{"wave_function_id": wfn, "code_tag": code_tag}
                 for wfn in wfns]
 
@@ -343,7 +348,7 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         if ids != "all":
             parents = parents.where(ElectrostaticPartitioning.id.in_(ids))
         rows = session.exec(parents).all()
-        if not cross_grids:
+        if cross_grids is False:
             return [dict(partitioning_id=part, wave_function_id=wfn, code_tag=code_tag)
                     for part, wfn in rows]
         return [dict(partitioning_id=part, wave_function_id=wfn, grid_id=grid.grid_hash, code_tag=code_tag)
@@ -454,7 +459,7 @@ def expand_parent_inputs(session, model, records, defaults):
             continue
 
         # Expand wave functions alone for DMA0 and for a method-specific default grid.
-        cross_grids = not inherit_grid
+        cross_grids = "grid_id" in selectors if model is ElectrostaticPartitioning else not inherit_grid
         method = partition_method(record.get("method", "")) if model is ElectrostaticPartitioning else None
         if method in CAMCASP_METHODS:
             if method == PartitionMethod.GDMA and "grid_id" in record:

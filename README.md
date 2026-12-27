@@ -187,6 +187,8 @@ queues two independent fits per checkpoint, one with `gbasis0` and one with
 `set2-11-ravqz`. Both use `quadprog`, the only GISA solver supported here.
 
 ```bash
+# Register the 300-point radial grid with insane pruning and rotation seed 37.
+qcp_api populate -c config.yaml -p grid_setup -f examples/stockholder_grid.yaml
 # Queue both fits and their KLDs. Repeating this reuses matching jobs.
 qcp_api populate -c config.yaml -p stockholder -f examples/gisa.yaml
 # Run only GISA and its same-grid KLD follow-ups.
@@ -202,12 +204,14 @@ This batch leaves completed CamCASP jobs untouched.
 ```bash
 # Queue KLD only for completed BS-ISA fits with weights.
 qcp_api populate -c config.yaml -p KLD -f examples/bsisa_kld.yaml
-# Evaluate rank five on each eligible stockholder fit's inherited grid.
+# Evaluate rank five for all eligible fits on the same grid as GISA.
 qcp_api populate -c config.yaml -p Distributed_Multipoles -f examples/rank5_dmp.yaml
 ```
 
 The KLD selector `method` filters the completed parents of `partitioning_id: inherit_all`.
-BS-ISA uses `lisa_default` for both jobs. Existing rank-four moments remain available.
+All three examples select grid `6ab4789d491c1bc9`. This matches the stored LISA and
+MBIS fits and leaves the CamCASP fitting grid and native rank-four moments intact.
+To use another grid, replace the hash in all three files.
 
 ### Choosing a partitioning client
 

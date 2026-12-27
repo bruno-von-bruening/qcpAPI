@@ -267,6 +267,16 @@ def test_migrate_populated_multipole_sources(tmp_path, split):
             assert db.execute("SELECT count(*) FROM distributed_multipoles WHERE status=?", (RecordStatus.pending,)).fetchone() == (1,)
 
 
+def register_stockholder_grid(session):
+    from orm_import.database_declaration import grid_setup
+    from server_internal.populate.populate import populate_main
+
+    # Check that the common grid recipe reproduces the reference database hash.
+    source = Path(__file__).resolve().parents[1] / "examples" / "stockholder_grid.yaml"
+    result = populate_main(grid_setup, session, json=yaml.safe_load(source.read_text()))
+    assert result["ids"]["succeeded"] == ["6ab4789d491c1bc9"]
+
+
 def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
     from sqlmodel import Session, create_engine, select
     from orm_import import database_declaration as m
@@ -296,11 +306,13 @@ def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
     engine = create_engine(f"sqlite:///{path}")
     with Session(engine) as session:
         tag = session.get(m.ElectrostaticPartitioning, 7).code_tag
+        register_stockholder_grid(session)
         example = Path(__file__).resolve().parents[1] / "examples" / "gisa.yaml"
         records = yaml.safe_load(example.read_text())["records"]
         assert [row["settings"]["basis"] for row in records] == ["gbasis0", "set2-11-ravqz"]
         for row in records:
             assert row["method"] == "GISA" and row["wave_function_id"] == "inherit_all"
+            assert row["grid_id"] == "6ab4789d491c1bc9"
             row["code_tag"] = tag
         payload = dict(records=records, kld_code_tag=tag)
         ids = populate_main(m.ElectrostaticPartitioning, session, json=payload)["ids"]["succeeded"]
@@ -377,6 +389,8 @@ def test_queue_evaluations_after_camcasp(tmp_path):
         session.add(m.ISA_Weights(**dict(session.get(m.ISA_Weights, 7).model_dump(), id=isa.id)))
         key = isa.id
         session.commit()
+
+        register_stockholder_grid(session)
 
         # Use the same input files as the CLI. Replaying must reuse the jobs.
         def queue(model, name):
