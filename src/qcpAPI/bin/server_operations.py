@@ -4,11 +4,10 @@ from argparse import ArgumentParser, ArgumentTypeError, BooleanOptionalAction
 
 import requests
 
-from .wrapper import add_client_args, add_property_arg, server_config_address
+from .wrapper import add_property_arg, server_address, server_communication
 
 
 OPERATIONS = ("delete", "clean_double", "clean_pending", "reset", "drop_table")
-LOCAL_SERVER = "http://127.0.0.1:8000"
 
 
 def filter_param(text):
@@ -20,9 +19,8 @@ def filter_param(text):
 
 
 def main(argv=None):
-    parser = ArgumentParser(prog="qcp_api operations", description="Manage database records.",
-                            epilog=f"Reset previews default to {LOCAL_SERVER}. Specify a target to apply changes.")
-    add_client_args(parser)
+    parser = ArgumentParser(prog="qcp_api operations", description="Manage database records.")
+    server_communication(parser)
     add_property_arg(parser)
     parser.add_argument("mode", choices=OPERATIONS)
     parser.add_argument("--force", action="store_true",
@@ -34,15 +32,8 @@ def main(argv=None):
     if not args.property.isidentifier():
         parser.error("Expected a table name or property alias")
 
-    # Only a read-only reset preview may assume the local server.
-    address = server_config_address(args.config) if args.config else args.address
+    address = server_address(parser, args)
     preview = args.mode == "reset" and not args.force
-    if address is None:
-        if not preview:
-            parser.error("Specify --address or --config")
-        address = LOCAL_SERVER
-    if "://" not in address:
-        address = f"http://{address}"
 
     # The server resolves table aliases. Send the selection in one request.
     url = f"{address.rstrip('/')}/{args.mode}/{args.property}"

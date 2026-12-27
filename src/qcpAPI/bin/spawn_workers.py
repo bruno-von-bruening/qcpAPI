@@ -90,7 +90,7 @@ def main(argv:list|Namespace):
     )
     #
     args=par.parse_args(argv)
-    address, config_file=process_client_args(args, require_config=True)
+    address, config_file=process_client_args(args, par)
     prop=get_property_args(args)
     #
     num_processes=args.num_processes

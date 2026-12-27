@@ -5,7 +5,7 @@ import os
 import sys
 from server_external.client.main import main as main_internal
 
-from .wrapper import add_client_args, existing_directory
+from .wrapper import add_client_args, existing_directory, server_address
 from .server_operations import filter_param
 from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.utils import get_job_for_tag
@@ -104,8 +104,7 @@ def main(argv=None):
     # A retry submits saved files without rerunning scientific workers.
     if args.resume_batch:
         from server_external.client.push_results.batch import UploadQueue
-        from util.config import load_worker_config
-        return UploadQueue(args.resume_batch).flush(load_worker_config(args.config).address)
+        return UploadQueue(args.resume_batch).flush(server_address(parser, args))
 
     if not 1 <= args.num_subworkers <= args.batch_size <= 100:
         parser.error("Expected 1 <= --num-subworkers <= --batch-size <= 100")

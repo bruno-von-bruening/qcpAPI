@@ -373,12 +373,10 @@ Use `qcp_api --help` to list commands and `qcp_api --version` to identify the
 installed build.
 
 ### Starting the server
-First server will have to be launched with options controlled through a ```config.yaml``` file that is provided by the user.
-
-With the configs setup the server can be started as:
+Generate a configuration and set the host and port before starting the server.
+The template leaves the port empty.
 ```bash
-  qcp_api run -e # This will generate a example of the config the server need in the following and opens editor
-  mv auto_config.yaml config.yaml # move this example 
+  qcp_api run -e # Generate and edit config.yaml
   qcp_api run -c config.yaml
   # Override the server's max_threads setting for this run.
   qcp_api run -c config.yaml --max-threads 8
@@ -510,12 +508,12 @@ Earlier files can therefore remain on disk after a rerun.
 
 ### Previewing a reset
 
-Count the running density ESP jobs on the local server at `http://127.0.0.1:8000`.
-The preview leaves their status unchanged. Supply `-a HOST:PORT` or `-c config.yaml`
-to select a different server.
+Count running density ESP jobs without changing their status. Operations, progress,
+restart and online schema updates require either `-a HOST:PORT` or `-c config.yaml`.
+The CLI checks the server once with a two-second timeout before sending the request.
 
 ```bash
-qcp_api operations reset -p dns_esp_srf --filters status__-2
+qcp_api operations reset -c config.yaml -p dns_esp_srf --filters status__-2
 ```
 
 Status `-2` means running. Check that the selected jobs have stopped before

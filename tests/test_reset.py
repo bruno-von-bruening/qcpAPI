@@ -33,11 +33,13 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
         # Exercise the CLI preview against the same app used for the forced reset.
         from qcpAPI.bin import server_operations
         def post(url, *, params, timeout):
-            assert url.startswith(server_operations.LOCAL_SERVER + "/")
+            assert url.startswith("http://127.0.0.1:9137/")
             return client.post(url, params=params)
 
         monkeypatch.setattr(server_operations.requests, "post", post)
-        main(["operations", "reset", "-p", "partitioning", "--filters", "id__1012"])
+        monkeypatch.setattr(server_operations.requests, "get", lambda url, **kwargs: client.get(url))
+        target = ["-a", "127.0.0.1:9137"]
+        main(["operations", "reset", "-p", "partitioning", "--filters", "id__1012", *target])
         assert "Matched 1 ElectrostaticPartitioning records" in capsys.readouterr().out
 
         # Preview with and without filters, then confirm only the selected row.
@@ -64,7 +66,7 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
             session.add(DNS_ESP_SRF(id=key, wave_function_id=wfn.id, surface_id=key, code_tag=code.tag,
                                     eval_type="dens-mat", status=status))
         session.commit()
-        command = ["operations", "reset", "-p", "dns_esp_srf", "--filters"]
+        command = ["operations", "reset", "-p", "dns_esp_srf", *target, "--filters"]
         main([*command, "status__-2"])
         assert "Matched 1 DNS_ESP_SRF records" in capsys.readouterr().out
         main([*command, "status__-2", "id__2"])
@@ -76,10 +78,7 @@ def test_reset_preview_and_apply(tmp_path, monkeypatch, capsys):
         assert session.get(DNS_ESP_SRF, 2).status == RecordStatus.failed
 
         # Applying the same selection needs an explicit target and confirmation.
-        with pytest.raises(SystemExit) as error:
-            main([*command, "status__-2", "--force"])
-        assert error.value.code == 2
-        main([*command, "status__-2", "-a", "127.0.0.1:8000", "--force"])
+        main([*command, "status__-2", "--force"])
         assert "Reset 1 DNS_ESP_SRF records" in capsys.readouterr().out
         session.expire_all()
         assert session.get(DNS_ESP_SRF, 1).status == RecordStatus.waiting_for_parent

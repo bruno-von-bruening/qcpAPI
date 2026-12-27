@@ -138,10 +138,13 @@ class config_base(BaseModel):
     environment: Dict[str, env_entry]={} #qcAPI_environment_info=qcAPI_environment_info()
     @property
     def address(self) -> pdtc_address|None:
-        if self.host is None or self.port is None:
-            raise Exception(f"Cannot construct address since host or port is None: host={self.host}, port={self.port}")
-        else:
-            return f"http://{self.host}:{self.port}"
+        # Connect to the loopback interface for local wildcard binds.
+        if not self.host or not self.port:
+            raise ValueError("The configuration must specify host and port")
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"http://{host}:{self.port}"
     def query(self, query_tags:List[str]):
         try:
             return query_config(self.model_dump(), query_tags)

@@ -25,28 +25,44 @@ def process_argv(func):
         return func(new_argv, *args, **kwargs)
     return wrapper
 
-def add_client_args(par: ArgumentParser, require_config: bool = False, *, allow_address: bool = True):
-    # Offer a server address as an alternative only when the config is optional.
-    options = par
-    if allow_address and not require_config:
-        options = par.add_mutually_exclusive_group()
-        options.add_argument("--address", "-a", help="Server address in URL:PORT format")
+def server_communication(parser):
+    # All online commands require one explicit target. Schema updates also allow an offline file.
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--address", "-a", metavar="HOST:PORT", help="Server address with an explicit port")
+    target.add_argument("--config", "-c", help="YAML configuration containing host and port")
+    return target
 
-    # Keep the parsed address available to process_client_args in config-only mode.
-    par.set_defaults(address=None)
-    options.add_argument("--config", "-c", required=require_config, help="Client YAML configuration file")
+
+def add_client_args(par: ArgumentParser, require_config: bool = False, *, allow_address: bool = True):
+    # Worker commands need local configuration in addition to the server address.
+    if allow_address and not require_config:
+        server_communication(par)
+    else:
+        par.add_argument("--config", "-c", required=require_config, help="YAML configuration file")
     return par
 
 
-def server_config_address(config_file):
-    from util.config import load_server_config
+def server_address(parser, args):
+    from util.server_communication import check_server, normalize_address
 
-    # Local servers bound to every interface are contacted through loopback.
-    config = load_server_config(config_file)
-    if config.host is None or config.port is None:
-        raise ValueError("The server config must specify host and port")
-    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(config.host, config.host)
-    return f"http://[{host}]:{config.port}" if ":" in host else f"http://{host}:{config.port}"
+    # Resolve and validate the endpoint before sending even a read-only request.
+    try:
+        if args.config:
+            from util.config import load_worker_config
+            address = load_worker_config(args.config).address
+        else:
+            address = args.address
+        address = normalize_address(address)
+    except Exception as error:
+        parser.error(str(error))
+
+    # Fast startup check. Normal job requests retain their restart retry policy.
+    try:
+        check_server(address)
+    except ConnectionError as error:
+        parser.exit(1, f"{error}\n")
+    return address
+
 
 def add_property_arg(par:ArgumentParser):
     par.add_argument( f"--property", "-p", type=str, help="Which property is of interest", required=True )
@@ -54,28 +70,5 @@ def add_property_arg(par:ArgumentParser):
 def get_property_args(pre_args:Namespace) -> str:
     return pre_args.property
 
-def process_client_args(
-    pre_args:Namespace, require_config=False, server_running=True
-) -> tuple[str | None, str | None]:
-    from util.config import qcAPI_server_config
-    from util.http_util import check_address
-    if require_config:
-        conf=qcAPI_server_config(pre_args.config)
-        address=conf.address
-        check_address(address, negate=not server_running)
-        return address, pre_args.config
-    else:
-        if pre_args.config is not None:
-            #from qcp_global_utils.environment.file_handling import load_json_or_yaml
-            conf=qcAPI_server_config(pre_args.config)
-            address=conf.address
-            conf=pre_args.config
-        elif pre_args.address is not None:
-            address=pre_args.address
-            conf=None
-        else:
-            return pre_args.address,None
-        # else: raise Exception(f"Either --config or --address must be provided!") # But should not be possible due to mutually exclusive group
-
-        check_address(address, negate=not server_running)
-        return address,conf
+def process_client_args(args, parser):
+    return server_address(parser, args), args.config

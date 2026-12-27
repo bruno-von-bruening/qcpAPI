@@ -10,7 +10,7 @@ import argparse
 @process_argv
 @val_call
 def main(argv):
-    parser = argparse.ArgumentParser(description="Populate a qcAPI database with jobs")
+    parser = argparse.ArgumentParser(description="Show calculation progress and jobs waiting for a retry or parent.")
 
     parser=add_client_args(parser)
     parser=add_property_arg(parser)
@@ -33,7 +33,7 @@ def main(argv):
     )
 
     args = parser.parse_args(argv)
-    address, config_file = process_client_args(args)
+    address, config_file = process_client_args(args, parser)
     property=get_property_args(args)
     delay = args.worker_delay * 60
     property = args.property

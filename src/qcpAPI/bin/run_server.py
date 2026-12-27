@@ -12,7 +12,7 @@ from util.import_helper import val_call
 from server_external.launch_server import main as main_internal, make_auto_config_file, DEFAULT_CONFIG_FILE
 from util.config import DEFAULT_SERVER_THREADS
 
-from .wrapper import add_client_args, add_property_arg, process_argv, process_client_args, get_property_args
+from .wrapper import add_client_args, process_argv
 
 @val_call
 @process_argv
@@ -29,7 +29,7 @@ def main(argv:List[str]|Namespace):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    par=add_client_args(par, require_config=False)
+    par=add_client_args(par, allow_address=False)
 
     adar=par.add_argument
     adar("--max-threads", "--num_threads", "-n", type=int,
@@ -45,11 +45,9 @@ def main(argv:List[str]|Namespace):
     args=par.parse_args(argv)
     if args.max_threads is not None and args.max_threads < 1:
         par.error("--max-threads must be positive")
-    address, config_file=process_client_args(args, require_config=False, server_running=False)
+    config_file = args.config
     edit=args.edit
     do_run=args.run
-    # host=args.host
-    # port=args.port
 
     def my_exit(msg):
         print(msg)
@@ -61,7 +59,7 @@ def main(argv:List[str]|Namespace):
             my_exit(f"Your config file has the automatic name. Please change the name so it is not overwritten: {DEFAULT_CONFIG_FILE}")
         assert os.path.isfile(config_file), f"Not a file {config_file}"
     else:
-        config_file=make_auto_config_file(host='0.0.0.0', port=8000)
+        config_file=make_auto_config_file(host='0.0.0.0', port=None)
         if edit:
             from subprocess import call
             EDITOR = os.environ.get('EDITOR',None)
@@ -88,6 +86,14 @@ def main(argv:List[str]|Namespace):
         sys.stderr.flush()
         os.execve(sys.executable, command, environment)
 
+    # A launcher checks for a free port, while clients expect a running server.
+    from util.config import load_server_config
+    from util.http_util import check_address
+    from util.server_communication import normalize_address
+    try:
+        check_address(normalize_address(load_server_config(config_file).address), negate=True)
+    except ValueError as error:
+        par.error(str(error))
     main_internal(config_file, max_threads=args.max_threads, on_restart=reload_server)
 
 if __name__=='__main__':

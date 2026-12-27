@@ -6,15 +6,14 @@ from pathlib import Path
 import requests
 
 from .schema_cleanup import print_update, update_file
-from .wrapper import server_config_address
+from .wrapper import server_address, server_communication
 
 
 def main(argv=None):
     # Match the direct-file and server paths while keeping previews read-only.
     parser = ArgumentParser(prog="qcp_api schema_update", description=__doc__)
-    target = parser.add_mutually_exclusive_group(required=True)
+    target = server_communication(parser)
     target.add_argument("--file", "-f", type=Path, nargs="+", help="SQLite database file(s) for offline update")
-    target.add_argument("--config", "-c", help="Configuration of a running qcpAPI server")
     parser.add_argument("--apply", action="store_true", help="Apply the schema update")
     parser.add_argument("--force", action="store_true", help="Allow supported data migrations with --apply")
     args = parser.parse_args(argv)
@@ -29,7 +28,7 @@ def main(argv=None):
 
     # The server chooses the database and can shut down around the update.
     try:
-        address = server_config_address(args.config)
+        address = server_address(parser, args)
         method = "POST" if args.apply else "GET"
         params = {"force": True} if args.force else None
         response = requests.request(method, f"{address}/schema_update", params=params, timeout=10)
