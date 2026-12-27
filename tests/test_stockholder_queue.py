@@ -53,7 +53,8 @@ def test_stockholder_selection(selection, monkeypatch, tmp_path):
     assert settings["automatic"] and settings["property_chain"] == ["part", "kld"]
 
 
-def test_queued_kld_waits_for_weights(tmp_path):
+@pytest.mark.parametrize("method", ["MBIS", "GISA"])
+def test_queued_kld_waits_for_weights(tmp_path, method):
     # Provide a checkpoint and distinct fit and evaluation producers.
     path = tmp_path / "jobs.db"
     app = app_setup(path, qcAPI_storage_info(storage_root_directory=str(tmp_path)))
@@ -71,7 +72,13 @@ def test_queued_kld_waits_for_weights(tmp_path):
 
         # The older DMA row must stay pending when filtering for stockholder fits.
         common = dict(wave_function_id=wfn.id, code_tag=fit.tag)
-        records = [dict(common, method="GDMA"), dict(common, method="MBIS", grid_id=grid.grid_hash)]
+        records = [dict(common, method="GDMA"), dict(common, method=method, grid_id=grid.grid_hash)]
+        # A LISA solver would fail after claiming the GISA job.
+        if method == "GISA":
+            invalid = dict(records[-1], settings={"solver": "global-cvxopt_custom"})
+            error = api.post("/populate/ElectrostaticPartitioning", json={"records": [invalid]})
+            assert error.status_code == 422 and "quadprog" in error.text
+
         for _ in range(2):
             reply = api.post("/populate/ElectrostaticPartitioning",
                              json={"records": records, "kld_code_tag": dens.tag})
@@ -80,7 +87,7 @@ def test_queued_kld_waits_for_weights(tmp_path):
         assert job.code_tag == dens.tag and job.grid_id == grid.grid_hash
         assert job.status == RecordStatus.waiting_for_parent
         claim = "/job_batch/claim/"
-        selection = {"filters": {"family": ["stockholder"], "method": ["LISA", "MBIS"]}}
+        selection = {"filters": {"family": ["stockholder"], "method": ["LISA", method]}}
         result = api.post(claim + "ElectrostaticPartitioning", json=selection)
         row, = result.json()
         assert row["record"]["id"] == job.partitioning_id

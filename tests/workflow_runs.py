@@ -224,11 +224,8 @@ def check_worker_usage(summary, usage):
     assert summary["load_total_max"] == pytest.approx(usage["max_loads"]["cpu_total"])
 
 
-class MBISRun(PartitioningRun):
+class HortonRun(PartitioningRun):
     expects_kld = True
-    tag = "mbis"
-    description = "Partition the density with MBIS and check the fitted ISA weights."
-    method = "MBIS"
     family = "stockholder"
     worker = "horton"
     client_options = ("--num_threads", "4", "--memory", "4")
@@ -242,6 +239,10 @@ class MBISRun(PartitioningRun):
         # Check the archived worker input against the registered grid.
         with open_run_archive(self.address, self.table, self.id) as (archive, directory):
             worker_input = yaml.safe_load(archive.extractfile(f"{directory}/horton.yaml"))
+            assert worker_input["method"] == self.method
+            if self.method == "GISA":
+                assert worker_input["basis"] == self.basis
+                assert worker_input["solver"] == "quadprog"
             manifest_name = next(name for name in HORTON_MANIFESTS if f"{directory}/{name}" in archive.getnames())
             manifest = yaml.safe_load(archive.extractfile(f"{directory}/{manifest_name}"))
             if self.method == "LISA" and self.expects_kld:
@@ -305,13 +306,34 @@ class MBISRun(PartitioningRun):
                     np.testing.assert_allclose(actual[tag], expected[tag], rtol=0, atol=5.1e-9)
 
 
+class MBISRun(HortonRun):
+    tag = "mbis"
+    description = "Partition the density with MBIS and check the fitted ISA weights."
+    method = "MBIS"
+
+
 class WaterMBISRun(MBISRun):
     requires = (WaterDipoleRun.tag,)
     client_property = None
 
 
+class GISARun(HortonRun):
+    tag = "gisa-set2-11-ravqz"
+    method = "GISA"
+    basis = "set2-11-ravqz"
+    description = "Fit Gaussian stockholders and reuse the sampled density for KLD."
 
-class LISARun(MBISRun):
+    def inputs(self):
+        # Both Gaussian bases use the same constrained solver.
+        return {**super().inputs(), "settings": {"basis": self.basis, "solver": "quadprog", "lmax": 5}}
+
+
+class GISAGBasis0Run(GISARun):
+    tag = "gisa-gbasis0"
+    basis = "gbasis0"
+
+
+class LISARun(HortonRun):
     tag = "lisa-set2-11-ravqz"
     method = "LISA"
     basis = "set2-11-ravqz"
@@ -323,13 +345,13 @@ class LISARun(MBISRun):
 
 class LISAGBasis0Run(LISARun):
     tag = "lisa-gbasis0"
-    client_options = ("Distributed_Multipoles", "kld", *MBISRun.client_options)
+    client_options = ("Distributed_Multipoles", "kld", *HortonRun.client_options)
     basis = "gbasis0"
     description = "Fit stockholder weights with the HORTON-Part GISA Gaussian basis."
 
 
 class WaterLISAGBasis0Run(LISAGBasis0Run):
-    client_options = MBISRun.client_options
+    client_options = HortonRun.client_options
     requires = (WaterDipoleRun.tag,)
     client_property = None
 

@@ -14,7 +14,33 @@ from qcpAPI import __version__
 from .pre_dmp import PRE_DMP, PRE_ORDERING, SEPARATE_ORDERING, SPLIT_DMP
 
 
-DMP_BACKFILL = {
+# Only the previous method constraint changes. Preserve every existing fit and its ID.
+PRE_GISA = """CREATE TABLE electrostatic_partitioning (
+    status INTEGER NOT NULL,
+    timestamp FLOAT NOT NULL,
+    side_result_from VARCHAR NOT NULL,
+    id INTEGER NOT NULL,
+    code_tag VARCHAR NOT NULL,
+    grid_id VARCHAR,
+    wave_function_id VARCHAR NOT NULL,
+    method VARCHAR NOT NULL,
+    family VARCHAR NOT NULL,
+    settings VARCHAR NOT NULL,
+    settings_hash VARCHAR(32) NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT uq_partitioning_job UNIQUE (wave_function_id, method, settings, grid_id, code_tag),
+    CONSTRAINT ck_partitioning_settings_hash CHECK (length(settings_hash) = 32 AND settings_hash NOT GLOB '*[^0-9a-f]*'),
+    CONSTRAINT uq_partitioning_id_family UNIQUE (id, family),
+    CONSTRAINT ck_partitioning_method_family CHECK ((method IN ('MBIS','LISA','BSISA') AND family = 'stockholder') OR (method = 'GDMA' AND family = 'DMA')),
+    CONSTRAINT ck_partitioning_settings CHECK (json_type(settings) = 'object' AND json(settings) = settings AND json_type(settings, '$.basis') IS NOT 'null'),
+    FOREIGN KEY(code_tag) REFERENCES code (tag),
+    FOREIGN KEY(grid_id) REFERENCES grid_setup (grid_hash),
+    FOREIGN KEY(wave_function_id) REFERENCES wave_function (id)
+)"""
+
+
+COLUMN_BACKFILL = {
+    "electrostatic_partitioning": {},
     "grid_setup": {},
     "distributed_multipoles": {},
     "dmp_esp_srf": {"distributed_multipoles_id": "NULL"},
@@ -85,6 +111,8 @@ def plan_cleanup(connection, existing, current):
         # Check emptiness inside the same transaction that may drop the table.
         if connection.execute(f"SELECT 1 FROM {quote_identifier(table)} LIMIT 1").fetchone():
             known = [PRE_DMP[table]] if table in PRE_DMP else []
+            if table == "electrostatic_partitioning":
+                known.append(PRE_GISA)
             if table == "distributed_multipoles":
                 known.extend([SEPARATE_ORDERING, SEPARATE_ORDERING.replace("normalization", "convention"),
                               PRE_ORDERING, SPLIT_DMP[table], SPLIT_DMP[table].replace("normalization", "convention")])
@@ -253,7 +281,7 @@ def merge_job_history(connection):
 
 def restore_rows(connection, table):
     # Copy all original columns and supply only the new provenance fields.
-    additions = DMP_BACKFILL[table].copy()
+    additions = COLUMN_BACKFILL[table].copy()
     saved = f"saved_{table}"
     columns = [row[1] for row in connection.execute(f"PRAGMA temp.table_info({saved})")]
     if table == "distributed_multipoles":
@@ -277,7 +305,7 @@ def apply_cleanup(connection, existing, current, missing, outdated, obsolete, mi
         connection.execute(f"DROP TABLE {quote_identifier(table)}")
     for table in sorted(missing | outdated):
         connection.execute(current[table]["table", table])
-    for table in DMP_BACKFILL:
+    for table in COLUMN_BACKFILL:
         if table in migrations:
             restore_rows(connection, table)
 

@@ -266,6 +266,48 @@ def test_migrate_populated_multipole_sources(tmp_path, split):
             assert db.execute("SELECT count(*) FROM distributed_multipoles WHERE status=?", (RecordStatus.pending,)).fetchone() == (1,)
 
 
+def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
+    from sqlmodel import Session, create_engine, select
+    from orm_import import database_declaration as m
+    from orm_import.schema_cleanup import PRE_GISA, cleanup_database
+    from server_internal.populate.populate import populate_main
+
+    # Restore the previous method constraint around an existing LISA fit with children.
+    path, _, _ = legacy_moment_database(tmp_path, split=False)
+    with closing(sqlite3.connect(path)) as db, db:
+        table = "electrostatic_partitioning"
+        original = db.execute(f"SELECT * FROM {table}").fetchall()
+        db.execute(f"DROP TABLE {table}")
+        db.execute(PRE_GISA)
+        db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?,?,?,?,?,?,?)", original)
+
+    # The migration needs explicit consent and preserves fit IDs and child references.
+    with pytest.raises(ValueError, match="electrostatic_partitioning"):
+        cleanup_database(path, apply=True)
+    cleanup_database(path, apply=True, force=True)
+    assert cleanup_database(path) == []
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute(f"SELECT * FROM {table}").fetchall() == original
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+    # Each basis owns one fit and one KLD, even on repeated population.
+    engine = create_engine(f"sqlite:///{path}")
+    with Session(engine) as session:
+        tag = session.get(m.ElectrostaticPartitioning, 7).code_tag
+        bases = ["gbasis0", "set2-11-ravqz"]
+        records = [dict(method="GISA", wave_function_id="inherit_all", settings={"basis": basis}, code_tag=tag)
+                   for basis in bases]
+        payload = dict(records=records, kld_code_tag=tag)
+        ids = populate_main(m.ElectrostaticPartitioning, session, json=payload)["ids"]["succeeded"]
+        assert len(ids) == 2
+        for row, key in zip(records, ids):
+            row["settings"].update(solver="quadprog", lmax=5)
+            assert json.loads(session.get(m.ElectrostaticPartitioning, key).settings) == row["settings"]
+        assert populate_main(m.ElectrostaticPartitioning, session, json=payload)["ids"]["omitted"] == ids
+        assert sorted(session.exec(select(m.KLD.partitioning_id)).all()) == sorted(ids)
+    engine.dispose()
+
+
 @pytest.mark.parametrize("forced", [False, True])
 def test_inherit_migrated_moments(tmp_path, forced):
     from sqlmodel import Session, create_engine

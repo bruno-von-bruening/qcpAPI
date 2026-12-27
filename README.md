@@ -174,13 +174,49 @@ Direct API callers should supply the same field to queue KLD during population.
 KLD waits (`-5`) for the fit and its ISA weights. Once ready, it becomes
 pending (`-1`). A fit-only client leaves this job queued.
 
+### Run GISA with both radial bases
+
+Use qcpAPI 0.3.5 with qcp_orm 0.5.1 and run_horton 0.2.3.
+Older SQLite databases restrict the allowed methods. Back up the database,
+drain workers and stop the server before applying the structural update.
+Preview with `qcp_api schema_update --file path/to/database.db` and review
+the plan before repeating it with `--apply --force`. Then start the updated server.
+
+Save the following as `gisa.yaml`. Each checkpoint gets two independent
+fits. Both use `quadprog`, the only GISA solver supported here.
+
+```yaml
+records:
+  # Fit each completed wave function on the default Horton grid.
+  - wave_function_id: inherit_all
+    method: GISA
+    settings: {basis: gbasis0, solver: quadprog, lmax: 5}
+  # Repeat with the CamCASP-derived radial basis, still using Horton.
+  - wave_function_id: inherit_all
+    method: GISA
+    settings: {basis: set2-11-ravqz, solver: quadprog, lmax: 5}
+```
+
+```bash
+# Queue both fits and their KLDs. Repeating this reuses matching jobs.
+qcp_api populate -c config.yaml -p stockholder -f gisa.yaml
+# Run only GISA and its same-grid KLD follow-ups.
+qcp_api client -c config.yaml -p stockholder --method GISA --batch-size 8 --num-subworkers 2
+```
+
+Each fit supplies native moments through rank 5 and shares its sampled
+density with its own KLD. Separate fits evaluate the density independently.
+This batch leaves completed CamCASP jobs untouched.
+
+### Choosing a partitioning client
+
 The `part`, `partitioning` and `ElectrostaticPartitioning` clients run the
 following stages by default.
 
 | Method | After the native calculation |
 |---|---|
 | BS-ISA | Distributed_Multipoles followed by KLD |
-| LISA or MBIS | KLD |
+| LISA, GISA or MBIS | KLD |
 | GDMA | None |
 
 Use `stockholder` or `electrostatic_partitioning_only_stockholder` to exclude
@@ -535,7 +571,7 @@ suite uses density-fitted RHF/STO-3G with the def2-universal-JKFIT auxiliary bas
 for H₂O and H₂. It checks the H₂O dipole magnitude and direction against a reference to catch
 unit and frame errors, and compares stored multipoles with the worker’s labelled
 Cartesian components to verify their order. It also runs a shared H₂ workflow using STO-3G wave functions, a
-finite-field polarizability calculation, Horton MBIS and LISA partitioning,
+finite-field polarizability calculation, Horton MBIS, LISA and GISA partitioning,
 CamCASP GDMA and BS-ISA, and density, KLD and ESP workers. Surface and map jobs share a
 coarse mesh with spacing 0.6. The grand workflow uses 80 Treutler–Ahlrichs
 radial shells, 194 Lebedev points per shell, four threads and a 4 GiB
@@ -654,7 +690,7 @@ either `molecular_multipoles_id` (Psi4) or `distributed_multipoles_id` (translat
 The default expansion centre is the nuclear centre of charge. Set `expansion_center` to three
 coordinates in bohr to override it. `qcp_dens MUL_ESP` translates the moments and evaluates
 the potential. Bit `l` in `rank_mask` selects multipole rank `l`.
-The API requests `settings.lmax: 5` for new Horton MBIS and LISA partitionings and keeps that
+The API requests `settings.lmax: 5` for new Horton MBIS, LISA and GISA partitionings and keeps that
 setting in the partitioning identity. To populate rank five for an older rank-four fit, submit
 the original partitioning inputs with `lmax: 5` in `settings`. An explicit `lmax: 4` still
 requests rank four. A rank-five MOM file stores 36 spherical coefficients per site.

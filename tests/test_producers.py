@@ -8,7 +8,7 @@ def test_partition_codes():
     assert set(PARTITION_CODES) == set(PartitionMethod)
     for alias in ("DMA", "GDMA", "bs-isa", "BS_ISA", "BSISA"):
         assert choose_partition_code(alias) is Producer.CAMCASP
-    for alias in ("lisa", "MBIS"):
+    for alias in ("lisa", "MBIS", "gisa"):
         assert choose_partition_code(alias) is Producer.HORTON
     with pytest.raises(ValueError):
         choose_partition_code("MISB")

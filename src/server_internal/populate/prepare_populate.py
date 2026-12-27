@@ -42,7 +42,7 @@ def register_code(session, data):
 def prep_part_pop(tracker: pop_tracker, ids, json: dict):
     method = json.get("method")
     if not isinstance(method, str) or method.upper() not in HORTON_METHODS:
-        raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method!r}")
+        raise ValueError(f"Horton partitioning supports {', '.join(sorted(HORTON_METHODS))}, got {method!r}")
     method = method.upper()
     basis = json.get("basis")
     if isinstance(basis, str) and basis.lower() == "none":

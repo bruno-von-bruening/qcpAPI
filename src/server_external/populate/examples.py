@@ -68,7 +68,8 @@ records:
         options = {
             tables.ElectrostaticPartitioning: """# Stockholder fits also queue KLD. A worker can claim it after the fit succeeds with weights.
 # KLD uses the Horton fit grid, or lisa_default for BS-ISA.
-# LISA bases: gbasis0 (HORTON-Part default), set2-11-ravqz.
+# LISA and GISA support gbasis0 (HORTON-Part default) and set2-11-ravqz.
+# For GISA use method: GISA and omit solver to use Horton's quadprog default.
 # For MBIS, GDMA or BSISA, change method and omit settings for defaults.
 # GDMA accepts settings such as {switch: 3, max_rank: 5}.
 # BSISA accepts settings such as {basis: set2, df_weight: 0.0, max_rank: 4}.

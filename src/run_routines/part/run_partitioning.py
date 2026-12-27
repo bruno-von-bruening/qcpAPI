@@ -144,7 +144,7 @@ def exc_partitioning(
     try:
         method = getattr(record.method, "value", record.method)
         if method not in HORTON_METHODS:
-            raise ValueError(f"Horton partitioning supports MBIS and LISA, got {method}")
+            raise ValueError(f"Horton partitioning supports {', '.join(sorted(HORTON_METHODS))}, got {method}")
 
         # Generate the method-specific controller and keep unrequested solver defaults.
         config = worker_example([python, horton_script, "--method", method, "--example"],

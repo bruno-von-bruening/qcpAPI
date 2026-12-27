@@ -109,7 +109,7 @@ def fill_job_code_tags(payload, selection, address, config, method):
             continue
 
         producer = PROPERTY_WORKERS[prop][0]
-        # A mixed request can include CamCASP (DMA, BS-ISA) and Horton (LISA, MBIS) fits.
+        # A mixed request can include CamCASP (DMA, BS-ISA) and Horton (LISA, GISA, MBIS) fits.
         if prop is ElectrostaticPartitioning:
             producer = choose_partition_code(requested_method or "")
         by_producer.setdefault(producer, []).append(inputs)

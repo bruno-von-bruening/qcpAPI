@@ -95,7 +95,7 @@ print_flush = partial(print, flush=True)
 @validate_call
 def make_upper(string:str):
     return string.upper()
-part_method_choice=Annotated[ Literal['MBIS','LISA','GDMA','BSISA'], BeforeValidator(make_upper)]
+part_method_choice=Annotated[ Literal['MBIS','LISA','GISA','GDMA','BSISA'], BeforeValidator(make_upper)]
 
 
 

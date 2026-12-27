@@ -19,7 +19,7 @@ from qcp_objects.objects.properties import MolecularMultipoleMoments, convert_mu
 
 from workflow_runs import (
     DFTWaveFunctionRun, DensityESPRun, GDMADifferenceRun, GDMAMapRun, GDMARun, HFWaveFunctionRun,
-    IsodensitySurfaceRun, LISARun, MBISRun, MolecularPolarizabilityRun,
+    GISAGBasis0Run, GISARun, IsodensitySurfaceRun, LISARun, MBISRun, MolecularPolarizabilityRun,
     LISAGBasis0Run, WaterCamCASPCheckpoint, WaterDipoleRun, camcasp_test_grid_id, WaterLISAGBasis0Run, WaterMBISRun,
 )
 from workflow_warnings import warning_report
@@ -447,16 +447,18 @@ def test_molecular_checkpoint(workflow):
 @pytest.mark.parametrize("stage,exponents", [
     pytest.param(LISARun, [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0.125], marks=pytest.mark.extended),
     (LISAGBasis0Run, [5.672, 1.505, 0.5308, 0.2204]),
-], ids=["set2-11-ravqz", "gbasis0"])
-def test_lisa_weights(workflow, stage, exponents):
+    (GISARun, [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0.125]),
+    (GISAGBasis0Run, [5.672, 1.505, 0.5308, 0.2204]),
+], ids=lambda value: getattr(value, "tag", None))
+def test_gaussian_weights(workflow, stage, exponents):
     run_stage(MolecularPolarizabilityRun(workflow))
-    lisa = run_stage(stage(workflow))
+    fit = run_stage(stage(workflow))
 
     # Compare every Cartesian component including traces on the original quadrature.
     if stage is LISAGBasis0Run:
-        job = get_record(workflow.address, "Distributed_Multipoles", side_result_from="none", partitioning_id=lisa.id)
-        assert job["grid_id"] == lisa.record["grid_id"] and job["status"] == RecordStatus.succeeded
-        native = native_moments(workflow.address, lisa.id)
+        job = get_record(workflow.address, "Distributed_Multipoles", side_result_from="none", partitioning_id=fit.id)
+        assert job["grid_id"] == fit.record["grid_id"] and job["status"] == RecordStatus.succeeded
+        native = native_moments(workflow.address, fit.id)
         explicit = job
         assert native["ranks"] == explicit["ranks"] == list(range(6))
         actual, expected = (np.array(json.loads(row["multipoles"])) for row in (explicit, native))
@@ -469,9 +471,9 @@ def test_lisa_weights(workflow, stage, exponents):
         assert "load_density_checkpoint" in json.loads(summary["timing_list"])
 
     # Check the fitted basis on each H atom against its published or bundled exponents.
-    assert lisa.weights["functions_per_site"].split() == [str(len(exponents))] * 2
+    assert fit.weights["functions_per_site"].split() == [str(len(exponents))] * 2
     for field, expected in (("decay_orders", [2.0] * len(exponents)), ("decay_factors", exponents)):
-        sites = lisa.weights[field].split("|")
+        sites = fit.weights[field].split("|")
         assert len(sites) == 2
         for site in sites:
             assert [float(value) for value in site.split(";")] == pytest.approx(expected)

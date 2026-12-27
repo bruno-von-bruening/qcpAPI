@@ -1,3 +1,9 @@
+# v0.3.5 GISA scheduling
+
+- Schedule GISA with either radial basis and run KLD on the fit density.
+- Migrate the SQLite method constraint while preserving existing fits and links.
+- Pin qcp_orm 0.5.1 and run_horton 0.2.3 with OpenBLAS.
+
 # [DEV-1.0.0] Distributed Polarisabilities and Storage management
 
 Implementd distributed Polarisabilities run (via camcasp) and improved the file managment.

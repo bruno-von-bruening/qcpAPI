@@ -218,6 +218,11 @@ def surface_job_inputs(session, model, values):
             settings = json.loads(settings)
         if not isinstance(settings, dict):
             raise ValueError("Horton settings must be an object")
+        # Treat explicit and implicit quadprog requests as the same GISA fit.
+        if method == PartitionMethod.GISA:
+            if settings.get("solver") not in (None, "quadprog"):
+                raise ValueError("GISA requires the quadprog solver")
+            settings = {**settings, "solver": "quadprog"}
         lmax = settings.get("lmax", 5)
         if type(lmax) is not int or lmax not in (4, 5):
             raise ValueError("Horton lmax must be 4 or 5")
