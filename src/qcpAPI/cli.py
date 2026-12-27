@@ -16,10 +16,13 @@ COMMANDS = {
     "SCHEMA_CLEANUP": ("schema_cleanup", "Update empty SQLite tables to the current schema"),
     "SCHEMA_UPDATE": ("schema_update", "Update a SQLite database directly or through a running server"),
     "CLIENT": ("client", "Run a single worker"),
-    "PROBE_SERVER": ("probe_server", "Check the progress of running jobs"),
+    "PROGRESS_INFO": ("probe_server", "Check the progress of running jobs"),
     "RESTART": ("restart_server", "Request a server restart"),
 }
-COMMAND_ALIASES = {"SCHEMA_UPDATE": ["SCHEME_UPDATE", "UPDATE_SCHEME"]}
+COMMAND_ALIASES = {
+    "SCHEMA_UPDATE": ["SCHEME_UPDATE", "UPDATE_SCHEME"],
+    "PROGRESS_INFO": ["PROBE_SERVER"],
+}
 
 
 def main(argv=None):

@@ -15,10 +15,10 @@ def info_functions(app, SessionDep):
     def info(
         object : str ,
         session: SessionDep,
+        delay: float = 600,
     ):
         try:
             timestamp=time.time()
-            delay=600
 
             # Count rows by status without looking up their primary keys.
             the_object = get_object_for_tag(object)

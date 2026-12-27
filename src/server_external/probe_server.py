@@ -31,10 +31,20 @@ def human_time_duration(seconds:float):
     return " ".join(parts)
 
 
-def blocked_counts(body):
-    # Older servers may omit these states.
-    return {state.name: body.get(state.name, 0)
-            for state in (RecordStatus.waiting_for_parent, RecordStatus.failed_parent)}
+def progress_counts(body):
+    # Keep wire names stable and accept replies from servers without the newer states.
+    special = {
+        "wait_for_prnt": body.get(RecordStatus.waiting_for_parent.name, 0),
+        "fail_prnt": body.get(RecordStatus.failed_parent.name, 0),
+        "lost_wkr": body.get(RecordStatus.worker_lost.name, 0),
+    }
+
+    # Retries still have work to do. Count them only once in the total.
+    failed = body[RecordStatus.failed.name]
+    processed = body[RecordStatus.succeeded.name] + failed
+    active = body[RecordStatus.pending.name] + body[RecordStatus.running.name]
+    total = processed + active + sum(special.values())
+    return processed, total, active + special["lost_wkr"], failed, special
 
 
 def probe_server(address, delay, refresh, property, method):
@@ -50,17 +60,12 @@ def probe_server(address, delay, refresh, property, method):
         raise ValueError(f"Error getting initial response for \'{request}\': code={status_code}, details={detail}")
 
     body = response.json()
-    pending = body["pending"]+body['running']
-    converged = body["succeeded"]
-    failed = body["failed"]
-    blocked = blocked_counts(body)
-    total = pending + converged + failed + sum(blocked.values())
-    processed = converged + failed
+    processed, total, pending, failed, special = progress_counts(body)
     if refresh <=0:
         percent = 100 * processed / total if total else 0
         recent_worker = body["recently_active_workers"]
         print(f'[{percent:.2f}%] {processed}/{total} (r,f,w = {pending},{failed},{recent_worker}) '
-              + ' '.join(f'{name}={count}' for name, count in blocked.items()))
+              + ' '.join(f'{name}={count}' for name, count in special.items()))
         return
     
     try:
@@ -73,22 +78,18 @@ def probe_server(address, delay, refresh, property, method):
                     continue
 
                 body = response.json()
-                pending      = body["pending"]+body['running']
-                converged    = body["succeeded"]
-                failed       = body["failed"]
-                added        = converged + failed - processed
-                blocked = blocked_counts(body)
-                pbar.total = pending + converged + failed + sum(blocked.values())
+                current, pbar.total, pending, failed, special = progress_counts(body)
+                added = current - processed
                 recent_worker = body["recently_active_workers"]
                 pbar.set_postfix(
                     {
                         "r,f,w": (pending,failed,recent_worker),
-                        **blocked,
+                        **special,
                     }
                 )
-                if added > 0:
+                if added:
                     pbar.update(added)
-                    processed = converged + failed
+                    processed = current
                 if pending <= 0:
                     break
                 time.sleep(refresh)

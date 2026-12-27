@@ -545,10 +545,15 @@ Start a client to process the pending calculations:
 This will start a psi4 client with 4 threads that will process the pending calculations in the database.
 You can run this command multiple times to start multiple clients, and on different machines to distribute the calculations (provided the server is accessible from the client).
 
-In another terminal, you can check the progress with:
+Check progress in another terminal. Omit `--refresh 0` for a live view.
 ```bash
-  python probe_server.py --address 127.0.0.1:8000 
+qcp_api progress_info -c config.yaml -p KLD --refresh 0
 ```
+
+`probe_server` remains an alias. The display shows unfinished runnable or
+running jobs, failures and recently active workers as `r,f,w`. The counters
+`wait_for_prnt` and `fail_prnt` show blocked rows. `lost_wkr` shows how many
+of the remaining jobs are retries. The HTTP info endpoint keeps the full names.
 
 ## Accessing server from a different machine
 In case the server runs on a machine that requires ssh access one can bind the remote server under a port at the local host:
