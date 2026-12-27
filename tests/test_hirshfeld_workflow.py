@@ -417,6 +417,58 @@ def test_h2_computes_partitioning_with_kld(tmp_path, worker_environment):
         compute_partitioning(address, config, wave_function_id, checkpoint)
 
 
+def test_shared_density_across_fits(tmp_path, worker_environment):
+    from workflow_utils import get_records, require_workers, run_grand_cli
+
+    # Start with a completed fit. The grouped client must not repeat its optimization.
+    require_workers(worker_environment, "horton", "qcp_dens")
+    with workflow_server(tmp_path, worker_environment) as (address, config):
+        wave = populate_wave_function(address, config, populate_h2_geometry(address, config))
+        compute_wave_function(address, config, wave)
+        grid = "6ab4789d491c1bc9"
+        source = ROOT / "examples" / "stockholder_grid.yaml"
+        run_grand_cli(config, "populate", "grid_setup", "-f", str(source))
+        scratch = str(tmp_path / "scratch")
+
+        def populate(table, records):
+            inputs = tmp_path / "queue.yaml"
+            inputs.write_text(yaml.safe_dump({"records": records}))
+            run_grand_cli(config, "populate", table, "-f", str(inputs))
+
+        # Queue two GISA fits, the KLDs for all three fits and a separate rank-five DMP.
+        fit = dict(method="MBIS", wave_function_id=wave, grid_id=grid)
+        populate("stockholder", [fit])
+        run_grand_cli(config, "client", "part_nokld", "--scratch-dir", scratch, "--test")
+        parent = get_record(address, "ElectrostaticPartitioning")
+        populate("Distributed_Multipoles", [dict(partitioning_id=parent["id"], grid_id=grid, max_rank=5)])
+        populate("stockholder", [dict(fit, method="GISA", settings={"basis": basis})
+                                 for basis in ("gbasis0", "set2-11-ravqz")])
+        run_grand_cli(config, "client", "density_eval", "--record-id", wave, "--batch-size", "2",
+                      "--scratch-dir", scratch, "--test")
+
+        # Only one Horton input may generate samples. All later integrations must load them.
+        fits = get_records(address, "ElectrostaticPartitioning", method="gisa")
+        assert len(fits) == 2
+        reused = []
+        for row in fits:
+            assert row["status"] == RecordStatus.succeeded
+            with open_run_archive(address, "ElectrostaticPartitioning", row["id"]) as (archive, prefix):
+                settings = yaml.safe_load(archive.extractfile(f"{prefix}/horton.yaml"))
+                reused.append(bool(settings["density"].get("density_file")))
+            usage = get_record(address, "ElectrostaticPartitioning_Run_Summary", row["id"])
+            seconds = json.loads(usage["timing_list"])["density_evaluation"]
+            assert (seconds == 0) == reused[-1]
+        assert sorted(reused) == [False, True]
+        for table, count in (("Distributed_Multipoles", 1), ("KLD", 3)):
+            rows = get_records(address, table, side_result_from="none")
+            assert len(rows) == count
+            for row in rows:
+                assert row["status"] == RecordStatus.succeeded
+                summary = get_record(address, table + "_Run_Summary", row["id"])
+                assert "load_density_checkpoint" in json.loads(summary["timing_list"])
+        assert not list((tmp_path / "scratch" / "worker_registries").iterdir())
+
+
 def main():
     # Keep the standalone command for inspecting individual workflow stages.
     parser = argparse.ArgumentParser(description=__doc__)

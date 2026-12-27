@@ -25,6 +25,7 @@ from util.job_warnings import capture_job_warnings
 from util.util import print_flush
 
 from .job_batch import claim
+from .density import DENSITY_EVAL
 from .registry import ChainRegistry
 from .surface_batch import surface_pages
 from .util import PROPERTY_WORKERS, worker_commands
@@ -148,6 +149,11 @@ def configure_chain(property_chain, method, config_file):
     """Validate the requested stage order and resolve the local worker commands."""
     # Resolve aliases before checking for duplicate stages.
     properties = property_chain if isinstance(property_chain, list) else [property_chain]
+    if properties == [DENSITY_EVAL]:
+        config = load_worker_config(config_file)
+        commands = worker_commands(config, [Producer.HORTON, Producer.DENSITY])
+        return properties, method, config.address, commands
+
     chain = [get_object_for_tag(prop) for prop in properties]
     if not chain:
         raise ValueError("Provide at least one property.")

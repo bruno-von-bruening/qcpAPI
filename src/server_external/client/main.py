@@ -8,6 +8,7 @@ from util.run_utils import ClientSettings
 
 from . import SQLModel, pdtc_directory, pdtc_file
 from .job_batch import process_block
+from .density import DENSITY_EVAL, density_batches
 from .registry import registry_directory
 from .workflow import JobGroup, configure_chain, iter_job_batches
 
@@ -53,6 +54,13 @@ def main(
 
     # The generator stops on an empty queue or after the last requested ID.
     with mp.get_context("spawn").Pool(processes=num_subworkers) as pool:
+        if chain == [DENSITY_EVAL]:
+            if evaluation_grid or filters or method:
+                raise ValueError("density_eval uses the grids and methods of queued jobs")
+            for block, group, messages in density_batches(address, commands, settings, batch_size, record_ids, keep_workdir):
+                process_block(pool, block, group, settings, max_iter, delay, messages)
+            return
+
         for (job, id, tags), messages in iter_job_batches(
             address, chain, commands, method, record_ids, batch_size, filters
         ):

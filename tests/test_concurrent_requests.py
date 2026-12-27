@@ -43,6 +43,39 @@ def queue(tmp_path, request):
         engine.dispose()
 
 
+def test_density_claims_isolate_grids_and_exclude_busy_pairs(queue):
+    from orm_import.database_declaration import ElectrostaticPartitioning, FCHK_File, grid_setup
+
+    # Two independent grids with two fits each. Also include an ineligible CamCASP job.
+    api, engine, inputs = queue
+    wave = inputs["wave_function_id"]
+    grids = [grid_setup(), grid_setup.from_horton_grid()]
+    with Session(engine) as session:
+        session.add_all(grids)
+        session.add(FCHK_File(id=wave, file_name="he.fchk", size=1, size_unit="KB"))
+        for grid in grids:
+            for method in ("GISA", "MBIS"):
+                session.add(ElectrostaticPartitioning(method=method, grid_id=grid.grid_hash, **inputs))
+        session.add(ElectrostaticPartitioning(method="BSISA", **inputs))
+        keys = {grid.grid_hash for grid in grids}
+        session.commit()
+
+    # Each simultaneous request gets a different pair even with competing sibling jobs.
+    path = "/job_batch/density_eval"
+    assert api.post(path, json={"wave_ids": ["other"]}).json() == []
+    barrier = Barrier(2)
+
+    def claim(_):
+        barrier.wait()
+        job, = api.post(path, json={"wave_ids": [wave]}).json()
+        return job["record"]["grid_id"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert set(pool.map(claim, range(2))) == keys
+    assert api.post(path, json={}).json() == []
+    assert api.post(path, json={"keys": [[wave, grid] for grid in keys]}).json() == []
+
+
 def age_claims(engine, *jobs):
     # Age both ends of each reservation, as if no heartbeat had arrived since yesterday.
     with Session(engine) as db:

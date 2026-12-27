@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 from server_external.client.main import main as main_internal
+from server_external.client.density import DENSITY_EVAL
 
 from .wrapper import add_client_args, existing_directory, server_address
 from .server_operations import filter_param
@@ -12,6 +13,12 @@ from orm_import.utils import get_job_for_tag
 
 
 def lead_selection(parser, prop_chain, raw_filters, method):
+    # A density group spans three tables. Select it by wave function ID.
+    if prop_chain == [DENSITY_EVAL]:
+        if raw_filters or method:
+            parser.error("Use --record-id with density_eval to select wave functions")
+        return prop_chain, False, {}
+
     # Keep family restrictions on the lead job, independent of any requested follow-ups.
     fit_only = prop_chain == ["part_nokld"]
     if "part_nokld" in prop_chain and not fit_only:
@@ -50,7 +57,7 @@ def main(argv=None):
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--resume-batch", help="Submit the completed results in an interrupted upload queue")
     action.add_argument("--property", "-p", dest="property_chain", nargs="+",
-        help="One property or a chain. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
+        help="Use density_eval to share samples across queued fits, DMP and KLD. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
              "-p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF. Append kld to use the ESP integration grid.",
     )
     parser.add_argument("--evaluation-grid", help="Use lisa_default or a registered qcp_dens grid hash for follow-ups")

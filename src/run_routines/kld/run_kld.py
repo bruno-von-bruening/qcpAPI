@@ -17,7 +17,8 @@ from qcp_orm.linked_tables.linked_tables import KLD, grid_setup
 
 def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
             grid: grid_setup, *, command, density_file: Path | None = None,
-            method: str | None = None, worker_version: str | None = None, density_source: str = "Horton") -> tuple[Tracker, job_results]:
+            method: str | None = None, save_density: bool = False,
+            worker_version: str | None = None, density_source: str = "Horton") -> tuple[Tracker, job_results]:
     """Evaluate KLD from the local checkpoint and the partitioning's fitted weights."""
     checkpoint = Path(fchk_file).resolve(strict=True)
     if weights.id != record.partitioning_id:
@@ -36,7 +37,8 @@ def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
     solution.write_text(evaluation_solution(weights, method, tracker).model_dump_json(indent=2))
     output = directory / "RESULTS_KLD.yaml"
     config = directory / "KLD.yaml"
-    stockholder_config(command, "KLD", tracker, grid, checkpoint, density_file, output.name)
+    saved = "density.npz" if save_density else None
+    stockholder_config(command, "KLD", tracker, grid, checkpoint, density_file, output.name, save_density=saved)
     run_shell_command(join([*command, "KLD", "-c", str(config), "--execute"]),
                       stdout_file=str(directory / "kld.out"), stderr_file=str(directory / "kld.err"))
 
@@ -53,4 +55,6 @@ def run_kld(tracker: Tracker, record: KLD, fchk_file, weights: ISA_Weights,
     usage = resource_summary(result.get("resource_usage", {}))
     usage["timing_list"] = json.dumps(result["timings"])
     run_data = my_run_data(run_directory=str(directory), resource_usage=usage)
+    if saved:
+        run_data.files["density"] = str(directory / saved)
     return tracker, job_results(record=completed, run_data=run_data)

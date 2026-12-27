@@ -176,7 +176,8 @@ pending (`-1`). A fit-only client leaves this job queued.
 
 ### Run GISA with both radial bases
 
-Use qcpAPI 0.3.5 with qcp_orm 0.5.1 and run_horton 0.2.3.
+Use the qcp_orm revision pinned in `install/qcpAPI_env.yml` with run_horton 0.2.3
+and qcp_dens 0.5.0. Install the same qcpAPI revision on server and clients.
 Older SQLite databases restrict the allowed methods. Back up the database,
 drain workers and stop the server before applying the structural update.
 Preview with `qcp_api schema_update --file path/to/database.db` and review
@@ -191,17 +192,6 @@ queues two independent fits per checkpoint, one with `gbasis0` and one with
 qcp_api populate -c config.yaml -p grid_setup -f examples/stockholder_grid.yaml
 # Queue both fits and their KLDs. Repeating this reuses matching jobs.
 qcp_api populate -c config.yaml -p stockholder -f examples/gisa.yaml
-# Run only GISA and its same-grid KLD follow-ups.
-qcp_api client -c config.yaml -p stockholder --method GISA --batch-size 8 --num-subworkers 2
-```
-
-Each fit supplies native moments through rank 5 and shares its sampled
-density with its own KLD. Separate fits evaluate the density independently.
-This batch leaves completed CamCASP jobs untouched.
-
-### Queue evaluations after CamCASP
-
-```bash
 # Queue KLD only for completed BS-ISA fits with weights.
 qcp_api populate -c config.yaml -p KLD -f examples/bsisa_kld.yaml
 # Evaluate rank five for all eligible fits on the same grid as GISA.
@@ -212,6 +202,30 @@ The KLD selector `method` filters the completed parents of `partitioning_id: inh
 All three examples select grid `6ab4789d491c1bc9`. This matches the stored LISA and
 MBIS fits and leaves the CamCASP fitting grid and native rank-four moments intact.
 To use another grid, replace the hash in all three files.
+
+### Share the density across queued jobs
+
+```bash
+# Check the queues before starting the grouped client.
+qcp_api progress_info -c config.yaml -p KLD --refresh 0
+# Work on two independent wave function and grid pairs at a time.
+qcp_api client -c config.yaml -p density_eval --batch-size 2 --num-subworkers 2 --num_threads 4
+```
+
+The client runs queued Horton fits, independent DMPs and KLDs. It checks for newly
+eligible KLDs after uploading each round. The first job samples the density. Jobs
+on the same wave function and grid reuse it while the group remains on this client.
+A different grid or checkpoint requires another evaluation. Scratch files are
+removed when the batch finishes. No new fits or evaluations are populated by this command.
+
+Use `--record-id` with wave function IDs to restrict the run. Batch size limits the
+number of simultaneous pairs. Thread and memory limits apply per subprocess.
+For maximum reuse, run one grouped client with multiple subprocesses. Separate
+clients can split a group between uploads and repeat the sampling.
+
+GISA supplies native moments through rank five. As in Horton's moment kernel,
+GISA coefficients between −10⁻¹⁴ and zero are rounded to zero for integration.
+The client records a warning and preserves the fitted coefficients in the database.
 
 ### Choosing a partitioning client
 

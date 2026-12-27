@@ -86,8 +86,9 @@ def prepare_part_script(tracker: Tracker, record, registry: ChainRegistry):
         return partial(run_camcasp, *command, checkpoint=checkpoint, wfn=wfn, grid=grid)
     python, horton_script = command
     grid = registry.resolve(grid_setup, record.grid_id) if record.grid_id is not None else None
+    sampled = registry.sampled_densities.get(registry.density_key)
     return partial(exc_partitioning, python, horton_script, checkpoint=checkpoint, grid=grid,
-                   keep_density=registry.keep_density)
+                   keep_density=registry.keep_density and sampled is None, density_file=sampled)
 
 
 
@@ -113,7 +114,8 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
     command = registry.commands[Producer.DENSITY]
     register_code_version(command, tracker, record)
     return partial(run_kld, tracker, record, checkpoint, weights, grid, command=command, density_file=sampled,
-                   method=partitioning.method, density_source="density ESP" if registry.join_maps else (
+                   method=partitioning.method, save_density=registry.density_key is not None and sampled is None,
+                   density_source="density ESP" if registry.join_maps else registry.density_source or (
                        "DMP" if partitioning.method == PartitionMethod.BSISA else "Horton"))
 
 

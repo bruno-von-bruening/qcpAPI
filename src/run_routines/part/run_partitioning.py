@@ -163,7 +163,7 @@ def recover_horton_results(partitioning_id: int, manifest=None):
 def exc_partitioning(
     python: str, horton_script: str, tracker: Tracker, record: ElectrostaticPartitioning,
     *, checkpoint: Path, grid: grid_setup | None = None,
-    keep_density: bool = False,
+    keep_density: bool = False, density_file: Path | None = None,
 ) -> tuple[Tracker, job_results]:
     run_data = my_run_data(run_directory=tracker.working_dir)
     tracker.archive_exclusions.append("tmp.files")
@@ -185,6 +185,8 @@ def exc_partitioning(
         changes["hardware_setup"] = hardware
         changes["density"] = dict(wave_function={"wfn_file": str(checkpoint.resolve(strict=True))},
                                   keep_density=keep_density)
+        if density_file is not None:
+            changes["density"]["density_file"] = str(density_file.resolve(strict=True))
         edit_config(config, changes)
 
         # The registered grid replaces the entire recipe, including scheme-dependent fields.

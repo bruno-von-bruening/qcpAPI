@@ -57,8 +57,14 @@ def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, fil
         query = query.where(model.method == normalize_filter(model, "method", method))
 
     # One transaction reserves the block. Each row has its own worker ID.
+    return reserve_jobs(session, queued_jobs(session, query, model, limit), host)
+
+
+def reserve_jobs(session, rows, host):
+    # Keep the same ownership, metadata and recovery rules for mixed batches.
     jobs = []
-    for row in queued_jobs(session, query, model, limit):
+    for row in rows:
+        model = type(row)
         name = model.__name__
         worker = create_worker(session, host, row)
         data = return_data(worker_id=str(worker), record=row, record_type=name)
@@ -200,6 +206,16 @@ def add_job_batches(app, SessionDep, storage):
         if ids:
             query = query.where(ISD_SRF.id.in_(ids))
         return session.exec(query.order_by(ISD_SRF.id).limit(limit)).all()
+
+    @app.post("/job_batch/density_eval")
+    def density_eval(session: SessionDep, request: Request, limit: int = Query(1, ge=1, le=100),
+                     keys: list[tuple[str, str]] | None = None, wave_ids: list[str] | None = None):
+        from .density_jobs import next_density_jobs
+
+        # No competing client may claim a sibling while the selection is being reserved.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        rows = next_density_jobs(session, limit, keys, wave_ids)
+        return reserve_jobs(session, rows, request.client.host)
 
     @app.post("/job_batch/claim/{name}")
     def claim(name: str, selection: dict, session: SessionDep, request: Request,

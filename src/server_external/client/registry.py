@@ -28,7 +28,7 @@ def registry_directory(scratch_dir, worker_id=None):
 class ChainRegistry:
     """Cache records and files shared by dependent jobs in one batch."""
 
-    def __init__(self, address, staging: Path, *, commands=None, join_kld=False, join_maps=False):
+    def __init__(self, address, staging: Path, *, commands=None, join_kld=False, join_maps=False, density_key=None):
         self.address = address
         self.staging = staging
         self.commands = commands if commands is not None else {}
@@ -43,6 +43,8 @@ class ChainRegistry:
         self.join_kld = join_kld
         self.keep_density = join_kld
         self.sampled_densities = {}
+        self.density_key = density_key
+        self.density_source = None
 
     def register(self, record):
         self.records[type(record), get_primary_key(record)] = record
