@@ -182,24 +182,13 @@ drain workers and stop the server before applying the structural update.
 Preview with `qcp_api schema_update --file path/to/database.db` and review
 the plan before repeating it with `--apply --force`. Then start the updated server.
 
-Save the following as `gisa.yaml`. Each checkpoint gets two independent
-fits. Both use `quadprog`, the only GISA solver supported here.
-
-```yaml
-records:
-  # Fit each completed wave function on the default Horton grid.
-  - wave_function_id: inherit_all
-    method: GISA
-    settings: {basis: gbasis0, solver: quadprog, lmax: 5}
-  # Repeat with the CamCASP-derived radial basis, still using Horton.
-  - wave_function_id: inherit_all
-    method: GISA
-    settings: {basis: set2-11-ravqz, solver: quadprog, lmax: 5}
-```
+Run these commands from the repository root. The [GISA input](examples/gisa.yaml)
+queues two independent fits per checkpoint, one with `gbasis0` and one with
+`set2-11-ravqz`. Both use `quadprog`, the only GISA solver supported here.
 
 ```bash
 # Queue both fits and their KLDs. Repeating this reuses matching jobs.
-qcp_api populate -c config.yaml -p stockholder -f gisa.yaml
+qcp_api populate -c config.yaml -p stockholder -f examples/gisa.yaml
 # Run only GISA and its same-grid KLD follow-ups.
 qcp_api client -c config.yaml -p stockholder --method GISA --batch-size 8 --num-subworkers 2
 ```

@@ -5,6 +5,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+import yaml
 
 import qcpAPI
 import qcp_orm
@@ -294,15 +295,22 @@ def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
     engine = create_engine(f"sqlite:///{path}")
     with Session(engine) as session:
         tag = session.get(m.ElectrostaticPartitioning, 7).code_tag
-        bases = ["gbasis0", "set2-11-ravqz"]
-        records = [dict(method="GISA", wave_function_id="inherit_all", settings={"basis": basis}, code_tag=tag)
-                   for basis in bases]
+        example = Path(__file__).resolve().parents[1] / "examples" / "gisa.yaml"
+        records = yaml.safe_load(example.read_text())["records"]
+        assert [row["settings"]["basis"] for row in records] == ["gbasis0", "set2-11-ravqz"]
+        for row in records:
+            assert row["method"] == "GISA" and row["wave_function_id"] == "inherit_all"
+            row["code_tag"] = tag
         payload = dict(records=records, kld_code_tag=tag)
         ids = populate_main(m.ElectrostaticPartitioning, session, json=payload)["ids"]["succeeded"]
         assert len(ids) == 2
         for row, key in zip(records, ids):
-            row["settings"].update(solver="quadprog", lmax=5)
             assert json.loads(session.get(m.ElectrostaticPartitioning, key).settings) == row["settings"]
+
+        # Omitting the default solver and rank must resolve to the same jobs.
+        for row in records:
+            assert row["settings"].pop("solver") == "quadprog"
+            assert row["settings"].pop("lmax") == 5
         assert populate_main(m.ElectrostaticPartitioning, session, json=payload)["ids"]["omitted"] == ids
         assert sorted(session.exec(select(m.KLD.partitioning_id)).all()) == sorted(ids)
     engine.dispose()
