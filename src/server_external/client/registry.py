@@ -1,12 +1,14 @@
 import gzip
 import json
 import lzma
-from contextlib import contextmanager
+import os
+from contextlib import contextmanager, nullcontext
+from hashlib import file_digest
 from pathlib import Path
 from shutil import copy2, copyfileobj, rmtree
 from uuid import UUID, uuid4
 
-from orm_import.database_declaration import FCHK_File
+from orm_import.database_declaration import DNS_ESP_SRF, FCHK_File
 from receiver.get_request import get_file, get_row
 from util.sql_util import get_primary_key
 
@@ -25,10 +27,26 @@ def registry_directory(scratch_dir, worker_id=None):
         rmtree(directory)
 
 
+def esp_grid_directory(scratch_dir, chain):
+    # Only the sampled quadrature survives between surface batches of this client.
+    return registry_directory(scratch_dir) if DNS_ESP_SRF in chain else nullcontext()
+
+
+def trim_esp_grids(directory, budget=1024**3):
+    # All subprocesses have finished this batch. Keep recent grids within the scratch budget.
+    if directory is None:
+        return
+    for entry in sorted(directory.iterdir(), key=lambda path: path.stat().st_mtime_ns, reverse=True):
+        budget -= sum(path.stat().st_size for path in entry.iterdir())
+        if budget < 0:
+            rmtree(entry)
+
+
 class ChainRegistry:
     """Cache records and files shared by dependent jobs in one batch."""
 
-    def __init__(self, address, staging: Path, *, commands=None, join_kld=False, join_maps=False, density_key=None):
+    def __init__(self, address, staging: Path, *, commands=None, join_kld=False, join_maps=False, density_key=None,
+                 esp_grids=None):
         self.address = address
         self.staging = staging
         self.commands = commands if commands is not None else {}
@@ -43,6 +61,7 @@ class ChainRegistry:
         self.join_kld = join_kld
         self.keep_density = join_kld
         self.sampled_densities = {}
+        self.esp_grids = esp_grids or Path(staging) / "esp_grids"
         self.density_key = density_key
         self.density_source = None
 
@@ -121,6 +140,38 @@ class ChainRegistry:
         target = self.staging / model / str(key)
         target.mkdir(parents=True, exist_ok=True)
         (target / ("input" + "".join(Path(path).suffixes))).hardlink_to(path)
+
+    def esp_grid(self, checkpoint, record, sample):
+        # A replaced checkpoint must invalidate the samples even if the wave function ID is unchanged.
+        from fcntl import LOCK_EX, flock
+        with checkpoint.open("rb") as source:
+            digest = file_digest(source, "sha256").hexdigest()
+        entry = self.esp_grids / f"{digest}-{record.grid_id}"
+        entry.mkdir(parents=True, exist_ok=True)
+        grid = entry / "grid.npz"
+        key = (record.wave_function_id, record.grid_id)
+        kld = entry / "kld.npz" if self.join_kld and key not in self.sampled_densities else None
+
+        # Spawned subprocesses share scratch. Only the first consumer samples this quadrature.
+        with (entry / "lock").open("a") as lock:
+            flock(lock, LOCK_EX)
+            if not grid.exists() or (kld and not kld.exists()):
+                pending = entry / "pending.npz"
+                sample(pending, kld)
+                pending.replace(grid)
+            os.utime(entry)
+
+        # KLD needs atomic shells as well as the ESP arrays. Preserve the existing per-map handoff.
+        if kld:
+            (self.staging / f"density-{record.id}.npz").hardlink_to(kld)
+        return grid
+
+    def retain_esp_density(self, record):
+        # A map computed from an existing checkpoint has no new samples to retain.
+        sampled = self.staging / f"density-{record.id}.npz"
+        if sampled.is_file():
+            self.sampled_densities[record.wave_function_id, record.grid_id] = sampled
+            self.density_source = "density ESP"
 
     @staticmethod
     def transfer_file(path, directory, *, keep_source=False):

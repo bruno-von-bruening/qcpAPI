@@ -1,15 +1,17 @@
-"""Select one ready stockholder job per wave function and quadrature."""
+"""Select one ready density consumer per wave function and quadrature."""
 
 from sqlalchemy import case, func, literal, tuple_, union_all
 from sqlmodel import select
 
-from orm_import.database_declaration import Distributed_Multipoles, ElectrostaticPartitioning, KLD, grid_setup
+from orm_import.database_declaration import (
+    Distributed_Multipoles, DNS_ESP_SRF, ElectrostaticPartitioning, FCHK_File, ISD_SRF, ISD_SRF_File, KLD, grid_setup,
+)
 from orm_import.qcAPI_database import RecordStatus
 from server_internal.get.get_ext import ready_jobs
 from util.producers import HORTON_METHODS
 
 
-STAGES = (ElectrostaticPartitioning, Distributed_Multipoles, KLD)
+STAGES = (ElectrostaticPartitioning, Distributed_Multipoles, KLD, DNS_ESP_SRF)
 
 
 def candidates(stage, model):
@@ -27,11 +29,18 @@ def candidates(stage, model):
         query = query.where(fit.method.in_(HORTON_METHODS))
     elif model is Distributed_Multipoles:
         query = query.where(model.side_result_from == "none", grid.is_not(None))
+    elif model is DNS_ESP_SRF:
+        # Only grid ESPs with a completed mesh and known kernel can use shared samples.
+        query = query.join(ISD_SRF, ISD_SRF.id == model.surface_id).join(
+            ISD_SRF_File, ISD_SRF_File.id == model.surface_id
+        ).join(FCHK_File, FCHK_File.id == wave).where(
+            ISD_SRF.status == RecordStatus.succeeded, model.eval_type == "grid",
+            grid.is_not(None), model.settings.is_not(None))
     return ready_jobs(query, model).where(model.status.in_(
         (RecordStatus.pending, RecordStatus.worker_lost, RecordStatus.running)))
 
 
-def next_density_jobs(session, limit, keys=None, wave_ids=None):
+def next_density_jobs(session, limit, keys=None, wave_ids=None, *, include_esp=True):
     """Call inside the same write transaction that creates the claims."""
     jobs = union_all(*(candidates(i, model) for i, model in enumerate(STAGES))).subquery()
     row = jobs.c
@@ -51,4 +60,7 @@ def next_density_jobs(session, limit, keys=None, wave_ids=None):
     query = select(selected.stage, selected.id).where(
         selected.position == 1, selected.status != RecordStatus.running
     ).order_by(selected.status.desc(), selected.timestamp, selected.stage, selected.id).limit(limit)
+    # Running ESPs still reserve their pair when a legacy client requests work.
+    if not include_esp:
+        query = query.where(selected.stage != STAGES.index(DNS_ESP_SRF))
     return [session.get(STAGES[stage], key) for stage, key in session.exec(query).all()]

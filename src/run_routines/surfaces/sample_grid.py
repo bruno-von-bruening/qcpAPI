@@ -12,10 +12,17 @@ def sample(checkpoint, setup, output, kld_output=None):
     from qcp_density_operations.grid_settings import MolecularGridSettings
     from qcp_density_operations.objects.density_grid import load_molecule
 
-    # Use the same molecular geometry, quadrature settings and density evaluator as ESP.
-    molecule = load_molecule(checkpoint)
+    # Validate the checkpoint and grid before converting stockholder samples to ESP format.
     config = json.loads(Path(setup).read_text())
     rule = MolecularGridSettings.model_validate(config["grid"])
+    if source := config.get("density_file"):
+        from qcp_density_operations.eval_KLD.checkpoint import read_samples
+        grid, density = read_samples(source, checkpoint, rule)
+        save_grid(output, file_digest(checkpoint), grid.points, grid.weights, density)
+        return
+
+    # Use the same molecular geometry, quadrature settings and density evaluator as ESP.
+    molecule = load_molecule(checkpoint)
     grid = rule.build(molecule, store=kld_output is not None)
     evaluator = DensityEvaluator(molecule, max_threads=config["threads"])
     density = evaluator.evaluate(grid.points)

@@ -236,6 +236,9 @@ def prepare(job, registry, settings: ClientSettings, max_iter):
             if registry.join_maps and type(record) in SURFACE_WORKERS:
                 for model, key in surface_files(record):
                     registry.surface_input(model, key, registry.staging)
+            elif registry.density_key and isinstance(record, DNS_ESP_SRF):
+                # Track the checkpoint move in the parent before dispatch to a spawned worker.
+                registry.checkpoint(record.wave_function_id, Path(tracker.working_dir))
             script = prepare_script(tracker, job, max_iter, registry)
         except Exception as error:
             return tracker, None, failed_job_result(tracker, record, error)

@@ -76,6 +76,31 @@ def test_density_claims_isolate_grids_and_exclude_busy_pairs(queue):
     assert api.post(path, json={"keys": [[wave, grid] for grid in keys]}).json() == []
 
 
+def test_density_claims_require_ready_mesh_and_esp_support(queue):
+    from orm_import.database_declaration import DNS_ESP_SRF, FCHK_File, ISD_SRF_File, grid_setup
+
+    # The same wave function has two queued ESPs, but only one complete mesh.
+    api, engine, inputs = queue
+    wave = inputs["wave_function_id"]
+    grid = grid_setup()
+    with Session(engine) as session:
+        session.add(grid)
+        session.add(FCHK_File(id=wave, file_name="he.fchk", size=1, size_unit="KB"))
+        session.get(ISD_SRF, 2).status = RecordStatus.succeeded
+        session.add(ISD_SRF_File(id=2, file_name="surface.json.xz", size=1, size_unit="KB"))
+        for key in (1, 2):
+            session.add(DNS_ESP_SRF(surface_id=key, grid_id=grid.grid_hash, **inputs))
+        session.commit()
+
+    # A legacy client cannot process an ESP. New clients only claim the ready map.
+    url = "/job_batch/density_eval"
+    assert api.post(url, json={}).json() == []
+    job, = api.post(url, params={"include_esp": True}, json={"wave_ids": [wave]}).json()
+    assert job["record_type"] == DNS_ESP_SRF.__name__
+    assert job["record"]["surface_id"] == 2
+    assert api.post(url, params={"include_esp": True}, json={}).json() == []
+
+
 def age_claims(engine, *jobs):
     # Age both ends of each reservation, as if no heartbeat had arrived since yesterday.
     with Session(engine) as db:

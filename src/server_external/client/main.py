@@ -9,7 +9,7 @@ from util.run_utils import ClientSettings
 from . import SQLModel, pdtc_directory, pdtc_file
 from .job_batch import process_block
 from .density import DENSITY_EVAL, density_batches
-from .registry import registry_directory
+from .registry import esp_grid_directory, registry_directory, trim_esp_grids
 from .workflow import JobGroup, configure_chain, iter_job_batches
 
 
@@ -53,7 +53,10 @@ def main(
     )
 
     # The generator stops on an empty queue or after the last requested ID.
-    with mp.get_context("spawn").Pool(processes=num_subworkers) as pool:
+    with (
+        esp_grid_directory(settings.scratch_dir, chain) as grids,
+        mp.get_context("spawn").Pool(processes=num_subworkers) as pool,
+    ):
         if chain == [DENSITY_EVAL]:
             if evaluation_grid or filters or method:
                 raise ValueError("density_eval uses the grids and methods of queued jobs")
@@ -71,9 +74,13 @@ def main(
                 group = JobGroup(
                     address, chain, commands, staging, batch_size,
                     automatic=automatic, evaluation_grid=evaluation_grid, keep_workdir=keep_workdir,
+                    esp_grids=grids,
                 )
 
                 # Selected IDs may include completed parents with pending children.
                 for block in group.blocks(job, id, tags):
                     # Wait for each upload before requesting dependent rows.
                     process_block(pool, block, group, settings, max_iter, delay, messages)
+
+            # Evict only after all map and KLD consumers have finished.
+            trim_esp_grids(grids)

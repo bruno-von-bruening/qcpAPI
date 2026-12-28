@@ -57,7 +57,7 @@ def main(argv=None):
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--resume-batch", help="Submit the completed results in an interrupted upload queue")
     action.add_argument("--property", "-p", dest="property_chain", nargs="+",
-        help="Use density_eval to share samples across queued fits, DMP and KLD. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
+        help="Use density_eval to share samples across queued fits, DMP, KLD and grid ESP maps. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
              "-p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF. Append kld to use the ESP integration grid.",
     )
     parser.add_argument("--evaluation-grid", help="Use lisa_default or a registered qcp_dens grid hash for follow-ups")

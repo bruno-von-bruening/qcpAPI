@@ -1,10 +1,10 @@
-"""Run queued stockholder jobs sharing a wave function and integration grid."""
+"""Run queued stockholder and ESP jobs sharing a wave function and integration grid."""
 
 from pathlib import Path
 
 import requests
 
-from orm_import.database_declaration import Wave_Function, grid_setup
+from orm_import.database_declaration import DNS_ESP_SRF, FCHK_File, grid_setup
 from orm_import.qcAPI_database import RecordStatus
 from server_internal.get.get_ext import return_data
 from util.http_util import retry_connect
@@ -19,14 +19,15 @@ DENSITY_EVAL = "density_eval"
 def claim_density(address, size, wave_ids=None, keys=None):
     # A continuation asks only for the pairs still cached by this client.
     response = retry_connect(requests.post, f"{address}/job_batch/density_eval",
-                             params={"limit": size}, json={"keys": keys, "wave_ids": wave_ids}, timeout=60)
+                             params={"limit": size, "include_esp": True},
+                             json={"keys": keys, "wave_ids": wave_ids}, timeout=60)
     response.raise_for_status()
     return [return_data(**item) for item in response.json()]
 
 
 def density_key(job):
     # The server sends the evaluation wave function, including DMP checkpoint overrides.
-    wave = job.sub_entries[Wave_Function.__name__].id
+    wave = job.sub_entries[FCHK_File.__name__].id
     return wave, job.record.grid_id or grid_setup.from_horton_grid().grid_hash
 
 
@@ -61,6 +62,9 @@ class DensityGroup:
         if path := result.run_data.files.get("density"):
             registry.stage_density(*registry.density_key, Path(path))
             registry.density_source = tracker.record_type.__name__
+        elif isinstance(result.record, DNS_ESP_SRF):
+            # An ESP can be the first job if a fit becomes ready later or needs a retry.
+            registry.retain_esp_density(result.record)
 
 
 def density_batches(address, commands, settings, size, record_ids, keep_workdir):

@@ -11,7 +11,7 @@ from qcp_global_utils.shell_processes.execution import run_shell_command
 from orm_import.database_declaration import (
     DMP_ESP_SRF, DMP_ESP_SRF_Stats, DMP_ESP_SRF_File, DMP_vs_DNS_ESP_SRF, DMP_vs_DNS_ESP_SRF_File,
     DMP_vs_DNS_ESP_SRF_Stats, ISD_SRF, ISD_SRF_File, MOM_File, DNS_ESP_SRF, DNS_ESP_SRF_Stats,
-    DNS_ESP_SRF_File, FCHK_File, grid_setup, Distributed_Multipoles, Molecular_Multipoles,
+    DNS_ESP_SRF_File, FCHK_File, Distributed_Multipoles, Molecular_Multipoles,
     MOL_ESP_SRF, MOL_ESP_SRF_File, MOL_ESP_SRF_Stats, MOL_vs_DNS_ESP_SRF,
     MOL_vs_DNS_ESP_SRF_File, MOL_vs_DNS_ESP_SRF_Stats, Wave_Function, Conformation, Compound,
 )
@@ -78,19 +78,20 @@ def density_map(record, command, registry, settings, directory):
                               density_evaluation={"wave_function": str(checkpoint)},
                               job_targets=dict(surfaces=[str(mesh)], range_separation=record.settings["range_sep"]))
     config.write_text(yaml.safe_dump(document, sort_keys=False))
-    options = ["-c", config]
 
-    # The ESP default already uses the standard grid. Supply an explicit cache for other recipes.
-    if registry.join_kld or settings.grid_hash != grid_setup().grid_hash:
+    # Sample the registered quadrature once, independently of mesh and ESP kernel.
+    def sample(sampled, kld):
         setup = directory / "quadrature.json"
         threads = int(command[command.index("--threads") + 1]) if "--threads" in command else None
-        setup.write_text(json.dumps({"grid": settings.to_horton_grid(), "threads": threads}))
-        sampled = directory / "density_grid.npz"
-        kld_output = [registry.staging / f"density-{record.id}.npz"] if registry.join_kld else []
+        source = registry.sampled_densities.get((record.wave_function_id, record.grid_id))
+        setup.write_text(json.dumps({"grid": settings.to_horton_grid(), "threads": threads,
+                                     "density_file": str(source) if source else None}))
         run_command([command[0], str(Path(__file__).with_name("sample_grid.py"))],
-                    [checkpoint, setup, sampled, *kld_output])
-        options.extend(["--read-grid", sampled])
-    run_command(command, options)
+                    [checkpoint, setup, sampled, *([kld] if kld else [])])
+
+    # Surface vertices and their local corrections are specific to this map.
+    sampled = registry.esp_grid(checkpoint, record, sample)
+    run_command(command, ["-c", config, "--read-grid", sampled])
     outputs = surface_report(directory)["files"]["esp-maps"]
     fields = load_json_or_yaml(str(directory / outputs[str(path)]["statistics"]))
     return map_result(record, path, DNS_ESP_SRF_File, DNS_ESP_SRF_Stats, fields)

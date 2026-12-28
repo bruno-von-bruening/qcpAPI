@@ -76,9 +76,7 @@ def claim_surface_kld(registry, surface_id, reference, size=1):
     tag = populate_code_tag(registry.address, registry.commands[Producer.DENSITY])
     by_grid = {row.grid_id: row for row in references if row.eval_type == "grid"}
     for grid_id, row in by_grid.items():
-        sampled = registry.staging / f"density-{row.id}.npz"
-        if sampled.is_file():
-            registry.sampled_densities[row.wave_function_id, grid_id] = sampled
+        registry.retain_esp_density(row)
         response = retry_connect(requests.post, f"{registry.address}/populate/KLD",
                                  json={"code_tag": tag, "density_map_id": row.id}, timeout=30)
         response.raise_for_status()
@@ -151,7 +149,7 @@ def configure_chain(property_chain, method, config_file):
     properties = property_chain if isinstance(property_chain, list) else [property_chain]
     if properties == [DENSITY_EVAL]:
         config = load_worker_config(config_file)
-        commands = worker_commands(config, [Producer.HORTON, Producer.DENSITY])
+        commands = worker_commands(config, [Producer.HORTON, Producer.DENSITY, *PROPERTY_WORKERS[DNS_ESP_SRF]])
         return properties, method, config.address, commands
 
     chain = [get_object_for_tag(prop) for prop in properties]
@@ -236,7 +234,7 @@ def iter_job_batches(
 class JobGroup:
     """Track the parents and cached inputs of one batch across tables."""
 
-    def __init__(self, address, chain, commands, staging, size, automatic, evaluation_grid, keep_workdir):
+    def __init__(self, address, chain, commands, staging, size, automatic, evaluation_grid, keep_workdir, esp_grids=None):
         self.chain = chain
         self.size = size
         self.automatic = automatic
@@ -246,7 +244,7 @@ class JobGroup:
         # Index fits by partitioning ID and collect surface leads in order.
         self.parents = {}
         self.leads = []
-        self.shared = ChainRegistry(address, staging, commands=commands, join_kld=KLD in chain[1:],
+        self.shared = ChainRegistry(address, staging, commands=commands, join_kld=KLD in chain[1:], esp_grids=esp_grids,
                                     join_maps=chain[0] in SURFACE_WORKERS and (size > 1 or len(chain) > 1))
 
     def registry_for(self, job):

@@ -418,7 +418,7 @@ def test_h2_computes_partitioning_with_kld(tmp_path, worker_environment):
 
 
 def test_shared_density_across_fits(tmp_path, worker_environment):
-    from workflow_utils import get_records, require_workers, run_grand_cli
+    from workflow_utils import download, get_records, map_values, require_workers, run_grand_cli
 
     # Start with a completed fit. The grouped client must not repeat its optimization.
     require_workers(worker_environment, "horton", "qcp_dens")
@@ -443,6 +443,11 @@ def test_shared_density_across_fits(tmp_path, worker_environment):
         populate("Distributed_Multipoles", [dict(partitioning_id=parent["id"], grid_id=grid, max_rank=5)])
         populate("stockholder", [dict(fit, method="GISA", settings={"basis": basis})
                                  for basis in ("gbasis0", "set2-11-ravqz")])
+
+        # Two different meshes share the fits' integration grid.
+        populate("isosurf", [dict(wave_function_id=wave, spacing=step) for step in (0.6, 0.7)])
+        run_grand_cli(config, "client", "isosurf", "--scratch-dir", scratch, "--test")
+        run_grand_cli(config, "populate", "esprho", "-f", str(ROOT / "examples" / "density_esp.yaml"))
         run_grand_cli(config, "client", "density_eval", "--record-id", wave, "--batch-size", "2",
                       "--scratch-dir", scratch, "--test")
 
@@ -466,6 +471,30 @@ def test_shared_density_across_fits(tmp_path, worker_environment):
                 assert row["status"] == RecordStatus.succeeded
                 summary = get_record(address, table + "_Run_Summary", row["id"])
                 assert "load_density_checkpoint" in json.loads(summary["timing_list"])
+
+        # Convert the shared checkpoint once. The second map reads the same ESP grid.
+        maps = get_records(address, "DNS_ESP_SRF")
+        assert len(maps) == 2
+        conversions = []
+        for row in maps:
+            assert row["status"] == RecordStatus.succeeded
+            with open_run_archive(address, "DNS_ESP_SRF", row["id"]) as (archive, prefix):
+                if f"{prefix}/quadrature.json" in archive.getnames():
+                    conversions.append(json.load(archive.extractfile(f"{prefix}/quadrature.json"))["density_file"])
+                assert not any(name.endswith(".npz") for name in archive.getnames())
+        assert len(conversions) == 1 and conversions[0]
+
+        # A standalone client samples the density independently, even with one mesh per batch.
+        def values(row):
+            mesh = json.loads(download(address, "ISD_SRF_File", row["surface_id"]))
+            return map_values(address, "DNS_ESP_SRF_File", row["id"], mesh)
+
+        expected = {row["id"]: values(row) for row in maps}
+        requests.post(f"{address}/reset/DNS_ESP_SRF", params={"ids": list(expected), "force": True},
+                      timeout=10).raise_for_status()
+        run_grand_cli(config, "client", "esprho", "--batch-size", "1", "--scratch-dir", scratch, "--test")
+        for row in maps:
+            np.testing.assert_allclose(values(row), expected[row["id"]], rtol=1e-9, atol=1e-8)
         assert not list((tmp_path / "scratch" / "worker_registries").iterdir())
 
 

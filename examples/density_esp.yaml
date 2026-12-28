@@ -1,0 +1,5 @@
+# Queue a reference map for each completed mesh on the shared LISA grid.
+records:
+  - wave_function_id: inherit_all
+    surface_id: inherit_all  # Or supply a list of mesh IDs, e.g. [219, 220].
+    grid_id: 6ab4789d491c1bc9  # Same integration grid as GISA, DMP and KLD.

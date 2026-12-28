@@ -206,15 +206,18 @@ To use another grid, replace the hash in all three files.
 ### Share the density across queued jobs
 
 ```bash
+# Optional. Queue reference ESPs for completed meshes on the same grid.
+qcp_api populate -c config.yaml -p esprho -f examples/density_esp.yaml
 # Check the queues before starting the grouped client.
 qcp_api progress_info -c config.yaml -p KLD --refresh 0
 # Work on two independent wave function and grid pairs at a time.
 qcp_api client -c config.yaml -p density_eval --batch-size 2 --num-subworkers 2 --num_threads 4
 ```
 
-The client runs queued Horton fits, independent DMPs and KLDs. It checks for newly
-eligible KLDs after uploading each round. The first job samples the density. Jobs
-on the same wave function and grid reuse it while the group remains on this client.
+The client runs queued Horton fits, independent DMPs, KLDs and grid-based density
+ESP maps. It checks for newly eligible jobs after uploading each round. The first
+job samples the density. Jobs on the same wave function and grid reuse it while
+the group remains on this client, including with `--batch-size 1`.
 A different grid or checkpoint requires another evaluation. Scratch files are
 removed when the batch finishes. No new fits or evaluations are populated by this command.
 
@@ -675,6 +678,16 @@ qcp_api client -c config.yaml -p esp_cmp --surface-id 219 220 --batch-size 10 --
 
 Use `--surface-id all` for all completed meshes. Include `esprho` in the
 longer chain above to generate missing density maps too.
+
+To share the integration grid with DMP and KLD, finish the meshes first, then
+populate `esprho` and run `density_eval` as shown above. Run `esp_cmp` after
+the reference maps and moments finish. Mesh generation and the local ESP
+correction at the surface vertices still evaluate their own points.
+
+Standalone `esprho` and chained surface clients also cache integration grids
+in scratch. Maps with matching checkpoint contents and grid IDs can reuse
+the samples across batches. The client keeps up to 1 GiB of recent grids
+between batches and removes them on exit.
 
 ### Client batching
 

@@ -209,12 +209,14 @@ def add_job_batches(app, SessionDep, storage):
 
     @app.post("/job_batch/density_eval")
     def density_eval(session: SessionDep, request: Request, limit: int = Query(1, ge=1, le=100),
-                     keys: list[tuple[str, str]] | None = None, wave_ids: list[str] | None = None):
+                     keys: list[tuple[str, str]] | None = None, wave_ids: list[str] | None = None,
+                     include_esp: bool = False):
         from .density_jobs import next_density_jobs
 
         # No competing client may claim a sibling while the selection is being reserved.
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        rows = next_density_jobs(session, limit, keys, wave_ids)
+        # Older clients cannot dispatch ESP work. New clients advertise support on each claim.
+        rows = next_density_jobs(session, limit, keys, wave_ids, include_esp=include_esp)
         return reserve_jobs(session, rows, request.client.host)
 
     @app.post("/job_batch/claim/{name}")
