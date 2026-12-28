@@ -1,17 +1,23 @@
 """Exercise simultaneous HTTP requests against a file-backed SQLite queue."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 from threading import Barrier, Event
 from time import monotonic, sleep
 from uuid import UUID
 
 import pytest
+import httpx
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import Session, create_engine
 
 from orm_import.database_declaration import Code, Compound, Conformation, ISD_SRF, Wave_Function
 from orm_import.qcAPI_database import RecordStatus, Worker
 from server_external.launch_server import app_setup
+from server_external.client.push_results.batch import UploadQueue, write_json
+from server_internal import job_batch
+from server_internal.get.get_ext import return_data
 from server_internal.fill import uploads
 from server_internal.populate import populate
 from server_internal.worker_claims import expire_claims
@@ -233,6 +239,81 @@ def test_info_while_population_waits_for_writer(queue, monkeypatch):
             assert info.json()["pending"] == 4
             assert not population.done()
         assert population.result(timeout=5).is_success
+
+
+@pytest.mark.parametrize("release", [True, False])
+def test_upload_waits_for_sqlite_writer(queue, monkeypatch, tmp_path, release, caplog):
+    api, engine, _ = queue
+    address = "http://testserver"
+
+    # Stage a result archive and a second reservation that needs releasing.
+    claimed = api.post("/job_batch/claim/ISD_SRF?limit=2", json={}).json()
+    jobs = [return_data(**item) for item in claimed]
+    pending = UploadQueue.create(tmp_path, jobs, address)
+    worker = jobs[0].worker_id
+    folder = pending.path / worker
+    folder.mkdir()
+    archive = folder / "result.tar"
+    archive.write_bytes(b"fixture")
+    row = {**claimed[0]["record"], "status": RecordStatus.failed}
+    summary = dict(id=row["id"], messages="[]", errors="[]", warnings="[]", machine="host")
+    data = dict(main_record=row, sub_entries={"ISD_SRF_Run_Summary": summary})
+    write_json(folder / "ready.json", dict(data=data, files=[archive.name]))
+    monkeypatch.setattr(httpx, "post", lambda url, files, timeout: api.post(url, files=files))
+
+    # Shorten native SQLite waits and observe the first real timeout on the server.
+    busy = Event()
+    begin = job_batch.begin_upload
+
+    def short_wait(session, retries_left, item, remaining):
+        session.connection().exec_driver_sql("PRAGMA busy_timeout=50")
+        event.listen(session, "after_rollback", lambda session: busy.set(), once=True)
+        return begin(session, retries_left, item, remaining)
+
+    monkeypatch.setattr(job_batch, "begin_upload", short_wait)
+    with ThreadPoolExecutor(max_workers=1) as clients:
+        with engine.begin() as writer:
+            writer.exec_driver_sql("BEGIN IMMEDIATE")
+            upload = clients.submit(pending.flush, address)
+            assert busy.wait(timeout=3)
+            if not release:
+                # Exhaustion must keep the entire unacknowledged suffix available for recovery.
+                with pytest.raises(RuntimeError, match=f"SQLite writer still busy.*ISD_SRF row {row['id']}"):
+                    upload.result(timeout=3)
+                assert len(json.loads((pending.path / "claims.json").read_text())) == 2
+                assert archive.read_bytes() == b"fixture"
+        if release:
+            upload.result(timeout=3)
+        else:
+            pending.flush(address)
+
+    # Only one copy was published and failed attempts count towards the reported lock wait.
+    assert not pending.path.exists()
+    assert len(list((tmp_path / "files" / "ISD_SRF_Run_Files").iterdir())) == 1
+    report = api.get("/timings").json()["routes"]["POST /job_batch/submit"]
+    assert report["ms"]["begin_immediate"]["maximum"] >= 40
+    assert 1 <= report["upload_lock_retries"] <= job_batch.UPLOAD_LOCK_RETRIES
+    assert report["uploads_deferred"] == (0 if release else 2)
+    assert f"SQLite writer busy for 'ISD_SRF' row {row['id']}" in caplog.text
+    if release:
+        assert "SQLite writer acquired" in caplog.text
+    else:
+        assert report["upload_lock_retries"] == job_batch.UPLOAD_LOCK_RETRIES
+        assert "Leaving 2 batch entries queued" in caplog.text
+    assert str(worker) not in caplog.text
+    assert api.get("/info/ISD_SRF").json()["pending"] == 3
+
+
+def test_slow_writer_reports_route_only(queue, monkeypatch, caplog):
+    from server_internal import timing
+
+    # A slow writer should be identifiable even if the competing upload succeeds.
+    api, _, _ = queue
+    monkeypatch.setattr(timing, "SLOW_WRITE_SECONDS", 0.000001)
+    response = api.post("/job_batch/claim/ISD_SRF?limit=1", json={})
+    job, = response.json()
+    assert "Slow SQLite write on POST /job_batch/claim/ISD_SRF" in caplog.text
+    assert job["worker_id"] not in caplog.text
 
 
 def test_slow_upload_does_not_block_claim(queue, monkeypatch, tmp_path):

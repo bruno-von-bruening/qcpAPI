@@ -574,6 +574,15 @@ the remaining time. SQL, SQLite `BEGIN IMMEDIATE` and dependency cascade
 times overlap these phases. Upstream queuing and client network time are
 outside the measurement.
 
+For `POST /job_batch/submit`, `upload_lock_retries` counts extra attempts to
+acquire the SQLite writer. `uploads_deferred` counts batch entries left in
+the upload queue after those retries ran out. These can occur even when the
+HTTP request succeeds. Server logs identify the blocked table and row, wait
+duration, and recovery or deferral. Requests holding a write transaction for
+at least five seconds also log their route and longest write duration.
+These logs can help identify overlapping requests. Writers outside this
+server process are invisible to the request tracker.
+
 Uploads stream from the client. The server copies each result to a private
 staging directory before acquiring the SQLite writer. The `stage_files` timing
 measures this copy within execution. Replacement uploads use a fresh path so
@@ -918,6 +927,12 @@ Each completed result is staged on disk. The client uploads the block in
 one request, and the server commits each result separately. Acknowledged
 results leave the upload queue. The job registry keeps dependencies for
 the next stage until the group finishes.
+
+If SQLite is busy when a batch upload starts a write transaction, the server
+retries before publishing files. The batch shares five extra attempts, each
+with SQLite's default five-second wait. If the writer stays busy, the queue
+retains the unacknowledged results. The `begin_immediate` timing includes
+waits that timed out.
 
 After an interrupted upload, stop the original client and run
 `qcp_api client -c config.yaml --resume-batch PATH` using the printed queue

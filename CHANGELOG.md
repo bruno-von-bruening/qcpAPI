@@ -1,3 +1,9 @@
+# v0.4.2
+
+- Retry SQLite writer contention before publishing a batch result. Preserve unacknowledged jobs for `--resume-batch` if the writer stays busy.
+- Log blocked uploads and slow write transactions. Include lock retries, deferred entries and timed-out waits in `/timings`.
+- Worker versions and database schema are unchanged from v0.4.1.
+
 # v0.4.1
 
 - Run all cumulative ESP cutoffs and the molecular sum together. Store one run summary per source and surface with separate statistics per cutoff.

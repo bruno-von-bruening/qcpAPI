@@ -1,7 +1,9 @@
 """Claim queued calculations together and commit each uploaded result independently."""
 
 import json
+import logging
 import os
+import sqlite3
 import time
 import tarfile
 from pathlib import Path
@@ -9,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from uuid import UUID
 
 from fastapi import HTTPException, Query, Request, UploadFile
+from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 
 from orm_import.database_declaration import (
@@ -21,6 +24,7 @@ from orm_import.utils import get_object_for_tag
 from server_internal.fill.fill import wrapper_gen_fill
 from server_internal.fill.uploads import stage_uploads
 from server_internal.get.get_ext import create_worker, make_production_data, queued_jobs, return_data
+from server_internal.timing import upload_contention
 from util.trackers import track_http_request
 from util.sql_util import normalize_filter
 
@@ -31,6 +35,40 @@ SURFACES = (
 STAGES = {model.__name__: model for model in (
     *SURFACES, Wave_Function, Molecular_Polarizability, ElectrostaticPartitioning, Distributed_Multipoles, KLD,
 )}
+
+# SQLite already waits five seconds per attempt. Share the extra waits across the request.
+UPLOAD_LOCK_RETRIES = 5
+log = logging.getLogger(__name__)
+
+
+def begin_upload(session, retries_left, item, remaining):
+    """Wait for the writer before publishing files or modifying any records."""
+    started = time.monotonic()
+    for attempt in range(retries_left + 1):
+        try:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        except OperationalError as error:
+            # Only a busy BEGIN is safe to retry. Never replay a fill or a commit.
+            if getattr(error.orig, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                raise
+            session.rollback()
+            if attempt == retries_left:
+                upload_contention(retries=attempt, deferred=remaining)
+                log.warning("SQLite writer still busy for %.80r row %.120r after %.2fs and %d retries. "
+                            "Leaving %d batch entries queued.", item["model"], item["id"],
+                            time.monotonic() - started, attempt, remaining)
+                return None
+            if attempt == 0:
+                log.warning("SQLite writer busy for %.80r row %.120r after %.2fs. Retrying with %d attempts left.",
+                            item["model"], item["id"], time.monotonic() - started, retries_left)
+            continue
+
+        # A recovered lock does not imply the result has passed validation yet.
+        if attempt:
+            upload_contention(retries=attempt)
+            log.warning("SQLite writer acquired for %.80r row %.120r after %.2fs and %d retries.",
+                        item["model"], item["id"], time.monotonic() - started, attempt)
+        return retries_left - attempt
 
 
 def claim_jobs(session, model, ids, surfaces, code_tag, method, limit, host, filters=None):
@@ -82,10 +120,9 @@ def reserve_jobs(session, rows, host):
 
 
 def submit_one(session, version, item, files):
-    # Validate ownership before touching any stored outputs.
+    # Validate ownership under the caller's write lock before touching any stored outputs.
     name, key = item["model"], item["id"]
     model = STAGES[name]
-    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     row = session.get(model, key)
     worker = session.get(Worker, UUID(item["worker_id"]))
     data = item.get("data")
@@ -252,13 +289,23 @@ def add_job_batches(app, SessionDep, storage):
 
         # Each manifest entry consumes its files even if its database write fails.
         errors = {}
-        for item in items:
+        retries_left = UPLOAD_LOCK_RETRIES
+        for index, item in enumerate(items):
             count = item["count"]
             if count not in (0, 1, 2):
                 raise HTTPException(422, "Invalid file count")
             try:
                 # Files stay private until the claim is rechecked under the writer lock.
                 with stage_uploads(storage, files[:count]) as staged:
+                    retries_left = begin_upload(session, retries_left, item, len(items) - index)
+                    if retries_left is None:
+                        # Do not spend another timeout on every remaining row during a long write.
+                        for pending in items[index:]:
+                            errors[pending["worker_id"]] = (
+                                f"SQLite writer still busy. Retry the saved upload for "
+                                f"{pending['model']} row {pending['id']}."
+                            )
+                        break
                     submit_one(session, request.app.state.version_key, item, staged)
             except Exception as exc:
                 session.rollback()

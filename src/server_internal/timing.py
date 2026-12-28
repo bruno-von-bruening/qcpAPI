@@ -1,6 +1,7 @@
 """Per-process HTTP and database timing, grouped by route and calculation model."""
 from collections import Counter, defaultdict
 from contextvars import ContextVar
+import logging
 from math import sqrt
 from threading import Lock
 from time import monotonic
@@ -11,6 +12,9 @@ from orm_import.utils import object_mapper
 
 
 _current = ContextVar("request_timing", default=None)
+log = logging.getLogger(__name__)
+_COUNTS = ("received_bytes", "sent_bytes", "statements", "upload_lock_retries", "uploads_deferred")
+SLOW_WRITE_SECONDS = 5
 _MODELS = {alias.lower(): model.__name__ for alias, model in object_mapper.items()}
 _PHASES = ("dispatch", "receive", "execute", "send", "sql", "begin_immediate", "cascade", "stage_files", "total")
 
@@ -44,7 +48,7 @@ class RequestTimings:
             bucket = self.minutes[minute][name]
             bucket["count"] += 1
             bucket["errors"] += int(failed)
-            for field in ("received_bytes", "sent_bytes", "statements"):
+            for field in _COUNTS:
                 bucket[field] += values[field]
 
             # Keep raw sums so unequal minute counts have the correct weight.
@@ -69,7 +73,7 @@ class RequestTimings:
             for bucket in buckets:
                 totals.update(bucket)
             count = totals["count"]
-            report = {key: totals[key] for key in ("count", "errors", "received_bytes", "sent_bytes", "statements")}
+            report = {key: totals[key] for key in ("count", "errors", *_COUNTS)}
             report["ms"] = {
                 phase: dict(mean=totals[phase] / count, rms=sqrt(totals[phase + "_sq"] / count),
                             maximum=max(bucket[phase + "_max"] for bucket in buckets))
@@ -98,6 +102,14 @@ def cascade_finished(seconds):
         values["cascade"] += seconds
 
 
+def upload_contention(*, retries, deferred=0):
+    # Individual upload errors can appear in an otherwise successful HTTP response.
+    values = _current.get()
+    if values is not None:
+        values["upload_lock_retries"] += retries
+        values["uploads_deferred"] += deferred
+
+
 def install_timings(app, engine):
     tracker = RequestTimings()
     app.add_middleware(TimingMiddleware, tracker=tracker)
@@ -113,6 +125,29 @@ def install_timings(app, engine):
 
     @event.listens_for(engine, "after_cursor_execute")
     def end(conn, cursor, statement, parameters, context, many):
+        record_sql(context, statement)
+        values = _current.get()
+        if values is not None and statement[:15].upper() == "BEGIN IMMEDIATE":
+            values["writer_started", id(conn)] = monotonic()
+
+    @event.listens_for(engine, "commit")
+    @event.listens_for(engine, "rollback")
+    def finish_write(conn):
+        # Measure from successful acquisition to the start of commit or rollback.
+        values = _current.get()
+        if values is None:
+            return
+        started = values.pop(("writer_started", id(conn)), None)
+        if started is not None:
+            values["longest_write"] = max(values["longest_write"], monotonic() - started)
+
+    @event.listens_for(engine, "handle_error")
+    def failed(error):
+        # A timed-out BEGIN never reaches after_cursor_execute. Include its wait in the total.
+        if hasattr(error.execution_context, "started_at"):
+            record_sql(error.execution_context, error.statement or "")
+
+    def record_sql(context, statement):
         values = _current.get()
         if values is not None:
             elapsed = monotonic() - context.started_at
@@ -158,4 +193,7 @@ class TimingMiddleware:
             _current.reset(token)
             values["total"] = monotonic() - values["start"]
             values["execute"] = max(0, values["total"] - values["dispatch"] - values["receive"] - values["send"])
-            self.tracker.record(route_name(scope), values, failed)
+            route = route_name(scope)
+            self.tracker.record(route, values, failed)
+            if values["longest_write"] >= SLOW_WRITE_SECONDS:
+                log.warning("Slow SQLite write on %s held the writer for at least %.2fs", route, values["longest_write"])
