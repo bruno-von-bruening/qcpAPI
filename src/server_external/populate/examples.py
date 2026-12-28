@@ -118,7 +118,7 @@ records:
     surface_id: inherit_all
     # rank_mask: 63  # One map through rank 5. Omit for all cutoffs plus the stored molecular sum.
 """,
-            tables.MOL_ESP_SRF: """# Include Psi4 moments and one molecular sum per distributed result.
+            tables.MOL_ESP_SRF: """# Use standalone molecular moments. The distributed series already includes its sum.
 # To select one distributed calculation, replace molecular_multipoles_id with distributed_multipoles_id.
 records:
   - surface_id: inherit_all

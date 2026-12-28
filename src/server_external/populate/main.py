@@ -1,5 +1,4 @@
 from util.producers import PartitionMethod, Producer, choose_partition_code, partition_method
-from orm_import.utils import get_job_for_tag
 from pydantic import ConfigDict
 
 from . import *
@@ -8,6 +7,7 @@ from . import *
 from .body import (
     get_url_func,
     post_populate,
+    population_inputs,
     process_arguments,
 )
 
@@ -43,9 +43,8 @@ class MolPol_data(myBaseModel):
         return dic
 
 @val_call
-def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
+def get_kwargs_MolPol(data, content_file, config_file:pdtc_file):
     """ Needs config file to get code entry for run_psi4 """
-    data, _ = process_arguments(files)
     parent_selector = data.pop("wfn_id", None) if isinstance(data, dict) else None
     if parent_selector is not None and ("ids" in data or not (parent_selector == "inherit_all" or isinstance(parent_selector, list))):
         raise ValueError("Use wfn_id with inherit_all or a list of IDs")
@@ -55,7 +54,7 @@ def get_kwargs_MolPol(files:List[pdtc_file], config_file:pdtc_file):
         try:
             checked_d=MolPol_data(**data)
         except Exception as ex:
-            error=f"Could not process data from {files}:\n{ex}"
+            error=f"Could not process data from {content_file}:\n{ex}"
             dummy_file=f"dummy_molpol_data.yaml"
             with open(dummy_file,'w') as wr:
                 yaml.safe_dump(MolPol_data().model_dump(), wr)
@@ -134,7 +133,7 @@ def fill_job_code_tags(payload, selection, address, config, method):
 @val_call
 def main(
     filenames:List[file_pdtc],address, config_file:pdtc_file,
-    prop:sqlmodel_meta|str, 
+    prop:sqlmodel_meta|str|List[str],
     method:str|None=None, 
     basis:str|None=None, 
     do_test=False, force=False
@@ -146,33 +145,35 @@ def main(
     geometry files and may require a separate request to create parent compounds.
     The remaining table-specific branches prepare arguments for the shared POST.
     """
-    selection = get_job_for_tag(prop)
+    names = prop if isinstance(prop, list) else [prop]
+    for selection, sources in population_inputs(names, filenames).items():
+        submit_table(selection, sources, address, config_file, method, basis, force)
+
+
+def submit_table(selection, sources, address, config_file, method, basis, force):
+    # Grid setup accepts multiple independent settings dictionaries.
     prop = selection.model
+    if prop.__name__ == "grid_setup":
+        records = []
+        for _, content in sources or [(None, None)]:
+            if content is None:
+                content = {}
+            records.extend(content.get("records", [content]) if isinstance(content, dict) else content)
+        return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
 
     # Models with job_key() expose the unique job columns used by the shared population routine.
+    content, content_file = process_arguments(sources)
     if hasattr(prop, "job_key"):
-        content = process_arguments(filenames)[0] if filenames else None
         payload = build_job_payload(content, method, basis)
         fill_job_code_tags(payload, selection, address, config_file, method)
         return post_populate(f"{address}/populate/{prop.__name__}?force={str(force).lower()}", json=payload)
-    if prop.__name__ == "grid_setup":
-        batches = [process_arguments([name])[0] for name in filenames] or [{}]
-        records = []
-        for content in batches:
-            rows = content.get("records", [content]) if isinstance(content, dict) else content
-            records.extend(rows)
-        return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
     if prop is Distributed_Polarisabilities:
-        content, _ = process_arguments(filenames)
         payload = build_job_payload(content, method, basis) if content is not None else {}
         return post_populate(f"{address}/populate/{prop.__name__}", json=payload)
     if prop is Group:
-        content, _ = process_arguments(filenames)
         records = content.get("records", [content]) if isinstance(content, dict) else content
         return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
     # Keep the input filename so geometry paths and diagnostics refer to the user's YAML.
-    content, content_file= ( process_arguments(filenames)
-                            if len(filenames)>0 else (None, None) )
     func=get_url_func(prop)
 
     
@@ -315,10 +316,6 @@ def main(
         kwargs = dict(records=validated_inputs)
         
     elif prop==Wave_Function:
-        #assert all([ os.path.isfile(x) for x in filenames ])
-        #from util.type_helpers.data_types import Wave_Function_pass
-        # filenames=[]
-
         conf_ids = "all"
         if isinstance(content, dict):
             conf_ids = content.get("ids", "inherit_all")
@@ -354,7 +351,7 @@ def main(
                 lot.code_tag = lot.code_tag or default_tag
         kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids=conf_ids)
     elif prop==Molecular_Polarizability:
-        kwargs=get_kwargs_MolPol(filenames, config_file)
+        kwargs=get_kwargs_MolPol(content, content_file, config_file)
     else:
         raise Exception(f"No case implemented for handling property {property}")
 

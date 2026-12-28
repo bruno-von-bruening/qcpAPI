@@ -3,6 +3,7 @@ from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile
 
+import pytest
 import requests
 import yaml
 from sqlmodel import Session, SQLModel, create_engine
@@ -12,6 +13,43 @@ from qcpAPI.bin.populate import main
 from server_internal.populate.populate import populate_main
 from server_internal.populate.util import population_summary
 from workflow_utils import get_record, populate_wave_function, run_grand_cli, version_only_worker, workflow_server
+
+
+ESP_TABLES = ("DMP_ESP_SRF", "MOL_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_vs_DNS_ESP_SRF")
+
+
+def test_multi_property_population(tmp_path, capsys):
+    # Generate a commented, editable section for each requested property.
+    main(["-p", *ESP_TABLES, "--example"])
+    example = capsys.readouterr().out
+    sections = yaml.safe_load(example)
+    assert list(sections) == [name.lower() for name in ESP_TABLES]
+    assert "# rank_mask" in example
+
+    # Reverse the section order. Requests must still reach the server in CLI order.
+    path = tmp_path / "maps.yml"
+    sections["mol_esp_srf"] = {}
+    path.write_text(yaml.safe_dump(dict(reversed(list(sections.items()))), sort_keys=False))
+    with workflow_server(tmp_path, version_only_worker(tmp_path, "qcp_dens")) as (_, config):
+        for args in ([], ["-f", str(path)]):
+            output = run_grand_cli(config, "populate", "espdmp", *ESP_TABLES[1:], *args)
+            assert [line for line in output.splitlines() if line in ESP_TABLES] == list(ESP_TABLES)
+
+
+@pytest.mark.parametrize("content", [
+    {"dmp_esp_srf": {}},
+    {"dmp_esp_srf": {}, "mol_esp_srf": {}, "espdmp": {}},
+    {"records": [{"surface_id": 1}]},
+])
+def test_validate_all_sections_before_submission(tmp_path, monkeypatch, content):
+    from server_external.populate import main as implementation
+
+    # Never submit unrelated or incomplete sections as unrestricted population requests.
+    path = tmp_path / "input.yaml"
+    path.write_text(yaml.safe_dump(content))
+    monkeypatch.setattr(implementation, "submit_table", lambda *args: pytest.fail("unexpected submission"))
+    with pytest.raises(ValueError):
+        implementation.main([str(path)], "http://local", str(path), list(ESP_TABLES[:2]))
 
 
 def test_population_summary_aligns_counts_and_tag_comments():

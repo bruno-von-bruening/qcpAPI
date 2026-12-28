@@ -66,6 +66,39 @@ qcp_api populate -p ElectrostaticPartitioning --example > partitioning.yaml
 qcp_api populate -p ElectrostaticPartitioning --config client.yaml --files partitioning.yaml
 ```
 
+To populate several tables, list parents before comparisons. The client
+submits one request per table in command-line order. Each request commits
+independently. If one fails, later tables are skipped and earlier commits
+remain in place.
+
+```bash
+# Queue all grouped evaluations and comparisons using the usual defaults.
+qcp_api populate -c config.yaml -p DMP_ESP_SRF MOL_ESP_SRF DMP_vs_DNS_ESP_SRF MOL_vs_DNS_ESP_SRF
+
+# Generate a commented example and edit the sections before submitting.
+qcp_api populate -p DMP_ESP_SRF MOL_ESP_SRF --example > maps.yaml
+qcp_api populate -c config.yaml -p DMP_ESP_SRF MOL_ESP_SRF -f maps.yaml
+```
+
+With multiple properties, use one top-level section per selected table.
+Names and aliases are case-insensitive. An empty section uses the same
+defaults as omitting the input file for that property. For example, this
+file queues all distributed series and restricts standalone molecular
+series to two meshes.
+
+```yaml
+dmp_esp_srf: {}
+mol_esp_srf:
+  records:
+    - surface_id: [219, 220]
+      molecular_multipoles_id: inherit_all
+```
+
+With a single property, keep the original input format without the outer
+table name. For grouped ESP comparisons, use the no-file defaults or empty
+sections. Explicit `inherit_all` comparison records can also select older
+single-cutoff maps.
+
 By default, population queues missing combinations of scientific inputs. If an
 existing job differs only in its `code_tag` or `setup_tag`, the `REUSED` row
 shows the existing tag followed by `->` and the requested tag. Counts in
