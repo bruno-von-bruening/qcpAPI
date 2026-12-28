@@ -21,6 +21,7 @@ from workflow_runs import (
     DFTWaveFunctionRun, DensityESPRun, GDMADifferenceRun, GDMAMapRun, GDMARun, HFWaveFunctionRun,
     GISAGBasis0Run, GISARun, IsodensitySurfaceRun, LISARun, MBISRun, MolecularPolarizabilityRun,
     LISAGBasis0Run, WaterCamCASPCheckpoint, WaterDipoleRun, camcasp_test_grid_id, WaterLISAGBasis0Run, WaterMBISRun,
+    quadrature_id,
 )
 from workflow_warnings import warning_report
 from workflow_utils import (
@@ -649,6 +650,84 @@ def test_surface_batches(workflow, shared_esp):
         values = map_values(workflow.address, "DMP_ESP_SRF_File", row["dmp_map_id"], surface.mesh)
         delta = map_values(workflow.address, table + "_File", row["id"], surface.mesh)
         np.testing.assert_allclose(delta, values - reference.values, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.extended
+def test_fast_esp_storage(workflow, tmp_path):
+    from qcp_objects.objects.grids import TriangulatedSurface, interaction_map
+
+    # Use a separate mesh so the ordinary JSON workflow remains available for comparison.
+    address, config = workflow.address, workflow.config
+    wave = run_stage(HFWaveFunctionRun(workflow))
+    run_stage(GDMARun(workflow))
+    surface = IsodensitySurfaceRun(workflow)
+    surface.spacing = 0.65
+    surface.client_options = ("--no-store-surface-density",)
+    surface.populate()
+    surface.run()
+    mesh_path = tmp_path / "surface.json"
+    assert get_record(address, "ISD_SRF_File", surface.id)["file_name"].endswith(".json.xz")
+    mesh_path.write_bytes(download(address, "ISD_SRF_File", surface.id))
+    mesh = TriangulatedSurface(mesh_path)
+    assert mesh.meta.num_bodies == 1 and mesh.meta.genus == 0
+    mesh_data = json.loads(mesh_path.read_bytes())
+    assert {"vertices", "faces", "_weights", "meta"} <= mesh_data.keys()
+    assert "values" not in mesh_data
+
+    # Retain exactly one reference and share each temporary trial across the joined stages.
+    fields = dict(surface_id=surface.id, wave_function_id=wave.id,
+                  grid_id=quadrature_id(address),
+                  code_tag=worker_code_tag(address, config, "density_esp"))
+    ref, = populate_record(address, "DNS_ESP_SRF", fields)["ids"]["succeeded"]
+    options = ["--no-store-map", "--test", "--scratch-dir", str(config.parent / "scratch")]
+    run_grand_cli(config, "client", "esprho", "--record-id", str(ref), "--batch-size", "4", *options)
+    run_grand_cli(config, "client", "eval_mupo_esp", "--surface-id", str(surface.id),
+                  "--batch-size", "4", "--num-subworkers", "2", "--test",
+                  "--scratch-dir", str(config.parent / "scratch"))
+    ref_path = tmp_path / "reference.json"
+    assert get_record(address, "DNS_ESP_SRF_File", ref)["file_name"].endswith(".json.xz")
+    ref_path.write_bytes(download(address, "DNS_ESP_SRF_File", ref))
+    assert len(interaction_map.from_values_file(ref_path, mesh).scalars) == len(mesh.vertices)
+    reference = json.loads(ref_path.read_bytes())
+    assert "scalars" in reference and {"vertices", "faces", "_weights"}.isdisjoint(reference)
+    for table, key in (("ISD_SRF", surface.id), ("DNS_ESP_SRF", ref)):
+        with open_run_archive(address, table, key) as (archive, root):
+            assert not any(name.endswith((".npz", ".json.xz")) for name in archive.getnames())
+            payload = json.load(archive.extractfile(f"{root}/results_for_database.json"))
+            assert payload["run_data"]["registry_files"][f"{table}_File"].endswith(".npz")
+            assert payload["files_for_entries"][f"{table}_File"].endswith(".json.xz")
+    for table in ("DMP_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
+        rows = get_records(address, table, surface_id=surface.id)
+        assert rows and all(row["status"] == RecordStatus.succeeded for row in rows)
+        for row in rows:
+            assert not get_records(address, f"{table}_File", row["id"])
+            assert get_record(address, f"{table}_Stats", row["id"])
+            with open_run_archive(address, table, row["id"]) as (archive, root):
+                assert not any(name.endswith((".npz", ".json.xz")) for name in archive.getnames())
+                assert f"{root}/results_for_database.json" in archive.getnames()
+
+    # A new client has no registry links and must regenerate this trial from the recorded ranks.
+    table = "DMP_vs_DNS_ESP_SRF"
+    key = get_records(address, table, surface_id=surface.id)[0]["id"]
+    expected = get_record(address, f"{table}_Stats", key)
+    requests.post(f"{address}/reset/{table}", params={"force": True, "ids": key}, timeout=10).raise_for_status()
+    run_grand_cli(config, "client", table, "--record-id", str(key), *options)
+    assert get_record(address, f"{table}_Stats", key) == expected
+
+    # Replay a molecular expansion in a separate process, including its nonzero center.
+    moments = get_record(address, "Molecular_Multipoles", wfn_id=wave.id, evaluated_through="density")
+    fields = dict(molecular_multipoles_id=moments["id"], surface_id=surface.id, rank_mask=7,
+                  center_x=0.4, center_y=0., center_z=0., code_tag=worker_code_tag(address, config, "molecular_esp"))
+    mol, = populate_record(address, "MOL_ESP_SRF", fields)["ids"]["succeeded"]
+    run_grand_cli(config, "client", "MOL_ESP_SRF", "--record-id", str(mol), *options)
+    assert not get_records(address, "MOL_ESP_SRF_File", mol)
+    fields = dict(mol_map_id=mol, rho_map_id=ref, surface_id=surface.id,
+                  code_tag=worker_code_tag(address, config, "esp_comparison"))
+    table = "MOL_vs_DNS_ESP_SRF"
+    comparison, = populate_record(address, table, fields)["ids"]["succeeded"]
+    run_grand_cli(config, "client", table, "--record-id", str(comparison), *options)
+    assert get_record(address, f"{table}_Stats", comparison)
+    assert not get_records(address, f"{table}_File", comparison)
 
 
 @pytest.mark.extended

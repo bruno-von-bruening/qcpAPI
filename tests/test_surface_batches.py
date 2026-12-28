@@ -49,6 +49,25 @@ def test_client_batch_defaults(tmp_path, monkeypatch):
         client.main([*options, "--batch-size", "2", "--subworkers", "3"])
 
 
+def test_eval_mupo_esp_shortcut(tmp_path, monkeypatch):
+    invoke = Mock()
+    monkeypatch.setattr(client, "main_internal", invoke)
+    options = ["-c", str(tmp_path / "config.yaml"), "-p"]
+    client.main([*options, "eval_mupo_esp", "--surface-id", "all"])
+    args = invoke.call_args.kwargs
+    assert args["property_chain"] == ["isosurf", "espdmp", "MOL_ESP_SRF", "espcmp", "MOL_vs_DNS_ESP_SRF"]
+    assert args["output"] == {"store_map": False} and args["record_ids"] == ["all"]
+    with pytest.raises(SystemExit):
+        client.main([*options, "eval_mupo_esp"])
+
+    # Keep the original distributed-map table alias independent of the shortcut.
+    client.main([*options, "multipolar_esp", "--record-id", "4"])
+    assert invoke.call_args.kwargs["property_chain"] == ["multipolar_esp"]
+    assert invoke.call_args.kwargs["output"] == {}
+    client.main([*options, "eval_mupo_esp", "--surface-id", "1", "--store-map"])
+    assert invoke.call_args.kwargs["output"] == {"store_map": True}
+
+
 def test_claim_release_and_resume(tmp_path, monkeypatch):
     # Create two surfaces of the same wave function plus an unselected job.
     db = tmp_path / "batch.db"

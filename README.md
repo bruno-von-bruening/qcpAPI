@@ -732,11 +732,22 @@ own timings and uploads its own results. The batch shares the mesh and the
 reference ESP. It decodes downloaded inputs once into local NPZ arrays.
 
 ```bash
+# Compare distributed and molecular moments with an existing reference ESP.
+qcp_api client -c config.yaml -p eval_mupo_esp --surface-id 219 --batch-size 10 --num-subworkers 2
+
+# Keep portable trial and difference maps as well as statistics.
+qcp_api client -c config.yaml -p eval_mupo_esp --surface-id 220 --store-map
+
 # Compute statistics for individual distributed maps without writing their values.
 qcp_api client -c config.yaml -p espdmp --no-store-map
 ```
 
-Clients default to retaining maps. Set these optional defaults in the
+`eval_mupo_esp` expands to `-p isosurf espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF`
+and defaults to statistics only for new trials and differences. Use multiple
+mesh IDs or `--surface-id all` for all completed meshes. Run density ESP first.
+The aliases `multipolar_esp` and `espdmp` select just the distributed-map table.
+
+Other clients default to retaining maps. Set these optional defaults in the
 client configuration. Explicit CLI switches override the settings.
 
 ```yaml

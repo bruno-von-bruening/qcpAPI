@@ -12,6 +12,26 @@ from orm_import.database_declaration import ElectrostaticPartitioning
 from orm_import.utils import get_job_for_tag
 
 
+SURFACE_WORKFLOWS = {
+    "esp_cmp": ["isosurf", "espdmp", "espcmp"],
+    "eval_mupo_esp": ["isosurf", "espdmp", "MOL_ESP_SRF", "espcmp", "MOL_vs_DNS_ESP_SRF"],
+}
+
+
+def expand_surface_workflow(parser, args):
+    # These shortcuts select meshes. Individual table aliases still select job IDs.
+    name = args.property_chain[0].lower()
+    if name not in SURFACE_WORKFLOWS:
+        return
+    if len(args.property_chain) != 1:
+        parser.error(f"Use {name} on its own")
+    if not args.record_ids:
+        parser.error(f"Select --surface-id ID [ID ...] or --surface-id all for {name}")
+    args.property_chain = SURFACE_WORKFLOWS[name].copy()
+    if name == "eval_mupo_esp" and args.store_map is None:
+        args.store_map = False
+
+
 def lead_selection(parser, prop_chain, raw_filters, method):
     # A density group spans three tables. Select it by wave function ID.
     if prop_chain == [DENSITY_EVAL]:
@@ -57,14 +77,15 @@ def main(argv=None):
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--resume-batch", help="Submit the completed results in an interrupted upload queue")
     action.add_argument("--property", "-p", dest="property_chain", nargs="+",
-        help="Use density_eval to share samples across queued fits, DMP, KLD and grid ESP maps. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
+        help="Use eval_mupo_esp to compare distributed and molecular ESPs with density ESPs and keep statistics by default. "
+             "Use density_eval to share samples across queued fits, DMP, KLD and grid ESP maps. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
              "-p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF. Append kld to use the ESP integration grid.",
     )
     parser.add_argument("--evaluation-grid", help="Use lisa_default or a registered qcp_dens grid hash for follow-ups")
     parser.add_argument("--filters", nargs="+", type=filter_param, default=[], metavar="FIELD__VALUE",
                         help="Restrict the first table, e.g. --filters part_type__stockholder")
     parser.add_argument("--record-id", "--surface-id", nargs="+", dest="record_ids",
-                        help="Select IDs in the first table. For esp_cmp use mesh IDs or all completed meshes")
+                        help="Select IDs in the first table. For esp_cmp and eval_mupo_esp use mesh IDs or all completed meshes")
     parser.add_argument("--batch-size", type=int, default=1, help="Maximum jobs per claim and upload (default 1)")
     parser.add_argument("--store-map", action=argparse.BooleanOptionalAction,
                         help="Keep portable multipole and difference maps alongside their statistics.")
@@ -119,10 +140,7 @@ def main(argv=None):
 
     if not 1 <= args.num_subworkers <= args.batch_size <= 100:
         parser.error("Expected 1 <= --num-subworkers <= --batch-size <= 100")
-    if args.property_chain == ["esp_cmp"]:
-        args.property_chain = ["isosurf", "espdmp", "espcmp"]
-        if not args.record_ids:
-            parser.error("Select --record-id ID [ID ...] or --record-id all")
+    expand_surface_workflow(parser, args)
     if args.record_ids and "all" in args.record_ids and args.record_ids != ["all"]:
         parser.error("Use explicit IDs or all")
 
