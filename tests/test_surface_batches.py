@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +13,26 @@ from server_external.client.push_results.batch import UploadQueue
 from server_external.launch_server import app_setup
 from server_internal.get.get_ext import return_data
 from util.config import qcAPI_storage_info
+
+
+def test_surface_import_timings(tmp_path, monkeypatch):
+    from run_routines.surfaces import workflow
+
+    # Keep both interpreter imports alongside the numerical tracker's stages.
+    reports = tmp_path / "results_supp"
+    reports.mkdir()
+    imports = {"job_imports": 0.6, "worker_imports": 0.4}
+    (reports / "surface_resources.yml").write_text(json.dumps({"import_timings": imports}))
+    stages = {"Load molecule": 0.2, "total": 0.3}
+    (tmp_path / "results.yml").write_text(json.dumps({"wall_seconds": stages}))
+    monkeypatch.setitem(workflow.SURFACE_WORKERS, ISD_SRF, Mock(return_value=({}, {})))
+
+    # Check the value passed to the uploader.
+    record = ISD_SRF(wave_function_id="wfn", code_tag="dens")
+    tracker = Mock(working_dir=str(tmp_path), archive_exclusions=[])
+    _, result = workflow.run_surface_job(tracker, record, [], Mock(), None)
+    assert record.status == RecordStatus.succeeded
+    assert json.loads(result.run_data.resource_usage["timing_list"]) == {**imports, **stages}
 
 
 @pytest.mark.parametrize("topology", [{}, {"num_bodies": 1, "genus": 3}, {"num_bodies": 2, "genus": 0}])

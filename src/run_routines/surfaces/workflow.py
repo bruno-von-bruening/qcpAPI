@@ -267,10 +267,17 @@ def run_surface_job(tracker, record, command, registry, settings):
 
         # Each density invocation writes one whole-job process-tree report in its own directory.
         reports = list((directory / "results_supp").glob("*_resources.yml"))
+        timings = {}
         if reports:
             report, = reports
-            run_data.resource_usage = resource_summary(yaml.safe_load(report.read_text()))
-        if isinstance(record, ISD_SRF) and (timings := surface_report(directory).get("wall_seconds")):
+            usage = yaml.safe_load(report.read_text())
+            run_data.resource_usage = resource_summary(usage)
+            timings.update(usage.get("import_timings", {}))
+
+        # Older density workers supply stage timings only for the surface itself.
+        if isinstance(record, ISD_SRF):
+            timings.update(surface_report(directory).get("wall_seconds") or {})
+        if timings:
             run_data.resource_usage["timing_list"] = json.dumps(timings)
 
         # Local copies of registered parents are already available from their file tables.

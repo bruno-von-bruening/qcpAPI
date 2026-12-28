@@ -974,7 +974,10 @@ pytest --full --inspect tests/test_grand_workflow.py -k 'water_gdma or water_bsi
 in setup, call and teardown, plus their total. Use these totals to identify slow
 tests. A job's `Run_Summary.production_time` measures worker production within
 the larger `total_time` interval. Their difference includes per-job overhead and
-does not measure idle time separately.
+does not measure idle time separately. Density workers report `job_imports`
+for loading the selected controller and `worker_imports` when a separate
+interpreter loads that controller under hardware limits. Both are in seconds
+in the job's `timing_list`. The latter overlaps the whole-job resource monitor.
 Pass `--inspect` to also keep the clients' working files in `scratch/` until the next run.
 
 For LISA, pass `--method LISA --basis gbasis0` to use HORTON-Part's built-in
