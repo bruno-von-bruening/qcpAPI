@@ -19,7 +19,6 @@ from run_routines.part.run_partitioning import read_horton_manifest
 from run_routines.surfaces.workflow import SURFACE_WORKERS
 from server_internal.get.get_ext import return_data
 from util.code_version import populate_code_tag
-from util.config import load_worker_config
 from util.evaluation_grid import default_evaluation_grid
 from util.job_warnings import capture_job_warnings
 from util.util import print_flush
@@ -143,14 +142,13 @@ def retain_fit(registry, tracker, result, stages, evaluation_grid, keep_workdir)
     return registry, grid, stages
 
 
-def configure_chain(property_chain, method, config_file):
+def configure_chain(property_chain, method, config):
     """Validate the requested stage order and resolve the local worker commands."""
     # Resolve aliases before checking for duplicate stages.
     properties = property_chain if isinstance(property_chain, list) else [property_chain]
     if properties == [DENSITY_EVAL]:
-        config = load_worker_config(config_file)
         commands = worker_commands(config, [Producer.HORTON, Producer.DENSITY, *PROPERTY_WORKERS[DNS_ESP_SRF]])
-        return properties, method, config, commands
+        return properties, method, commands
 
     chain = [get_object_for_tag(prop) for prop in properties]
     if not chain:
@@ -175,7 +173,6 @@ def configure_chain(property_chain, method, config_file):
         chain = chain[:1]
 
     # Check local worker availability before contacting the server.
-    config = load_worker_config(config_file)
     tags = []
     for model in chain:
         workers = PROPERTY_WORKERS.get(model, ())
@@ -188,7 +185,7 @@ def configure_chain(property_chain, method, config_file):
         tags.extend(workers)
     commands = worker_commands(config, tags)
 
-    return chain, method, config, commands
+    return chain, method, commands
 
 
 def selected_ids(address, chain, record_ids, size) -> Iterator[list[str | int] | None]:

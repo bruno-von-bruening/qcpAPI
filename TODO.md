@@ -11,6 +11,8 @@ Implement merging of file information
 - Population
   - [ ] Organize population logic by responsibility so input templates, parent selection, validation and job creation are easy to find and maintain together.
 - Client 
+  - [ ] Simplify the client's `main()` by moving batch selection and workflow-specific setup into helpers.
+  - [x] Resolve `ClientSettings` once from the loaded config. Give explicit CLI flags priority over config values, then apply workflow defaults. Cover `eval_mupo_esp` with `store_map: true` in the config.
   - [ ] Dump yaml file 
   - [ ] What to do when no cleaning file is found
   - [ ] save load_user, load_system, load_total_avr

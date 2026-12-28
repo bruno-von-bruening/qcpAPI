@@ -775,14 +775,33 @@ qcp_api schema_update --file data.db --apply --force
 
 ### Map storage settings
 
-Other clients default to retaining maps. Set these optional defaults in the
-client configuration. Explicit CLI switches override the settings.
+The server and client can share one YAML file. Put execution defaults in
+the optional `client` section. Explicit command-line switches override the
+file. Omitted values use the workflow defaults. For example, `eval_mupo_esp`
+keeps only statistics unless the file or `--store-map` requests maps.
 
 ```yaml
-output:
-  store_map: false             # Keep statistics for new multipole and difference jobs.
-  store_surface_density: false # Omit density samples at the final mesh vertices.
+# Add these keys alongside host, port and the server settings.
+max_threads: 4             # Server request threads
+client:
+  num_threads: 2           # Threads per calculation
+  memory_GB: 4             # Memory per calculation
+  batch_size: 4            # Maximum jobs per claim
+  num_subworkers: 2        # At most batch_size concurrent calculations
+  scratch_dir: /tmp       # Existing directory on the client
+  keep_workdir: false
+  test: false
+  max_iter: 150
+  delay: 60                # Seconds between pings
+  output:
+    store_map: false
+    store_surface_density: false
 ```
+
+The previous top-level `output` section still works. If both are present,
+`client.output` takes precedence for each option. Use `--no-store-map`,
+`--no-store-surface-density`, `--no-keep-workdir` or `--no-test` to turn
+off individual settings for one invocation.
 
 The mesh always retains vertices, faces, normalized weights and metadata.
 Use `--no-store-surface-density` to omit the optional vertex densities.

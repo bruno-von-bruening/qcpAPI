@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 
 import argparse
-import os
-import sys
 from server_external.client.main import main as main_internal
 from server_external.client.density import DENSITY_EVAL
 
+from util.config import ClientOptions, SurfaceOutput, load_worker_config
 from .wrapper import add_client_args, existing_directory, server_address
 from .server_operations import filter_param
 from orm_import.database_declaration import ElectrostaticPartitioning
@@ -28,8 +27,8 @@ def expand_surface_workflow(parser, args):
     if not args.record_ids:
         parser.error(f"Select --surface-id ID [ID ...] or --surface-id all for {name}")
     args.property_chain = SURFACE_WORKFLOWS[name].copy()
-    if name == "eval_mupo_esp" and args.store_map is None:
-        args.store_map = False
+    if name == "eval_mupo_esp":
+        return {"client": {"output": {"store_map": False}}}
 
 
 def lead_selection(parser, prop_chain, raw_filters, method):
@@ -66,14 +65,22 @@ def lead_selection(parser, prop_chain, raw_filters, method):
     return prop_chain, automatic, selection.apply_filters(filters)
 
 
-def main(argv=None):
-    argv = argv if argv is not None else sys.argv[1:]
+def client_config(parser, args, defaults):
+    # Only explicit CLI values override the file, including negative boolean switches.
+    values = {key: value for key, value in vars(args).items() if value is not None}
+    options = {key: values[key] for key in ClientOptions.model_fields if key in values}
+    options["output"] = {key: values[key] for key in SurfaceOutput.model_fields if key in values}
+    config = load_worker_config(args.config, defaults=defaults, overrides={"client": options})
 
-    description="Start worker that will communicate with central database until there are no jobs to distribute"
-    prog=None
-    epilog=None
-    parser = argparse.ArgumentParser(description=description, prog=prog, epilog=epilog, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser=add_client_args(parser, require_config=True)
+    # Check the combined values, since one of the limits can come from the file.
+    if config.client.num_subworkers > config.client.batch_size:
+        parser.error("Expected 1 <= --num-subworkers <= --batch-size <= 100")
+    return config
+
+
+def client_parser():
+    parser = argparse.ArgumentParser(description="Process jobs until the selected queue is empty.")
+    parser = add_client_args(parser, require_config=True)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--resume-batch", help="Submit the completed results in an interrupted upload queue")
     action.add_argument("--property", "-p", dest="property_chain", nargs="+",
@@ -86,51 +93,31 @@ def main(argv=None):
                         help="Restrict the first table, e.g. --filters part_type__stockholder")
     parser.add_argument("--record-id", "--surface-id", nargs="+", dest="record_ids",
                         help="Select IDs in the first table. For esp_cmp and eval_mupo_esp use mesh IDs or all completed meshes")
-    parser.add_argument("--batch-size", type=int, default=1, help="Maximum jobs per claim and upload (default 1)")
+    parser.add_argument("--batch-size", type=int, help="Maximum jobs per claim and upload (default 1)")
     parser.add_argument("--store-map", action=argparse.BooleanOptionalAction,
                         help="Keep portable multipole and difference maps alongside their statistics.")
     parser.add_argument("--store-surface-density", action=argparse.BooleanOptionalAction,
                         help="Include the density at each vertex in the permanent mesh.")
-    parser.add_argument("--num-subworkers", "--subworkers", type=int, default=1,
+    parser.add_argument("--num-subworkers", "--subworkers", type=int,
                         help="Local processes per batch. Threads and memory are per process")
-    parser.add_argument("--keep-workdir", action="store_true",
+    parser.add_argument("--keep-workdir", action=argparse.BooleanOptionalAction,
                         help="Keep each worker's directory under --scratch-dir after upload")
-    adar=parser.add_argument
+    parser.add_argument("--num_threads", "--num-threads", "-n", type=int, help="Threads per worker")
+    parser.add_argument("--memory", "-mem", dest="memory_GB", type=float, help="Memory per worker in GiB")
+    parser.add_argument("--scratch-dir", "--scratch_dir", type=existing_directory,
+                        help="Existing local directory for job files, cached inputs and pending uploads")
+    parser.add_argument("--test", action=argparse.BooleanOptionalAction, help="Stop on production errors")
+    parser.add_argument("--maxiter", "-m", dest="max_iter", type=int, help="Maximum number of SCF iterations")
+    parser.add_argument("--delay", "-d", type=float, help="Ping frequency in seconds")
+    parser.add_argument("--method")
+    parser.add_argument("--basis")
+    parser.add_argument("--do_lisa", action="store_true")
+    parser.add_argument("--fchk_link")
+    return parser
 
-    adar(
-        "--num_threads", "-n", type=int, default=1, help="Number of threads to use"
-    )
-    adar(
-        "--memory", "-mem", type=float, help="Memory per worker in GiB. Horton and KLD enforce an explicit limit."
-    )
-    adar(
-        "--scratch-dir", "--scratch_dir", type=existing_directory, default=os.getcwd(),
-        help="Existing local directory for job files, cached inputs and pending uploads (default current directory)"
-    )
-    adar(
-        '--test', action='store_true', help='Raise terminating error if error encountered during production'
-    )
 
-    # Somewhat legacy
-    adar(
-        "--maxiter", "-m", type=int, default=150, help="Maximum number of SCF iterations"
-    )
-    adar(
-        "--delay", "-d", type=float, default=60, help="Ping frequency in seconds"
-    )
-    adar(
-        '--do_lisa', action='store_true', help='run lisa job'
-    )
-    adar(
-        '--fchk_link', type=str, help='file where fchk_files are stored',
-    )
-    adar(
-        '--method' , type=str
-    )
-    adar(
-        '--basis',   type=str
-    )
-    
+def main(argv=None):
+    parser = client_parser()
     args = parser.parse_args(argv)
 
     # A retry submits saved files without rerunning scientific workers.
@@ -138,35 +125,19 @@ def main(argv=None):
         from server_external.client.push_results.batch import UploadQueue
         return UploadQueue(args.resume_batch).flush(server_address(parser, args))
 
-    if not 1 <= args.num_subworkers <= args.batch_size <= 100:
-        parser.error("Expected 1 <= --num-subworkers <= --batch-size <= 100")
-    expand_surface_workflow(parser, args)
+    # Resolve the selected workflow separately from configurable resource limits.
+    defaults = expand_surface_workflow(parser, args)
     if args.record_ids and "all" in args.record_ids and args.record_ids != ["all"]:
         parser.error("Use explicit IDs or all")
-
-    do_test=args.test
-    num_threads=args.num_threads
-    memory=args.memory
-    max_iter=args.maxiter
-    delay=args.delay
-
-    # filter by property and specs
-    method      = args.method
-    basis       = args.basis
-
     try:
-        prop_chain, automatic, filters = lead_selection(parser, args.property_chain, args.filters, method)
+        chain, automatic, filters = lead_selection(parser, args.property_chain, args.filters, args.method)
+        config = client_config(parser, args, defaults)
     except ValueError as error:
         parser.error(str(error))
 
-    main_internal(
-        args.config,
-        num_threads, memory,
-        max_iter, delay, scratch_dir=args.scratch_dir, do_test=do_test,
-        filters=filters, output={key: value for key, value in vars(args).items()
-                                 if key in ("store_map", "store_surface_density") and value is not None},
-        record_ids=args.record_ids, batch_size=args.batch_size, num_subworkers=args.num_subworkers,
-        property_chain=prop_chain, automatic=automatic, evaluation_grid=args.evaluation_grid, method=method, keep_workdir=args.keep_workdir
-    )
+    main_internal(config, property_chain=chain, method=args.method, record_ids=args.record_ids,
+                  automatic=automatic, evaluation_grid=args.evaluation_grid, filters=filters)
+
+
 if __name__ == "__main__":
     main()

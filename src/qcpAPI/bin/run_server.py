@@ -89,10 +89,11 @@ def main(argv:List[str]|Namespace):
     # A launcher checks for a free port, while clients expect a running server.
     from util.config import load_server_config
     try:
-        load_server_config(config_file).check_server(expect_running=False)
+        config = load_server_config(config_file, max_threads=args.max_threads)
+        config.check_server(expect_running=False)
     except ValueError as error:
         par.error(str(error))
-    main_internal(config_file, max_threads=args.max_threads, on_restart=reload_server)
+    main_internal(config, on_restart=reload_server)
 
 if __name__=='__main__':
     main()

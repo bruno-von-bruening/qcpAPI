@@ -373,8 +373,8 @@ def main(config: pdtc_file | qcAPI_server_config, *, max_threads=None, on_restar
     restart_actions = Queue(maxsize=1)
     while True:
         # Reload edited YAML on restart and keep any command-line override.
-        current = load_server_config(config) if isinstance(config, str) else config
-        if max_threads is not None:
+        current = load_server_config(config, max_threads=max_threads) if isinstance(config, str) else config
+        if not isinstance(config, str) and max_threads is not None:
             current = current.model_copy(update={"max_threads": max_threads})
 
         # Finish shutdown before database maintenance or rebinding the server.

@@ -35,7 +35,15 @@ class ClientSettings(myBaseModel):
     num_threads: int | None = Field(default=None, gt=0)
     memory_GB: float | None = None
     test: bool = False
-    output: SurfaceOutput = SurfaceOutput()
+    output: SurfaceOutput = Field(default_factory=SurfaceOutput)
+
+    @classmethod
+    def from_config(cls, config):
+        # Pass each job only its execution settings, without the worker registry.
+        options = config.client
+        return cls(server_address=config.normalized_address, config_file=config.source,
+                   scratch_dir=os.path.realpath(options.scratch_dir), num_threads=options.num_threads,
+                   memory_GB=options.memory_GB, test=options.test, output=options.output)
 
 
 @validate_call

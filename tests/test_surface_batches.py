@@ -37,14 +37,15 @@ def test_client_batch_defaults(tmp_path, monkeypatch):
     # Existing invocations continue to execute one claim at a time.
     invoke = Mock()
     monkeypatch.setattr(client, "main_internal", invoke)
+    (tmp_path / "config.yaml").write_text("environment: {}")
     options = ["-c", str(tmp_path / "config.yaml"), "-p", "esp_cmp", "--surface-id", "3", "7"]
     client.main(options)
-    assert invoke.call_args.kwargs["batch_size"] == invoke.call_args.kwargs["num_subworkers"] == 1
+    assert invoke.call_args.args[0].client.batch_size == invoke.call_args.args[0].client.num_subworkers == 1
     assert invoke.call_args.kwargs["record_ids"] == ["3", "7"]
     assert invoke.call_args.kwargs["property_chain"] == ["isosurf", "espdmp", "espcmp"]
 
     client.main([*options, "--batch-size", "4", "--num-subworkers", "2"])
-    assert invoke.call_args.kwargs["num_subworkers"] == 2
+    assert invoke.call_args.args[0].client.num_subworkers == 2
     with pytest.raises(SystemExit):
         client.main([*options, "--batch-size", "2", "--subworkers", "3"])
 
@@ -52,20 +53,21 @@ def test_client_batch_defaults(tmp_path, monkeypatch):
 def test_eval_mupo_esp_shortcut(tmp_path, monkeypatch):
     invoke = Mock()
     monkeypatch.setattr(client, "main_internal", invoke)
+    (tmp_path / "config.yaml").write_text("environment: {}")
     options = ["-c", str(tmp_path / "config.yaml"), "-p"]
     client.main([*options, "eval_mupo_esp", "--surface-id", "all"])
     args = invoke.call_args.kwargs
     assert args["property_chain"] == ["isosurf", "espdmp", "MOL_ESP_SRF", "espcmp", "MOL_vs_DNS_ESP_SRF"]
-    assert args["output"] == {"store_map": False} and args["record_ids"] == ["all"]
+    assert not invoke.call_args.args[0].output.store_map and args["record_ids"] == ["all"]
     with pytest.raises(SystemExit):
         client.main([*options, "eval_mupo_esp"])
 
     # Keep the original distributed-map table alias independent of the shortcut.
     client.main([*options, "multipolar_esp", "--record-id", "4"])
     assert invoke.call_args.kwargs["property_chain"] == ["multipolar_esp"]
-    assert invoke.call_args.kwargs["output"] == {}
+    assert invoke.call_args.args[0].output.store_map
     client.main([*options, "eval_mupo_esp", "--surface-id", "1", "--store-map"])
-    assert invoke.call_args.kwargs["output"] == {"store_map": True}
+    assert invoke.call_args.args[0].output.store_map
 
 
 def test_claim_release_and_resume(tmp_path, monkeypatch):

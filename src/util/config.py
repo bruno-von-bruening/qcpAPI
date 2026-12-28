@@ -44,46 +44,6 @@ class qcAPI_storage_info(BaseModel):
 #        super().__init__(*args)        
 #        self._data=kwargs
 
-def process_imports(config,imports):
-    try:
-        @validate_call
-        def add_loop(the_dict:dict, ref_dict:dict) -> dict:
-            for k,v in the_dict.items():
-                if not k in ref_dict.keys():
-                    ref_dict.update({k:v})
-                else:
-                    if isinstance(ref_dict[k], dict):
-                        ref_dict[k]=add_loop(v, ref_dict[k])
-                    elif ref_dict[k] is None:
-                        ref_dict.update({k:v})
-                    elif ref_dict[k]==v:
-                        pass
-                    else:
-                        raise Exception(f"Key {k} appears in provdied config but also in import {imports} with contradictory values")
-            return ref_dict
-        @validate_call
-        def add(loc_config:dict, loc_add_config:dict) ->dict:
-
-            try:
-                config=add_loop(loc_add_config, loc_config)
-            except Exception as ex: raise Exception(loc_add_config, loc_config, ex)
-            return config
-        
-        if isinstance(imports, str): imports=[ imports ]
-        elif isinstance(imports, list): pass
-        else: raise Exception(f"Found import with type {type(imports)} this is not expected.")
-        #
-        assert all([ isinstance(x, str) for x in imports]), f"Expected only strings, but got: {imports}"
-        # Get the imports recursively
-        for x in imports:
-            if isinstance(config,str):
-                x=load_json_or_yaml(x)
-            add_config=import_config(x)
-            config=add(config, add_config)
-
-        return config
-    except Exception as ex: my_exception(f"Problem in importing:", ex)
-
 from qcp_global_utils.environment.conda_env import get_current_conda_env, get_conda_base
 class env_entry(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -124,19 +84,37 @@ class env_entry(BaseModel):
         return path
 
 
+class SurfaceOutput(BaseModel):
+    # The reference ESP and mesh are always retained as portable files.
+    store_map: bool = True
+    store_surface_density: bool = True
 
 
+class ClientOptions(BaseModel):
+    """Client defaults in a shared server and worker YAML file."""
+    model_config = ConfigDict(extra="forbid")
 
-    
+    # Scratch is local to the client and may not exist on the server.
+    scratch_dir: str = Field(default_factory=os.getcwd)
+    num_threads: int = Field(default=1, ge=1)
+    memory_GB: float | None = Field(default=None, gt=0)
+    batch_size: int = Field(default=1, ge=1, le=100)
+    num_subworkers: int = Field(default=1, ge=1, le=100)
+    keep_workdir: bool = False
+    test: bool = False
+    max_iter: int = Field(default=150, ge=1)
+    delay: float = Field(default=60, ge=0)
+    output: SurfaceOutput = Field(default_factory=SurfaceOutput)
 
 
 class config_base(BaseModel):
+    client: ClientOptions = Field(default_factory=ClientOptions)
     TAG: str|None=None
     source: pdtc_file
     host: str|None = None
     port: int|None = None
     imports:       List[pdtc_file]|pdtc_file|None = None
-    environment: Dict[str, env_entry]={} #qcAPI_environment_info=qcAPI_environment_info()
+    environment: Dict[str, env_entry] = Field(default_factory=dict)
 
     @property
     def normalized_address(self) -> str:
@@ -164,9 +142,8 @@ class config_base(BaseModel):
         try:
             return query_config(self.model_dump(), query_tags)
         except Exception as ex: my_exception(f"Could not query information form file {self.source}", ex)
+
     def __init__(self,*args,**kwargs):
-        if 'imports' in kwargs.keys():
-            kwargs=process_imports(kwargs,kwargs['imports'])
         if len(args)==1:
             source=kwargs.get('source', None)
             if source is None:
@@ -176,17 +153,7 @@ class config_base(BaseModel):
             kwargs.update(source=os.path.realpath(source))
         super().__init__(*args,**kwargs)
 
-# class qcAPI_server_config(config_base):
-#     source: file # File where the configs are stored/imported
-#     database_file: file|str # does not need to be a file 
-#     
-#     storage_info: qcAPI_storage_info
-#     #role: Literal['server','worker']
-# 
-#     @field_validator('database_file', mode='before')
-#     @classmethod
-#     def database_extension(cls, value: str) -> str:
-#         return value.replace('.db','')+'.db'
+
 DEFAULT_SERVER_THREADS = 4
 DEFAULT_WORKER_TIMEOUT = 600
 
@@ -202,74 +169,36 @@ class qcAPI_server_config(config_base,controller_model):
     def database_extension(cls, value: str) -> str:
         return value.replace('.db','')+'.db'
 
-class SurfaceOutput(BaseModel):
-    # The reference ESP and mesh are always retained as portable files.
-    store_map: bool = True
-    store_surface_density: bool = True
-
-
 class qcAPI_worker_config(config_base):
-    output: SurfaceOutput = SurfaceOutput()
+    @property
+    def output(self) -> SurfaceOutput:
+        # Keep the original attribute for callers using top-level output settings.
+        return self.client.output
 
 
-###### HANDLE CONFIG
-# @validate_call
-# def load_yaml(config_file:file):
-#     with open(config_file,'r') as rd:
-#         config=yaml.safe_load(rd)
-#         assert isinstance(config,dict), f"Content of file \'{os.path.realpath(config_file)} is not a dictionary"
-#     return config
+def import_config(config, *, parents=()):
+    """Read each import before applying command-line overrides."""
+    if isinstance(config, str):
+        path = Path(config).resolve()
+        if path in parents:
+            raise ValueError(f"Circular configuration import at {path}")
+        parents = (*parents, path)
+        config = load_json_or_yaml(str(path))
+    if not isinstance(config, dict):
+        raise ValueError("Expected a mapping in the configuration file")
 
+    # An imported file may itself import settings. Keep only the local import list.
+    imports = config.get("imports") or []
+    if isinstance(imports, str):
+        imports = [imports]
+    if not isinstance(imports, list) or not all(isinstance(item, str) for item in imports):
+        raise ValueError("Expected imports to contain file paths")
+    for filename in imports:
+        inherited = import_config(filename, parents=parents).copy()
+        inherited.pop("imports", None)
+        config = merge_settings(config, inherited, imported_from=filename)
+    return config
 
-@validate_call
-def import_config(config: Union[dict,file]):
-
-    if isinstance(config,str):
-        config=load_json_or_yaml(config)
-    
-    # Now config is a dictionary
-
-    try:
-        import_key='imports'
-        if import_key in config.keys():
-            imports=config[import_key]
-            @validate_call
-            def add_loop(the_dict:dict, ref_dict:dict) -> dict:
-                for k,v in the_dict.items():
-                    if not k in ref_dict.keys():
-                        ref_dict.update({k:v})
-                    else:
-                        if isinstance(ref_dict[k], dict):
-                            ref_dict[k]=add_loop(v, ref_dict[k])
-                        elif ref_dict[k] is None:
-                            ref_dict.update({k:v})
-                        elif ref_dict[k]==v:
-                            pass
-                        else:
-                            raise Exception(f"Key {k} appears in provdied config but also in import {imports} with contradictory values")
-                return ref_dict
-            @validate_call
-            def add(loc_config:dict, loc_add_config:dict) ->dict:
-
-                try:
-                    config=add_loop(loc_add_config, loc_config)
-                except Exception as ex: raise Exception(loc_add_config, loc_config, ex)
-                return config
-            
-            if isinstance(imports, str): imports=[ imports ]
-            elif isinstance(imports, list): pass
-            else: raise Exception(f"Found import with type {type(imports)} this is not expected.")
-            #
-            assert all([ isinstance(x, str) for x in imports]), f"Expected only strings, but got: {imports}"
-            # Get the imports recursively
-            for x in imports:
-                if isinstance(config,str):
-                    x=load_json_or_yaml(x)
-                add_config=import_config(x)
-                config=add(config, add_config)
-
-        return config
-    except Exception as ex: my_exception(f"Problem in importing:", ex)
 
 def reference_config():
     # Use the checkout during development and the installed data file in a wheel.
@@ -279,38 +208,45 @@ def reference_config():
     return Path(sysconfig.get_path("data")) / "share" / "qcpAPI" / "env_setup.yml"
 
 
+def merge_settings(base, changes, *, imported_from=None):
+    """Override only supplied keys, preserving siblings in nested configuration."""
+    result = base.copy()
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            value = merge_settings(result[key], value, imported_from=imported_from)
+        elif imported_from and result.get(key) is not None and result[key] != value:
+            raise ValueError(f"Conflicting values for {key} in configuration and {imported_from}")
+        result[key] = value
+    return result
+
+
 @val_call
-def load_config_generic(config_file:file, config_model):
-    # Read the file
-    try:
-        config=load_json_or_yaml(config_file)
-    except Exception as ex: my_exception(f"Could not process \'{config_file}\':", ex)
+def load_config_generic(config_file:file, config_model, *, overrides=None, defaults=None):
+    # Resolve each import once. Both commands use the shipped registry as a fallback.
+    config = import_config(config_file)
+    if "environment" not in config:
+        config["environment"] = load_json_or_yaml(str(reference_config()))["environment"]
 
-    # Check for import
-    try:
-        config=import_config(config)
+    # Apply overrides after resolving YAML imports, before validating the final values.
+    if "output" in config:
+        legacy = config.pop("output")
+        config = merge_settings({"client": {"output": legacy}}, config)
+    config = merge_settings(merge_settings(defaults or {}, config), overrides or {})
 
-        # Use the shipped workers unless the config or its imports specify them.
-        if "environment" not in config:
-            config["environment"] = load_json_or_yaml(str(reference_config()))["environment"]
-    except Exception as ex: my_exception(f"Error while importing:", ex)
-    
-    # Check database keys
-    try:
-        add_kwargs=dict(source=os.path.realpath(config_file)) if not 'source' in config.keys() else {}
-        qcapi_config=config_model(**config, **add_kwargs)
-    except Exception as ex: my_exception(f"Could not construct a valid {str(config_model)} from \'{config_file}\':" , ex)
+    config.setdefault("source", os.path.realpath(config_file))
+    return config_model(**config)
 
-    return qcapi_config
 
 @validate_call
-def load_server_config(config_file:file) -> qcAPI_server_config:
-    """ """
-    return load_config_generic(config_file, qcAPI_server_config)
+def load_server_config(config_file: file, *, max_threads: int | None = None) -> qcAPI_server_config:
+    overrides = {} if max_threads is None else {"max_threads": max_threads}
+    return load_config_generic(config_file, qcAPI_server_config, overrides=overrides)
+
+
 @validate_call
-def load_worker_config(config_file:file) -> qcAPI_worker_config:
-    """ """
-    return load_config_generic(config_file, qcAPI_worker_config)
+def load_worker_config(config_file: file, *, overrides=None, defaults=None) -> qcAPI_worker_config:
+    return load_config_generic(config_file, qcAPI_worker_config, overrides=overrides, defaults=defaults)
+
 
 def resolve_worker_entries(config_file, names):
     # Prefer manual entries and fill requested gaps from the shipped registry.
