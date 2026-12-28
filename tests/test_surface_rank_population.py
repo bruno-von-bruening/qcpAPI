@@ -44,28 +44,32 @@ def test_mixed_distributed_ranks_in_automatic_population(tmp_path, surface_statu
             sources[highest] = parent.id
         session.commit()
 
-        # Populate both sources together and compare the stored masks for each source.
-        for model, parent_field in ((DMP_ESP_SRF, "partitioning_id"), (MOL_ESP_SRF, "distributed_multipoles_id")):
-            url = f"/populate/{model.__name__}"
-            automatic = client.post(url, json={"code_tag": code.tag})
-            assert automatic.is_success, automatic.text
-            assert len(automatic.json()["ids"]["succeeded"]) == 11
-            for highest, parent_id in sources.items():
-                query = select(model)
-                if model is MOL_ESP_SRF:
-                    query = query.join(Molecular_Multipoles).where(Molecular_Multipoles.distributed_multipoles_id == parent_id)
-                else:
-                    query = query.where(model.partitioning_id == parent_id)
-                rows = session.exec(query).all()
-                assert {row.status for row in rows} == {map_status}
-                by_mask = {row.rank_mask: row.id for row in rows}
-                assert sorted(by_mask) == [2**(r+1)-1 for r in range(highest + 1)]
+        # A series owns all cutoffs, including the molecular sum. No additional MOL job is needed.
+        url = "/populate/DMP_ESP_SRF"
+        automatic = client.post(url, json={"code_tag": code.tag})
+        assert automatic.is_success, automatic.text
+        assert len(automatic.json()["ids"]["succeeded"]) == 2
+        standalone = client.post("/populate/MOL_ESP_SRF", json={"code_tag": code.tag})
+        assert standalone.is_success and standalone.json()["ids"]["succeeded"] == []
+        for highest, parent_id in sources.items():
+            row = session.exec(select(DMP_ESP_SRF).where(DMP_ESP_SRF.partitioning_id == parent_id)).one()
+            assert row.status == map_status and row.series
+            assert row.rank_masks == tuple(2**(r+1)-1 for r in range(highest + 1))
+            assert row.rank_mask == max(row.rank_masks)
+            total = session.exec(select(Molecular_Multipoles).where(
+                Molecular_Multipoles.distributed_multipoles_id == parent_id)).one()
+            assert total.expansion_center_type == "CONC"
 
-                # The same max request reuses a different full mask for each source.
-                inputs = {parent_field: parent_id, "surface_id": surface.id, "code_tag": code.tag}
-                full = client.post(url, json={"records": [{**inputs, "rank_mask": "max"}]})
-                assert full.is_success, full.text
-                assert full.json()["ids"]["omitted"] == [by_mask[max(by_mask)]]
-                explicit = client.post(url, json={"records": [{**inputs, "rank_mask": 63}]})
-                assert explicit.status_code == (422 if highest == 4 else 200)
+            # A requested individual mask remains distinguishable from the series.
+            inputs = dict(partitioning_id=parent_id, surface_id=surface.id, code_tag=code.tag)
+            again = client.post(url, json={"records": [inputs]})
+            assert again.json()["ids"]["omitted"] == [row.id]
+            full = client.post(url, json={"records": [{**inputs, "rank_mask": "max"}]})
+            assert full.is_success and len(full.json()["ids"]["succeeded"]) == 1
+            explicit = client.post(url, json={"records": [{**inputs, "rank_mask": 63}]})
+            assert explicit.status_code == (422 if highest == 4 else 200)
+
+            # Mixing a sparse selection with cumulative cutoffs would change the requested ranks.
+            mixed = client.post(url, json={"records": [{**inputs, "rank_mask": 5, "series": True}]})
+            assert mixed.status_code == 422
     engine.dispose()

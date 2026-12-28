@@ -357,7 +357,9 @@ def map_values(address, table, job_id, mesh):
     values = np.asarray(data.get("scalars", data.get("surface_values")), dtype=float)
     assert values.shape == (len(vertices),) and np.isfinite(values).all()
     # Check the statistics row belongs to this result and describes these vertex values.
-    stats = get_record(address, table.removesuffix("_File") + "_Stats", job_id)
+    stats_table = table.removesuffix("_File") + "_Stats"
+    stats = (get_record(address, stats_table, job_id) if table == "DNS_ESP_SRF_File"
+             else get_record(address, stats_table, evaluation_id=job_id))
     for field, expected in {"mean": np.average(values, weights=mesh["_weights"][mesh["weight_type"]]), "min": values.min(), "max": values.max()}.items():
         assert stats[field] == pytest.approx(expected)
     return values

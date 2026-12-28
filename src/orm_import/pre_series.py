@@ -1,0 +1,76 @@
+"""SQLite layouts for single-cutoff ESP evaluations through qcpAPI 0.4.0."""
+
+PRE_SERIES = {
+    "dmp_esp_srf": """CREATE TABLE dmp_esp_srf (
+    status INTEGER NOT NULL,
+    timestamp FLOAT NOT NULL,
+    side_result_from VARCHAR NOT NULL,
+    id INTEGER NOT NULL,
+    code_tag VARCHAR NOT NULL,
+    surface_id INTEGER NOT NULL,
+    rank_mask INTEGER NOT NULL,
+    distributed_multipoles_id INTEGER,
+    partitioning_id INTEGER NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT uq_dmp_map_job UNIQUE (partitioning_id, distributed_multipoles_id, surface_id, rank_mask, code_tag),
+    CONSTRAINT uq_dmp_map_id_surface UNIQUE (id, surface_id),
+    CONSTRAINT ck_dmp_rank_mask CHECK (rank_mask BETWEEN 1 AND 63 AND rank_mask = CAST(rank_mask AS INTEGER)),
+    FOREIGN KEY(code_tag) REFERENCES code (tag),
+    FOREIGN KEY(surface_id) REFERENCES isd_srf (id),
+    FOREIGN KEY(distributed_multipoles_id) REFERENCES distributed_multipoles (id),
+    FOREIGN KEY(partitioning_id) REFERENCES electrostatic_partitioning (id)
+)""",
+    "mol_esp_srf": """CREATE TABLE mol_esp_srf (
+    status INTEGER NOT NULL,
+    timestamp FLOAT NOT NULL,
+    side_result_from VARCHAR NOT NULL,
+    id INTEGER NOT NULL,
+    code_tag VARCHAR NOT NULL,
+    surface_id INTEGER NOT NULL,
+    rank_mask INTEGER NOT NULL,
+    molecular_multipoles_id INTEGER NOT NULL,
+    expansion_center JSON NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT uq_mol_esp_job UNIQUE (molecular_multipoles_id, surface_id, expansion_center, rank_mask, code_tag),
+    CONSTRAINT uq_mol_esp_id_surface UNIQUE (id, surface_id),
+    CONSTRAINT ck_mol_esp_ranks CHECK (rank_mask BETWEEN 1 AND 63 AND rank_mask = CAST(rank_mask AS INTEGER)),
+    CONSTRAINT ck_mol_esp_center_shape CHECK (json_type(expansion_center) = 'array' AND json_array_length(expansion_center) = 3),
+    CONSTRAINT ck_mol_esp_center_0 CHECK (json_type(expansion_center, '$[0]') IN ('real', 'integer') AND json_extract(expansion_center, '$[0]') BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308),
+    CONSTRAINT ck_mol_esp_center_1 CHECK (json_type(expansion_center, '$[1]') IN ('real', 'integer') AND json_extract(expansion_center, '$[1]') BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308),
+    CONSTRAINT ck_mol_esp_center_2 CHECK (json_type(expansion_center, '$[2]') IN ('real', 'integer') AND json_extract(expansion_center, '$[2]') BETWEEN -1.7976931348623157e308 AND 1.7976931348623157e308),
+    FOREIGN KEY(code_tag) REFERENCES code (tag),
+    FOREIGN KEY(surface_id) REFERENCES isd_srf (id),
+    FOREIGN KEY(molecular_multipoles_id) REFERENCES molecular_multipoles (id)
+)""",
+}
+
+# All four statistics tables originally shared their parent’s primary key.
+for name in ("dmp_esp_srf", "mol_esp_srf", "dmp_vs_dns_esp_srf", "mol_vs_dns_esp_srf"):
+    PRE_SERIES[name + "_stats"] = f"""CREATE TABLE {name}_stats (
+    mean FLOAT NOT NULL,
+    min FLOAT NOT NULL,
+    max FLOAT NOT NULL,
+    mind FLOAT NOT NULL,
+    maxd FLOAT NOT NULL,
+    abs FLOAT NOT NULL,
+    rms FLOAT NOT NULL,
+    absd FLOAT NOT NULL,
+    rmsd FLOAT NOT NULL,
+    p95_abs FLOAT,
+    p95_absd FLOAT,
+    abs_blw FLOAT,
+    rms_blw FLOAT,
+    p95_abs_blw FLOAT,
+    absd_blw FLOAT,
+    rmsd_blw FLOAT,
+    p95_absd_blw FLOAT,
+    abs_abv FLOAT,
+    rms_abv FLOAT,
+    p95_abs_abv FLOAT,
+    absd_abv FLOAT,
+    rmsd_abv FLOAT,
+    p95_absd_abv FLOAT,
+    id INTEGER NOT NULL,
+    PRIMARY KEY (id),
+    FOREIGN KEY(id) REFERENCES {name} (id) ON DELETE CASCADE ON UPDATE CASCADE
+)"""

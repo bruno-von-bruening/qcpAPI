@@ -87,8 +87,8 @@ def test_eval_mupo_esp_shortcut(tmp_path, monkeypatch):
     client.main([*options, "multipolar_esp", "--record-id", "4"])
     assert invoke.call_args.kwargs["property_chain"] == ["multipolar_esp"]
     assert invoke.call_args.args[0].output.store_map
-    client.main([*options, "eval_mupo_esp", "--surface-id", "1", "--store-map"])
-    assert invoke.call_args.args[0].output.store_map
+    with pytest.raises(SystemExit):
+        client.main([*options, "eval_mupo_esp", "--surface-id", "1", "--store-map"])
 
 
 def test_claim_release_and_resume(tmp_path, monkeypatch):

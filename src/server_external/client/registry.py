@@ -153,6 +153,10 @@ class ChainRegistry:
         scratch.mkdir(parents=True, exist_ok=True)
         return scratch.resolve() / (stem + ".npz")
 
+    def series_directory(self, trial):
+        # Ranks and distributed/molecular variants are scoped to this source and mesh.
+        return self.staging / "series" / type(trial).__name__ / str(trial.id)
+
     def retain_map_output(self, model, key, path):
         # Link before the normal uploader removes the worker directory.
         target = self.staging / model / str(key)

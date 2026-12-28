@@ -63,11 +63,11 @@ def test_dmp_sources(tmp_path):
         maps = client.post("/populate/DMP_ESP_SRF", json={"code_tag": code.tag})
         assert maps.is_success, maps.text
         ids = maps.json()["ids"]["succeeded"]
-        # The pending rank-five job already defines six cumulative map requests.
+        # Six cumulative cutoffs share one pending evaluation.
         rows = [db.get(DMP_ESP_SRF, i) for i in ids]
         waiting = [row for row in rows if row.distributed_multipoles_id == key]
-        assert len(rows) == 8
-        assert sorted(row.rank_mask for row in waiting) == [1, 3, 7, 15, 31, 63]
+        assert len(rows) == 3
+        assert len(waiting) == 1 and waiting[0].rank_masks == (1, 3, 7, 15, 31, 63)
         assert all(row.status == RecordStatus.waiting_for_parent for row in waiting)
         assert {row.distributed_multipoles_id for row in rows if row.status == RecordStatus.pending} == {None, result.id}
 

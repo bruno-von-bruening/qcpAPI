@@ -1,3 +1,24 @@
+# v0.4.1 (unreleased)
+
+- Run all cumulative ESP cutoffs and the molecular sum together. Store one run summary per source and surface with separate statistics per cutoff.
+- Use qcp_dens for signed ESP differences, sharing temporary NPZ maps. Standalone molecular inputs and additional centers remain available separately.
+- Store optional Psi4 GRAC energies in WFN_DATA. Earlier calculations keep their original data.
+- Drain workers and back up the offline database. Preview with `qcp_api schema_update --file data.db`, then repeat with `--apply --force`. Query multipolar statistics by `evaluation_id` after migrating.
+
+## Proposed annotated tags
+
+| Repository and tag | Message |
+|---|---|
+| qcp_orm v0.6.1 | Link multiple ESP cutoffs to each evaluation and store GRAC energies by wave function. |
+| qcp_density_operations v0.6.1 | Reuse tiled rank sums in MUL_ESP and compare trials on one mesh with ESP_DIFF. |
+| run_psi4 v0.4.1 | Report the computed GRAC shift, IP and uncorrected HOMO energy in Hartree. |
+| qcpAPI v0.4.1 | Group ESP evaluations and comparisons by source, preserve single-cutoff history and record GRAC results. |
+
+# v0.4.0
+
+- Add stored molecular moments from distributed sources, temporary NPZ maps and the eval_mupo_esp client workflow.
+- Report progress for multiple tables and reuse checkpoints in parallel workflow tests.
+
 # v0.3.6 Compact GDMA output
 
 - Restore omitted transverse coordinates from the checkpoint for linear GDMA sites.

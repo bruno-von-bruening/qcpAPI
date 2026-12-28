@@ -12,7 +12,7 @@ try:
         Group, Group_to_Group, Compound_to_Group,
         #
         Wave_Function, Wave_Function_Run_Files, Wave_Function_Run_Summary,
-        FCHK_File,
+        FCHK_File, WFN_DATA,
         #
         ElectrostaticPartitioning, ElectrostaticPartitioning_Run_Files, ElectrostaticPartitioning_Run_Summary,
         ISA_Weights, Distributed_Multipoles, MOM_File,

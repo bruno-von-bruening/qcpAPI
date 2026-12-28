@@ -28,7 +28,10 @@ def expand_surface_workflow(parser, args):
         parser.error(f"Select --surface-id ID [ID ...] or --surface-id all for {name}")
     args.property_chain = SURFACE_WORKFLOWS[name].copy()
     if name == "eval_mupo_esp":
-        return {"client": {"output": {"store_map": False}}}
+        # This workflow exchanges trial maps through scratch only, regardless of YAML defaults.
+        if args.store_map:
+            parser.error("eval_mupo_esp stores statistics only. Use individual table commands to store maps.")
+        args.store_map = False
 
 
 def lead_selection(parser, prop_chain, raw_filters, method):
@@ -84,7 +87,7 @@ def client_parser():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--resume-batch", help="Submit the completed results in an interrupted upload queue")
     action.add_argument("--property", "-p", dest="property_chain", nargs="+",
-        help="Use eval_mupo_esp to compare distributed and molecular ESPs with density ESPs and keep statistics by default. "
+        help="Use eval_mupo_esp to compare distributed and molecular ESPs with density ESPs and keep statistics only. "
              "Use density_eval to share samples across queued fits, DMP, KLD and grid ESP maps. Use part for automatic follow-ups, stockholder to exclude GDMA, part_nokld for the native fit alone. For surface maps, e.g. "
              "-p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF. Append kld to use the ESP integration grid.",
     )

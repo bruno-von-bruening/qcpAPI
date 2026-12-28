@@ -116,14 +116,14 @@ records:
 records:
   - partitioning_id: inherit_all
     surface_id: inherit_all
-    # rank_mask: 63  # All ranks 0–5. Omit for every available cumulative cutoff.
+    # rank_mask: 63  # One map through rank 5. Omit for all cutoffs plus the stored molecular sum.
 """,
             tables.MOL_ESP_SRF: """# Include Psi4 moments and one molecular sum per distributed result.
 # To select one distributed calculation, replace molecular_multipoles_id with distributed_multipoles_id.
 records:
   - surface_id: inherit_all
     molecular_multipoles_id: inherit_all
-    # rank_mask: 7  # Through quadrupoles. Omit for every available cumulative cutoff.
+    # rank_mask: 7  # One map through quadrupoles. Omit for one job covering all available cutoffs.
     # The default is the nuclear centre of charge. To override it, supply three coordinates in bohr.
     # expansion_center: [0.0, 0.0, 0.0]
 """,

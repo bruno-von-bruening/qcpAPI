@@ -3,7 +3,7 @@ from . import *
 from ..psi4.run_psi4_base import run_psi4_base, job_opts
 # from ..psi4.run_psi4_help import open_storage_file
 from qcp_objects.objects.properties import polarizability_tensor, MolecularMultipoleMoments
-from ..psi4.run_psi4_help import open_storage_file, get_fchk_file, get_from_storage, get_code_entry
+from ..psi4.run_psi4_help import open_storage_file, get_fchk_file, get_from_storage, get_code_entry, wave_function_data
 from orm_import.database_declaration import (
     Molecular_Multipoles,
     Molecular_Polarizability,
@@ -107,6 +107,7 @@ def compute_polarizability_psi4(
             center=get_center_from_storage(storage_file)
             tracker, di=get_fchk_file(tracker,storage_file, id=wfn_record.id)
             files_for_entries.update( **di )
+            sub_entries.update(wave_function_data(get_from_storage(storage_file, "results"), wfn_record.id))
             
             if record.approach == record.allowed_approaches.linear_response.value:
                 key="MolPol_LinRsp"

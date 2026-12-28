@@ -13,8 +13,8 @@ def get_camcasp_path():
 
 # All surface operations run in the registered qcp_dens environment.
 DENSITY_COMMANDS = {"iso_density_surface": "ISODENS_SURF", "density_esp": "ESP", "multipolar_esp": "MUL_ESP",
-                    "molecular_esp": "MUL_ESP"}
-DENSITY_OPERATIONS = {*DENSITY_COMMANDS, "esp_comparison"}
+                    "molecular_esp": "MUL_ESP", "esp_comparison": "ESP_DIFF"}
+DENSITY_OPERATIONS = set(DENSITY_COMMANDS)
 
 # Population uses the first worker by default.
 PROPERTY_WORKERS = {
@@ -52,15 +52,9 @@ def worker_commands(config, tags):
     commands = {name: configured_command(entry) for name, entry in entries.items()}
     resolved = {tag: commands[name] for tag, name in producers.items()}
 
-    # Comparisons use the bundled script with the density environment's Python.
+    # A comparison may need to replay an earlier statistics-only trial.
     if "esp_comparison" in resolved:
-        from run_routines.surfaces import run_espcmp
-
         resolved[Producer.DENSITY] = commands[Producer.DENSITY]
-        script = Path(run_espcmp.__file__).resolve()
-        if not script.is_file():
-            raise FileNotFoundError(script)
-        resolved["esp_comparison"] = (commands[Producer.DENSITY][0], str(script))
     return resolved
 
 

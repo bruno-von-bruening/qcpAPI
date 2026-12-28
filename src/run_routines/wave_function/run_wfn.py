@@ -7,7 +7,7 @@ from qcp_objects.objects.properties import MolecularMultipoleMoments
 from orm_import.database_declaration import Molecular_Multipoles
 
 from ..psi4.run_psi4_base import job_opts, run_psi4_base
-from ..psi4.run_psi4_help import get_fchk_file, get_from_storage
+from ..psi4.run_psi4_help import get_fchk_file, get_from_storage, wave_function_data
 
 
 def density_multipoles(results, wave_function_id):
@@ -53,7 +53,7 @@ def compute_wave_function(
             if not isfinite(energy):
                 raise ValueError(f"Invalid single-point energy in {storage_file}: {energy}")
             tracker, files_for_entries = get_fchk_file(tracker, storage_file, id=record.id)
-            sub_entries = density_multipoles(stored, record.id)
+            sub_entries = density_multipoles(stored, record.id) | wave_function_data(stored, record.id)
             record.energy = energy
     except Exception as ex:
         tracker.add_error(f"Could not complete wave-function calculation: {ex}")

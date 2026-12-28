@@ -2,10 +2,20 @@ from shlex import join
 
 from . import *
 from qcp_objects.objects.properties import geometry
-from orm_import.database_declaration import FCHK_File
+from orm_import.database_declaration import FCHK_File, WFN_DATA
 from .psi4_helper import job_opts
 from util.code_version import register_code_version
 from run_routines.worker_config import worker_example, edit_config
+
+
+def wave_function_data(results, wave_function_id):
+    # Keep only energies reported by Psi4, including a zero shift.
+    values = {key: results[key] for key in ("IP", "HOMO", "AC_SHIFT") if results.get(key) is not None}
+    if not values:
+        return {}
+    data = WFN_DATA.model_validate(dict(wave_function_id=wave_function_id, **values))
+    return {WFN_DATA.__name__: data}
+
 
 # make config
 def config_base(
@@ -62,7 +72,6 @@ def config_base(
         method=dict(
             **( dict(dft_opts=dft_opts.model_dump()) if dft_opts else {} ),
             **( dict(convergence=convergence.model_dump()) if convergence else {} ),
-            method=method,
             method_tag=method,
             basis_set=basis,
             scf_type=scf_type,
@@ -133,6 +142,8 @@ def compute_core(
 
     # Prepare the input using the requested method and worker resources.
     template = worker_example([python_exc, psi4_script, job_tag.value], "run_psi4_config.yaml", jobtag=job_tag.value)
+    # Let run_psi4 derive the functional and corrections from the full method tag.
+    template["method"].pop("method")
     config = config_base(tracker, geom, record)
     if max_iter is not None:
         config["method"].setdefault("convergence", {})["maxiter"] = max_iter

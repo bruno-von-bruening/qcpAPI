@@ -17,7 +17,8 @@ def surface_files(row, parents):
         yield FCHK_File, row.wave_function_id
     elif isinstance(row, (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
         yield DNS_ESP_SRF_File, row.rho_map_id
-        if DMP_ESP_SRF.__name__ in parents or MOL_ESP_SRF.__name__ in parents:
+        if DMP_ESP_SRF_File.__name__ not in parents and MOL_ESP_SRF_File.__name__ not in parents and (
+                DMP_ESP_SRF.__name__ in parents or MOL_ESP_SRF.__name__ in parents):
             # A registry link or the supplied trial recipe replaces the download.
             return
         if isinstance(row, DMP_vs_DNS_ESP_SRF):

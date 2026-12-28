@@ -8,7 +8,33 @@ from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_esp
 from orm_import.result_provenance import record_result_version
 from server_internal.summed_multipoles import refresh_sums
 from orm_import.qcAPI_database import File_Model
-from orm_import.database_declaration import KLD, Molecular_Multipoles, Distributed_Multipoles
+from orm_import.database_declaration import (
+    KLD, Molecular_Multipoles, Distributed_Multipoles, Molecular_Polarizability, Wave_Function, WFN_DATA,
+    DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF,
+)
+from util.esp_series import selections, stats_identity, trial_for
+
+
+RANKED = (DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)
+
+
+def validated_statistics(session, producer, key, children):
+    # Validate the full set before writing any cutoff. Client IDs never select an existing statistic.
+    name = producer.__name__ + "_Stats"
+    model = get_object_for_tag(name)
+    trial = trial_for(session.get(producer, key))
+    expected = [stats_identity(trial, key, *pair) for pair in selections(trial)]
+    values = children.get(name)
+    if not isinstance(values, list):
+        values = [values]
+    if len(values) != len(expected):
+        raise ValueError(f"Incomplete statistics for {name} {key}")
+    rows = []
+    for fields, identity in zip(values, expected, strict=True):
+        if not fields or fields.get("id") is not None or any(fields.get(k) != v for k, v in identity.items()):
+            raise ValueError(f"Unexpected statistics for {name} {key}")
+        rows.append(model.model_validate(fields).model_dump())
+    return {**children, name: rows}
 
 
 
@@ -36,7 +62,7 @@ def link_side_result_archive(session, record, producer, producer_id):
 
 
 @val_call
-def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: str, sub_entries=None):
+def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: str, sub_entries=None, stats_only=False):
     successful_run = entry["status"] == RecordStatus.succeeded
     producer = get_object_for_tag(property)
     producer_id = entry[get_primary_key_name(producer)]
@@ -131,6 +157,12 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
         try:
             for k,v in sub_entries.items():
                 the_model=get_object_for_tag(k)
+                if the_model is WFN_DATA:
+                    parent = {Wave_Function: producer_id, Molecular_Polarizability: entry.get("wfn_id")}.get(producer)
+                    data = WFN_DATA.model_validate(v)
+                    if not successful_run or data.wave_function_id != parent:
+                        raise ValueError("Invalid WFN_DATA parent")
+                    v = data.model_dump()
                 tracker=fill(tracker, the_model, v, lead=False)
         except Exception as ex: my_exception(f"Problem in filling sub_entries:",ex)
 
@@ -140,6 +172,8 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
     try:
         UNIQUE_NAME=get_unique_tag(property)
         warnings=[]
+        if producer in RANKED and successful_run:
+            sub_entries = validated_statistics(session, producer, producer_id, sub_entries or {})
         if UNIQUE_NAME==NAME_PART:
             the_model=get_object_for_tag(UNIQUE_NAME)
             # Failed calculations can still supply a summary of warnings and errors.
@@ -187,6 +221,14 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
             tracker=fill(tracker, the_model, entry)
         else:
             raise Exception(f"Unkown property \'{UNIQUE_NAME}\'")
+        # A statistics-only rerun must not expose the previous calculation's map.
+        if successful_run and stats_only and producer in RANKED:
+            if not sub_entries or producer.__name__ + "_Stats" not in sub_entries:
+                raise ValueError("Missing surface statistics")
+            previous = session.get(get_object_for_tag(producer.__name__ + "_File"), producer_id)
+            if previous is not None:
+                session.delete(previous)
+
         # Publish the lead result, summary, side archive links and worker release together.
         session.commit()
         return tracker
@@ -258,7 +300,8 @@ def add_upload_functions(app, SessionDep,
             # Serialize ownership checks and the result update with concurrent claims.
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             tracker=wrapper_gen_fill(entry, session, worker_id, property, tracker,
-                                     request.app.state.version_key, sub_entries=sub_entries)
+                                     request.app.state.version_key, sub_entries=sub_entries,
+                                     stats_only=data.get("stats_only") is True)
 
             return tracker.dump()
         #except HTTPException as ex:

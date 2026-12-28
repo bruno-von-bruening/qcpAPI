@@ -18,6 +18,7 @@ from orm_import.database_declaration import (
 from util.camcasp import camcasp_settings, check_dma_grid, default_camcasp_grid
 from server_internal.dependencies import track_insertions
 from server_internal.summed_multipoles import store_sum
+from util.esp_series import selections, trial_for
 from .util import population_summary
 
 
@@ -371,25 +372,20 @@ def esp_map_parents(session, model, code_tag, ids, *, molecular_ids=None):
             query = query.where(molecular.distributed_multipoles_id.is_(None))
         jobs = [dict(surface_id=surf, molecular_multipoles_id=key, code_tag=code_tag)
                 for surf, key in session.exec(query)]
-        if molecular_ids is not None:
-            return jobs
+        # The default distributed evaluation already includes its nuclear-center sum.
+        return jobs
 
-    # Default molecular maps use one center per DMP source, including queued jobs.
+    # Each distributed source owns one evaluation per surface.
     moments = Distributed_Multipoles
     pairs = select(mesh.c.id, moments.id, moments.partitioning_id).join(
         moments, moments.wave_function_id == mesh.c.wave_function_id
     )
-    if model is DMP_ESP_SRF:
-        return [dict(surface_id=surf, distributed_multipoles_id=key, partitioning_id=part, code_tag=code_tag)
-                for surf, key, part in session.exec(pairs)]
-
-    jobs.extend(dict(surface_id=surf, distributed_multipoles_id=key, code_tag=code_tag)
-                for surf, key, _ in session.exec(pairs))
-    return jobs
+    return [dict(surface_id=surf, distributed_multipoles_id=key, partitioning_id=part, code_tag=code_tag)
+            for surf, key, part in session.exec(pairs)]
 
 
 def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None,
-                     cross_grids=None):
+                     cross_grids=None, series_only=False):
     """Generate jobs from the eligible parents, inside the population transaction."""
 
     # Placeholder wave functions are never scheduled for checkpoint production.
@@ -459,6 +455,8 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         pairs = select(trial.id, DNS_ESP_SRF.id, DNS_ESP_SRF.surface_id).join(
             DNS_ESP_SRF, DNS_ESP_SRF.surface_id == trial.surface_id
         )
+        if series_only:
+            pairs = pairs.where(trial.series.is_(True))
         if ids != "all":
             pairs = pairs.where(DNS_ESP_SRF.surface_id.in_(ids))
         return [{field: trial_id, "rho_map_id": rho, "surface_id": surf, "code_tag": code_tag}
@@ -469,6 +467,9 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
 def expand_parent_inputs(session, model, records, defaults):
     """Yield each compatible input and whether it was selected automatically."""
     if defaults:
+        # A grouped workflow must not create one extra comparison per historical cutoff.
+        if model in (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF):
+            defaults = dict(defaults, series_only=True)
         for record in crossing_parents(session, model, **defaults):
             yield record, True
         return
@@ -525,8 +526,15 @@ def expand_parent_inputs(session, model, records, defaults):
         if model is MOL_ESP_SRF:
             if {"molecular_multipoles_id", "distributed_multipoles_id"} <= selectors.keys():
                 raise ValueError("Choose one source of molecular moments")
-            candidates = esp_map_parents(session, model, options.get("code_tag"), allowed.get("surface_id") or "all",
-                                         molecular_ids=allowed.pop("molecular_multipoles_id", None))
+            surfaces = allowed.get("surface_id") or "all"
+            if "distributed_multipoles_id" in selectors:
+                # An explicit center can be requested before its sum exists.
+                candidates = esp_map_parents(session, DMP_ESP_SRF, options.get("code_tag"), surfaces)
+                for candidate in candidates:
+                    candidate.pop("partitioning_id")
+            else:
+                candidates = esp_map_parents(session, model, options.get("code_tag"), surfaces,
+                                             molecular_ids=allowed.pop("molecular_multipoles_id", None))
         else:
             candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"),
                                           cross_grids=cross_grids)
@@ -569,21 +577,36 @@ def job_already_present(session, model, row, key, force):
 
 
 def resolved_inputs(session, model, records):
-    """Validate the inputs and expand any cumulative ESP requests."""
+    """Keep cumulative cutoffs together. Explicit rank masks still select a single map."""
     for record, _ in records:
         if not isinstance(record, dict):
             raise ValueError("Each record must be an object")
         inputs = surface_job_inputs(session, model, record)
 
-        # Expand a default ESP job once per available cumulative rank.
-        if model not in (DMP_ESP_SRF, MOL_ESP_SRF) or record.keys() & {"rank_mask", "ranks"}:
-            yield inputs
-            continue
+        if model in (DMP_ESP_SRF, MOL_ESP_SRF):
+            # A cumulative series must never silently fill in a caller's omitted ranks.
+            explicit = bool(record.keys() & {"rank_mask", "ranks"})
+            if inputs.setdefault("series", not explicit) and explicit:
+                raise ValueError("Omit ranks and rank_mask to request a cumulative ESP series")
+            if inputs["series"] and model is DMP_ESP_SRF:
+                parent = session.get(ElectrostaticPartitioning, inputs["partitioning_id"])
+                key = inputs.get("distributed_multipoles_id")
+                source = session.get(Distributed_Multipoles, key) if key else parent.distributed_multipoles
+                if source is None:
+                    raise ValueError("Grouped ESP requires a registered distributed source")
+                store_sum(session, source, source.wave_function.conformation.center_of_nuclear_charge())
+        yield inputs
 
-        available = inputs["rank_mask"]
-        for rank in range(available.bit_length()):
-            if available & (1 << rank):
-                yield {**inputs, "rank_mask": available & ((1 << (rank + 1)) - 1)}
+
+def repair_rank_series(model, row, tag):
+    # A reset or manual deletion can leave a completed series without all of its statistics.
+    if model not in (DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF):
+        return
+    if row.status != RecordStatus.succeeded or row.code_tag != tag:
+        return
+    trial = trial_for(row)
+    if trial.series and len(row.statistics) != len(selections(trial)):
+        row.status = RecordStatus.pending
 
 
 def queue_fit_klds(session, fits, tag, force):
@@ -660,6 +683,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
                 created.append(getattr(row, id_field))
             else:
                 existing.append(getattr(match, id_field))
+                repair_rank_series(model, match, values.get("code_tag"))
 
             # Include reused fits so repeating population can backfill missing KLD rows.
             if model is ElectrostaticPartitioning and kld_code_tag and row.family == PartitionFamily.STOCKHOLDER:

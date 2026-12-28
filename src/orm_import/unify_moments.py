@@ -84,8 +84,8 @@ def restore_molecular_sources(connection, migrations):
                                ((keys[key, tuple(json.loads(center))], row_id) for row_id, key, center in rows))
         connection.execute("""
             INSERT INTO mol_esp_srf (status,timestamp,side_result_from,id,code_tag,surface_id,
-                                     rank_mask,molecular_multipoles_id,expansion_center)
+                                     rank_mask,molecular_multipoles_id,expansion_center,series)
             SELECT status,timestamp,side_result_from,id,code_tag,surface_id,
-                   rank_mask,molecular_multipoles_id,expansion_center FROM temp.saved_mol_esp_srf
+                   rank_mask,molecular_multipoles_id,expansion_center,0 FROM temp.saved_mol_esp_srf
         """)
         connection.execute("DROP TABLE temp.saved_mol_esp_srf")

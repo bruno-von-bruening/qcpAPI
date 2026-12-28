@@ -76,9 +76,6 @@ def reserve_jobs(session, rows, host):
             checkpoint = session.get(FCHK_File, row.wave_function_id)
             if checkpoint:
                 data.sub_entries["FCHK_File"] = checkpoint
-        if isinstance(row, DMP_ESP_SRF) and row.distributed_multipoles_id is not None:
-            source = session.get(Distributed_Multipoles, row.distributed_multipoles_id)
-            data.sub_entries["Distributed_Multipoles"] = source
         jobs.append(data.model_dump())
     session.commit()
     return jobs
@@ -141,7 +138,7 @@ def submit_one(session, version, item, files):
             output = None
         if model is not ISD_SRF:
             allowed.add(name + "_Stats")
-            if children[name + "_Stats"]["id"] != key:
+            if model is DNS_ESP_SRF and children[name + "_Stats"]["id"] != key:
                 raise ValueError("Invalid surface statistics")
     elif model is ElectrostaticPartitioning:
         allowed.update(("Distributed_Multipoles", "ISA_Weights"))
@@ -152,8 +149,10 @@ def submit_one(session, version, item, files):
         if model is Molecular_Polarizability:
             allowed.update(("Wave_Function", "Molecular_Polarizability"))
             output_id = row.wfn_id
-        if success and len(files) == 2:
-            output = "FCHK_File"
+        if success:
+            allowed.add("WFN_DATA")
+            if len(files) == 2:
+                output = "FCHK_File"
     if set(children) - allowed or len(files) != 1 + int(output is not None):
         raise ValueError(f"Unexpected outputs for {name} row {key}")
 
@@ -161,7 +160,8 @@ def submit_one(session, version, item, files):
     session.merge(files[0].publish(get_object_for_tag(name + "_Run_Files"), key))
     if output:
         session.merge(files[1].publish(get_object_for_tag(output), output_id))
-    wrapper_gen_fill(entry, session, item["worker_id"], name, track_http_request(), version, sub_entries=children)
+    wrapper_gen_fill(entry, session, item["worker_id"], name, track_http_request(), version, sub_entries=children,
+                     stats_only=data.get("stats_only") is True)
 
 
 def stream_inputs(paths):

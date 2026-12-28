@@ -233,6 +233,9 @@ def legacy_moment_database(tmp_path, split):
             db.execute("""INSERT INTO distributed_multipoles VALUES
                 ('Stone',1,'BOHR','SPHERICAL','[0]','[[0]]',8,NULL,9,7,?,1,'He','[[0,0,0]]','BOHR')""", (grid_id,))
             db.execute("INSERT INTO dmp_calculation_run_files VALUES ('host','root','sub','job.tar.xz',1,'KB',1)")
+            from orm_import.pre_series import PRE_SERIES
+            db.execute("DROP TABLE dmp_esp_srf")
+            db.execute(PRE_SERIES["dmp_esp_srf"])
             db.execute("INSERT INTO dmp_esp_srf VALUES (1,123,'none',5,?,4,1,9,7)", (tag,))
         else:
             db.execute(PRE_DMP["distributed_multipoles"])

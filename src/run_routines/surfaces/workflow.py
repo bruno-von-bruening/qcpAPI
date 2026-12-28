@@ -10,15 +10,15 @@ from qcp_global_utils.environment.file_handling import load_json_or_yaml
 from qcp_global_utils.shell_processes.execution import run_shell_command
 
 from orm_import.database_declaration import (
-    DMP_ESP_SRF, DMP_ESP_SRF_Stats, DMP_ESP_SRF_File, DMP_vs_DNS_ESP_SRF, DMP_vs_DNS_ESP_SRF_File,
-    DMP_vs_DNS_ESP_SRF_Stats, ISD_SRF, ISD_SRF_File, MOM_File, DNS_ESP_SRF, DNS_ESP_SRF_Stats,
+    DMP_ESP_SRF, DMP_ESP_SRF_Stats, DMP_ESP_SRF_File, ISD_SRF, ISD_SRF_File, MOM_File, DNS_ESP_SRF, DNS_ESP_SRF_Stats,
     DNS_ESP_SRF_File, FCHK_File, Distributed_Multipoles, Molecular_Multipoles,
-    MOL_ESP_SRF, MOL_ESP_SRF_File, MOL_ESP_SRF_Stats, MOL_vs_DNS_ESP_SRF,
-    MOL_vs_DNS_ESP_SRF_File, MOL_vs_DNS_ESP_SRF_Stats, Wave_Function, Conformation, Compound,
+    MOL_ESP_SRF, MOL_ESP_SRF_File, MOL_ESP_SRF_Stats,
+    Wave_Function, Conformation, Compound,
 )
 from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.data_passing import job_results, my_run_data
 from run_routines.resource_usage import resource_summary
+from run_routines.surfaces.run_espcmp import COMPARISONS, SurfaceTask
 from run_routines.worker_config import density_config
 from util.producers import Producer
 
@@ -120,27 +120,27 @@ def density_map(record, command, registry, settings, directory):
     return map_result(record, path, DNS_ESP_SRF_File, DNS_ESP_SRF_Stats, fields)
 
 
-def multipole_map(record, command, registry, settings, directory):
-    # A YAML list preserves nonconsecutive ranks in the dispatcher configuration.
-    ranks = [rank for rank in range(record.rank_mask.bit_length()) if record.rank_mask & (1 << rank)]
-    if DMP_ESP_SRF.mask_for_ranks(ranks) != record.rank_mask:
-        raise ValueError(f"Invalid multipole rank mask {record.rank_mask}")
-    mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
+def distributed_input(record, registry, directory):
     if record.distributed_multipoles_id is None:
         moments = registry.surface_input(MOM_File, record.partitioning_id, directory)
     else:
         source = registry.resolve(Distributed_Multipoles, record.distributed_multipoles_id)
         moments = directory / "recomputed.mom"
         source.to_object().write_orient_moment_file(str(moments), decimal_places=17)
-    path, fields = run_multipole_worker(record, command, registry, directory, "multipolar", ranks, mesh, moments)
-    return map_result(record, path, DMP_ESP_SRF_File, DMP_ESP_SRF_Stats, fields)
+    return moments, None
 
 
-def run_multipole_worker(record, command, registry, directory, stem, ranks, mesh, moments, center=None):
+def multipole_map(record, command, registry, settings, directory):
+    # The single-map path also handles nonconsecutive ranks and replay after a registry expired.
+    ranks = [rank for rank in range(record.rank_mask.bit_length()) if record.rank_mask & (1 << rank)]
+    if DMP_ESP_SRF.mask_for_ranks(ranks) != record.rank_mask:
+        raise ValueError(f"Invalid multipole rank mask {record.rank_mask}")
+    prepare, stem, output, stats = MAPS[type(record)]
+    moments, center = prepare(record, registry, directory)
+    mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
     temporary = type(record) in registry.trial_sources
     write = registry.store_map or temporary
     path = registry.surface_output(directory, stem, temporary=temporary)
-
 
     # Only an untranslated source needs an expansion center in the worker.
     targets = {"multipoles": str(moments), "grid": str(mesh), "ranks": ranks}
@@ -153,12 +153,11 @@ def run_multipole_worker(record, command, registry, directory, stem, ranks, mesh
 
     # Read the statistics object named by this job's result manifest.
     fields = load_json_or_yaml(str(directory / surface_report(directory)["files"]["statistics"]))
-    return path if write else None, fields
+    return map_result(record, path if write else None, output, stats, fields)
 
 
-def molecular_map(record, command, registry, settings, directory):
+def molecular_input(record, registry, directory):
     # Serialize the source at its full precision, including its actual expansion sites.
-    ranks = [rank for rank in range(record.rank_mask.bit_length()) if record.rank_mask & (1 << rank)]
     center = record.expansion_center
     source = registry.resolve(Molecular_Multipoles, record.molecular_multipoles_id).validated()
     if source.evaluated_through == Molecular_Multipoles.eval_kind.distributed:
@@ -175,10 +174,13 @@ def molecular_map(record, command, registry, settings, directory):
     # Evaluate at the original mesh vertices with the registered qcp_dens producer.
     inputs = directory / "moments.json"
     inputs.write_text(json.dumps(request, allow_nan=False))
-    mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
-    path, fields = run_multipole_worker(record, command, registry, directory, "molecular", ranks, mesh,
-                                        inputs, center)
-    return map_result(record, path, MOL_ESP_SRF_File, MOL_ESP_SRF_Stats, fields)
+    return inputs, center
+
+
+MAPS = {
+    DMP_ESP_SRF: (distributed_input, "multipolar", DMP_ESP_SRF_File, DMP_ESP_SRF_Stats),
+    MOL_ESP_SRF: (molecular_input, "molecular", MOL_ESP_SRF_File, MOL_ESP_SRF_Stats),
+}
 
 
 def trial_input(model, key, file_model, registry, directory):
@@ -198,33 +200,16 @@ def trial_input(model, key, file_model, registry, directory):
     return Path(files[file_model.__name__])
 
 
-def difference_map(record, command, registry, settings, directory):
-    # Pass the multipolar potential as the trial and the density potential as the reference.
-    if isinstance(record, MOL_vs_DNS_ESP_SRF):
-        trial = trial_input(MOL_ESP_SRF, record.mol_map_id, MOL_ESP_SRF_File, registry, directory)
-        output, stats = MOL_vs_DNS_ESP_SRF_File, MOL_vs_DNS_ESP_SRF_Stats
-    else:
-        trial = trial_input(DMP_ESP_SRF, record.dmp_map_id, DMP_ESP_SRF_File, registry, directory)
-        output, stats = DMP_vs_DNS_ESP_SRF_File, DMP_vs_DNS_ESP_SRF_Stats
-    reference = registry.surface_input(DNS_ESP_SRF_File, record.rho_map_id, directory)
-    mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
-    path = registry.surface_output(directory, "difference")
-    statistics = directory / "difference_statistics.json"
-    arguments = ["--surface", mesh, "--trial", trial, "--ref", reference, "--statistics", statistics]
-    if registry.store_map:
-        arguments.extend(["-o", path])
-    run_command(command, arguments)
-
-    # Read statistics computed with the verified surface in the density environment.
-    fields = load_json_or_yaml(str(statistics))
-    return map_result(record, path if registry.store_map else None, output, stats, fields)
-
-
 def map_result(record, path, file_model, stats_model, fields):
     # Attach the measured fields to the same row as the compressed values.
     if "avr" in fields:
         fields.setdefault("mean", fields.pop("avr"))
-    stats = stats_model.model_validate({"id": record.id, **fields})
+    if isinstance(record, DNS_ESP_SRF):
+        identity = {"id": record.id}
+    else:
+        from util.esp_series import stats_identity
+        identity = stats_identity(record, record.id, False, record.rank_mask)
+    stats = stats_model.model_validate({**identity, **fields})
     files = {file_model.__name__: str(path)} if path else {}
     return files, {stats_model.__name__: stats}
 
@@ -232,10 +217,8 @@ def map_result(record, path, file_model, stats_model, fields):
 SURFACE_WORKERS = {
     ISD_SRF: surface,
     DNS_ESP_SRF: density_map,
-    DMP_ESP_SRF: multipole_map,
-    MOL_ESP_SRF: molecular_map,
-    DMP_vs_DNS_ESP_SRF: difference_map,
-    MOL_vs_DNS_ESP_SRF: difference_map,
+    **dict.fromkeys(MAPS, multipole_map),
+    **dict.fromkeys(COMPARISONS, SurfaceTask),
 }
 
 

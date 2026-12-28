@@ -23,9 +23,8 @@ conda env create -f install/run_envos/run_psi4_env.yml
 The `environment` section in `install/env_setup.yml` locates the executables used
 to identify producers in the qcpAPI `Code` table. Each entry names a Conda
 environment, a script and its `expected_version`. A bare script name resolves in
-that environment’s `bin/`. The qcp_dens dispatcher supplies `KLD`, `ISODENS_SURF`, `ESP`,
-and `MUL_ESP`. Single-centre molecular potentials and map comparisons use qcp_objects in the
-same environment.
+that environment’s `bin/`. The qcp_dens dispatcher supplies `KLD`, `DMP`,
+`ISODENS_SURF`, `ESP`, `MUL_ESP` and `ESP_DIFF`.
 Each producer must support `--version`. A `name version` response supplies both
 fields for the Code table. A bare version uses the executable filename without
 its extension as the producer name.
@@ -751,25 +750,44 @@ longer chain above to generate missing density maps too.
 ### ESP output and temporary maps
 
 Use matching local builds of qcpAPI, qcp_dens, qcp_objects and qcp_global_utils
-for these output settings. Each calculation starts its own worker, records its
-own timings and uploads its own results. The batch shares the mesh and the
-reference ESP. It decodes downloaded inputs once into local NPZ arrays.
+for these output settings. The density worker must support `MUL_ESP` batches
+and `ESP_DIFF`. Each database row retains its own status, timings and statistics.
+Downloaded inputs are decoded once into temporary NPZ arrays in the client registry.
 
 ```bash
 # Compare distributed and molecular moments with an existing reference ESP.
 qcp_api client -c config.yaml -p eval_mupo_esp --surface-id 219 --batch-size 10 --num-subworkers 2
 
-# Keep portable trial and difference maps as well as statistics.
-qcp_api client -c config.yaml -p eval_mupo_esp --surface-id 220 --store-map
+# An explicitly populated single-mask job can keep its portable map.
+qcp_api client -c config.yaml -p espdmp --record-id 220 --store-map
 
 # Compute statistics for individual distributed maps without writing their values.
 qcp_api client -c config.yaml -p espdmp --no-store-map
 ```
 
 `eval_mupo_esp` expands to `-p isosurf espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF`
-and defaults to statistics only for new trials and differences. Use multiple
+and always keeps only statistics for trials and differences. Use multiple
 mesh IDs or `--surface-id all` for all completed meshes. Run density ESP first.
 The aliases `multipolar_esp` and `espdmp` select just the distributed-map table.
+
+Each distributed source and mesh gets one job for all cumulative cutoffs,
+including the stored molecular sum at the center of nuclear charge.
+Standalone molecular moments from the wave function or finite fields get
+their own jobs. A comparison uses one such evaluation and one density map.
+Grouped jobs store only statistics and run diagnostics. Use an explicit
+single mask for a downloadable map.
+
+`--batch-size` limits both the number of surfaces sharing the registry and
+the number of evaluations claimed per table at once. Even a batch of one
+keeps every cutoff together. Within a batch, evaluations sharing a table
+and surface can share a `MUL_ESP` invocation. `ESP_DIFF` also groups by
+density reference. Separate groups can run on different subworkers.
+
+Each timing report includes the group's `evaluations`, `batch_size` (number
+of individual potentials), `batch_seconds` and
+`shared_seconds`, plus the row's incremental `map_seconds` or `comparison_seconds`.
+Group timings repeat across rows. Count them once per `batch_id`. After a successful
+statistics-only rerun, a previous map file is no longer linked to that row.
 
 ### Molecular moments summed from distributed sites
 
@@ -779,7 +797,7 @@ Every successful native or independent DMP calculation stores the sum at
 the center of nuclear charge. It includes all available ranks, including
 the monopole, and retains Cartesian traces when available.
 
-Each `MOL_ESP_SRF` row references a single `molecular_multipoles_id`.
+Each standalone `MOL_ESP_SRF` row references a single `molecular_multipoles_id`.
 Requesting another center in bohr during population adds one sum per
 distributed source at that center. All meshes and rank selections share
 it. For an unfinished source, the reserved row has an empty tensor and
@@ -801,8 +819,8 @@ qcp_api schema_update --file data.db --apply --force
 
 The server and client can share one YAML file. Put execution defaults in
 the optional `client` section. Explicit command-line switches override the
-file. Omitted values use the workflow defaults. For example, `eval_mupo_esp`
-keeps only statistics unless the file or `--store-map` requests maps.
+file. Omitted values use the workflow defaults. The `eval_mupo_esp` shortcut
+ignores a configured `store_map: true` and rejects an explicit `--store-map`.
 
 ```yaml
 # Add these keys alongside host, port and the server settings.
@@ -835,8 +853,8 @@ work directories. The client removes the registry after the batch, including
 on errors and with `--keep-workdir`. Statistics-only differences write no map.
 
 A later comparison can regenerate a trial from its moments, rank mask and
-expansion center with the matching qcp_dens version. A reset of a job that
-already has a downloadable file refreshes it to avoid serving stale values.
+expansion center with the matching qcp_dens version. A statistics-only
+rerun detaches any previous download to avoid serving stale values.
 
 To share the integration grid with DMP and KLD, populate `esprho` and finish the
 meshes before starting `density_eval` as shown above. Run `esp_cmp` after
@@ -896,7 +914,7 @@ to expire. Neither command deletes input files or committed results.
 
 ### Surface map sources
 
-Each follow-up uses the same surface and stores its own file, statistics and run summary. Each stage
+Each follow-up uses the same surface and stores its own statistics and run summary. Each stage
 also runs independently by selecting its table and pending record ID. For a molecular map, supply
 `molecular_multipoles_id` for any stored source. Population also accepts
 `distributed_multipoles_id` to select the sum at the nuclear center of charge.
@@ -907,10 +925,24 @@ The API requests `settings.lmax: 5` for new Horton MBIS, LISA and GISA partition
 setting in the partitioning identity. To populate rank five for an older rank-four fit, submit
 the original partitioning inputs with `lmax: 5` in `settings`. An explicit `lmax: 4` still
 requests rank four. A rank-five MOM file stores 36 spherical coefficients per site.
-Omitting `rank_mask` creates one cumulative map per recorded rank up to five. A source with
+Omitting `rank_mask` creates a single job with `series=true` through the highest recorded rank up to five. A source with
 ranks 0–5 gives masks 1, 3, 7, 15, 31 and 63. Use `rank_mask: max` to request just the highest available cutoff. An integer mask requests
 a single map and must select at least one available rank. For example,
 `rank_mask: 63` uses ranks 0–5 and `rank_mask: 32` uses only the 32-pole contribution.
+
+Query the four multipolar `_Stats` tables by `evaluation_id`. Each row has a
+separate primary key and a `rank_mask`. On the distributed tables,
+`molecular=false` selects the site expansion and `molecular=true` selects
+the sum. A rank-five distributed job produces 12 rows, and its comparison
+produces another 12. The reference `DNS_ESP_SRF_Stats` still uses the map ID.
+
+The migration preserves historical single-mask jobs, statistics IDs, run
+summaries and file links. Automatic population creates new grouped jobs
+alongside them. To compare a historical individual map, explicitly select
+its trial ID. New calculations reporting GRAC energies store `IP`, the
+uncorrected `HOMO` and `AC_SHIFT` in Hartree in `WFN_DATA`, keyed by
+`wave_function_id`. Existing checkpoints are not retroactively assigned values.
+
 The mesh stores `weight_type` and dimensionless per-vertex weights that sum to one in
 `_weights[weight_type]`. `get_areas()` returns one area per triangle in squared mesh units.
 `vertix_area_part(i)` returns one third of the summed areas of the triangles incident on vertex
@@ -918,8 +950,8 @@ The mesh stores `weight_type` and dimensionless per-vertex weights that sum to o
 surface area. For `explicit`, it normalizes the supplied weights. ESP means, RMS deviations and regional statistics
 use those weights. The minimum and maximum include every vertex, including vertices with
 zero weight. The weighted 95th percentile is the smallest deviation covering 95%
-of the relevant area. For density and multipolar ESP, qcpAPI imports the worker's statistics from the
-file under `results_supp/` named in `results.yml`. The schema upgrade from `avr` to `mean`
+of the relevant area. Grouped workers return one statistics record per
+potential in `results.yml`. The schema upgrade from `avr` to `mean`
 preserves historical values. Recompute older maps to obtain area-weighted summaries. Both comparison run routines compute
 the signed trial potential minus the density potential in kJ/mol and summarize those differences.
 

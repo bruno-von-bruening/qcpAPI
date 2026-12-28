@@ -514,6 +514,24 @@ def shared_esp(workflow):
     return workflow.completed
 
 
+class GracRun(HFWaveFunctionRun):
+    tag = "grac-wave-function"
+    method = "pbe0-grac"
+
+
+@pytest.mark.extended
+def test_grac_storage(workflow):
+    # Compare the committed values with the pre-correction energies reported by Psi4.
+    result = run_stage(GracRun(workflow))
+    data = get_record(workflow.address, "WFN_DATA", wave_function_id=result.id)
+    with open_run_archive(workflow.address, result.table, result.id) as (archive, root):
+        entry, = (m for m in archive if m.name.startswith(f"{root}/STORAGE_") and m.name.endswith(".yaml"))
+        report = yaml.safe_load(archive.extractfile(entry))
+    for field in ("IP", "HOMO", "AC_SHIFT"):
+        assert data[field] == pytest.approx(report["results"][field])
+    assert data["AC_SHIFT"] == pytest.approx(data["IP"] + data["HOMO"])
+
+
 def test_esp_difference(workflow, shared_esp):
     # Guard against accidentally expanding any stage across the other registered parents.
     surface_id = shared_esp[IsodensitySurfaceRun.tag].id
@@ -581,9 +599,10 @@ def test_surface_batches(workflow, shared_esp):
     options = ["--surface-id", str(surface.id), "--scratch-dir", str(workflow.config.parent / "scratch"), "--test"]
     run_grand_cli(workflow.config, "client", "esp_cmp", *options, "--batch-size", "4", "--num-subworkers", "2")
     maps = get_records(workflow.address, "DMP_ESP_SRF", surface_id=surface.id)
-    gdma = {row["rank_mask"]: row["id"] for row in maps if row["partitioning_id"] == trial.record["partitioning_id"]}
-    assert sorted(gdma) == [1, 3, 7, 15, 31, 63]
-    assert gdma[63] == trial.id
+    gdma = [row for row in maps if row["partitioning_id"] == trial.record["partitioning_id"]]
+    series, = [row for row in gdma if row["series"]]
+    assert [row["id"] for row in gdma if not row["series"]] == [trial.id]
+    assert series["rank_mask"] == 63
 
     # Replaying through the default client reuses both the maps and the differences.
     table = "DMP_vs_DNS_ESP_SRF"
@@ -593,6 +612,14 @@ def test_surface_batches(workflow, shared_esp):
     assert {row["dmp_map_id"] for row in before} == {row["id"] for row in maps}
     for row in before:
         assert row["status"] == RecordStatus.succeeded
+        if next(m for m in maps if m["id"] == row["dmp_map_id"])["series"]:
+            stats = get_records(workflow.address, table + "_Stats", evaluation_id=row["id"])
+            assert {s["molecular"] for s in stats} == {True, False}
+            if row["dmp_map_id"] == series["id"]:
+                full, = [s for s in stats if not s["molecular"] and s["rank_mask"] == 63]
+                assert full["rms"] == pytest.approx(get_record(workflow.address, table + "_Stats",
+                    evaluation_id=shared_esp[GDMADifferenceRun.tag].id)["rms"])
+            continue
         values = map_values(workflow.address, "DMP_ESP_SRF_File", row["dmp_map_id"], surface.mesh)
         delta = map_values(workflow.address, table + "_File", row["id"], surface.mesh)
         np.testing.assert_allclose(delta, values - reference.values, rtol=1e-6, atol=1e-8)
@@ -646,9 +673,22 @@ def test_fast_esp_storage(workflow, tmp_path):
     for table in ("DMP_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
         rows = get_records(address, table, surface_id=surface.id)
         assert rows and all(row["status"] == RecordStatus.succeeded for row in rows)
+        # One dispatcher call serves multiple cutoffs while each row keeps its own timings.
+        summaries = [get_record(address, f"{table}_Run_Summary", row["id"]) for row in rows]
+        timings = [json.loads(summary["timing_list"]) for summary in summaries]
+        assert any(timing["batch_size"] > 1 for timing in timings)
+        assert all(timing["batch_id"] for timing in timings)
+        field = "comparison_seconds" if "_vs_" in table else "map_seconds"
+        assert all(timing["batch_seconds"] >= timing[field] >= 0 for timing in timings)
         for row in rows:
+            assert row["code_tag"].startswith("qcp_density_operations@")
             assert not get_records(address, f"{table}_File", row["id"])
-            assert get_record(address, f"{table}_Stats", row["id"])
+            stats = get_records(address, f"{table}_Stats", evaluation_id=row["id"])
+            masks = {s["rank_mask"] for s in stats}
+            assert masks == {2 ** n - 1 for n in range(1, max(masks).bit_length() + 1)}
+            assert len(stats) == len(masks) * (2 if table.startswith("DMP") else 1)
+            if table.startswith("DMP"):
+                assert {s["molecular"] for s in stats} == {True, False}
             with open_run_archive(address, table, row["id"]) as (archive, root):
                 assert not any(name.endswith((".npz", ".json.xz")) for name in archive.getnames())
                 assert f"{root}/results_for_database.json" in archive.getnames()
@@ -656,10 +696,11 @@ def test_fast_esp_storage(workflow, tmp_path):
     # A new client has no registry links and must regenerate this trial from the recorded ranks.
     table = "DMP_vs_DNS_ESP_SRF"
     key = get_records(address, table, surface_id=surface.id)[0]["id"]
-    expected = get_record(address, f"{table}_Stats", key)
+    expected = get_records(address, f"{table}_Stats", evaluation_id=key)
     requests.post(f"{address}/reset/{table}", params={"force": True, "ids": key}, timeout=10).raise_for_status()
     run_grand_cli(config, "client", table, "--record-id", str(key), *options)
-    assert get_record(address, f"{table}_Stats", key) == expected
+    assert not get_records(address, f"{table}_File", key)
+    assert get_records(address, f"{table}_Stats", evaluation_id=key) == expected
 
     # Replay a molecular expansion in a separate process, including its nonzero center.
     moments = get_record(address, "Molecular_Multipoles", wfn_id=wave.id, evaluated_through="density")
@@ -673,7 +714,7 @@ def test_fast_esp_storage(workflow, tmp_path):
     table = "MOL_vs_DNS_ESP_SRF"
     comparison, = populate_record(address, table, fields)["ids"]["succeeded"]
     run_grand_cli(config, "client", table, "--record-id", str(comparison), *options)
-    assert get_record(address, f"{table}_Stats", comparison)
+    assert get_record(address, f"{table}_Stats", evaluation_id=comparison)["rank_mask"] == 7
     assert not get_records(address, f"{table}_File", comparison)
 
 
@@ -681,6 +722,7 @@ def test_fast_esp_storage(workflow, tmp_path):
 def test_surface_cascades(workflow, shared_esp, shifted_comparison, tmp_path):
     # The deletion snapshot needs polarizability and explicit DMP archives even
     # when the other H₂ tests ran on a different worker.
+    run_stage(GracRun(workflow))
     run_stage(MolecularPolarizabilityRun(workflow))
     run_stage(LISAGBasis0Run(workflow))
     part = run_stage(SurfaceMBISRun(workflow))

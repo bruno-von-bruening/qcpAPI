@@ -110,20 +110,27 @@ def make_production_data(data:return_data)->return_data:
             if isinstance(data.record, DNS_ESP_SRF) and data.record.grid_setup is not None:
                 data.sub_entries[grid_setup.__name__] = data.record.grid_setup
 
-            # A reset of a previously stored result must replace its file along with the statistics.
-            if isinstance(data.record, (DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
-                previous = data.record.map_file
-                if previous is not None:
-                    data.sub_entries[type(previous).__name__] = previous
-
             # A statistics-only trial can be reconstructed from its original moment recipe.
             trial = data.record
             if isinstance(data.record, (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
                 trial = data.record.dmp_map if isinstance(data.record, DMP_vs_DNS_ESP_SRF) else data.record.mol_map
-                if trial.map_file is None:
-                    data.sub_entries[type(trial).__name__] = trial
-                else:
+                data.sub_entries[type(trial).__name__] = trial
+                if trial.map_file is not None and not trial.series:
+                    data.sub_entries[type(trial.map_file).__name__] = trial.map_file
                     trial = None
+
+            # Include integrated moments in a trial or its statistics-only replay.
+            if isinstance(trial, DMP_ESP_SRF) and trial.distributed_multipoles_id is not None:
+                data.sub_entries[Distributed_Multipoles.__name__] = trial.distributed_multipoles
+
+            # Native and integrated site tensors both have a stored nuclear-center sum.
+            if isinstance(trial, DMP_ESP_SRF) and trial.series:
+                source = trial.distributed_multipoles or trial.partitioning.distributed_multipoles
+                if source is None:
+                    raise ValueError(f"Missing distributed source for ESP {trial.id}")
+                center = source.wave_function.conformation.center_of_nuclear_charge()
+                total = next(item for item in source.molecular_multipoles if tuple(item.expansion_center) == center)
+                data.sub_entries[type(total).__name__] = total.validated()
 
             # A molecular trial always has one source, including statistics-only replay.
             if isinstance(trial, MOL_ESP_SRF):

@@ -13,6 +13,7 @@ import qcp_orm
 from qcpAPI import __version__
 from .pre_dmp import PRE_DMP, PRE_ORDERING, SEPARATE_ORDERING, SPLIT_DMP
 from .pre_unified import PRE_UNIFIED
+from .pre_series import PRE_SERIES
 
 
 # Recognize the uppercase layouts before and after GISA support.
@@ -47,7 +48,8 @@ COLUMN_BACKFILL = {
     "electrostatic_partitioning": {},
     "grid_setup": {},
     "distributed_multipoles": {},
-    "dmp_esp_srf": {"distributed_multipoles_id": "NULL"},
+    "dmp_esp_srf": {"distributed_multipoles_id": "NULL", "series": "0"},
+    "mol_esp_srf": {"series": "0"},
 }
 
 
@@ -117,6 +119,8 @@ def plan_cleanup(connection, existing, current):
             known = [PRE_DMP[table]] if table in PRE_DMP else []
             if table in PRE_UNIFIED:
                 known.append(PRE_UNIFIED[table])
+            if table in PRE_SERIES:
+                known.append(PRE_SERIES[table])
             if table == "electrostatic_partitioning":
                 known.extend((LEGACY_PARTITIONING, GISA_PARTITIONING))
             if table == "distributed_multipoles":
@@ -317,6 +321,8 @@ def restore_rows(connection, table):
     additions = COLUMN_BACKFILL[table].copy()
     saved = f"saved_{table}"
     columns = [row[1] for row in connection.execute(f"PRAGMA temp.table_info({saved})")]
+    if table == "dmp_esp_srf" and "distributed_multipoles_id" in columns:
+        del additions["distributed_multipoles_id"]
     if table == "distributed_multipoles":
         restore_moments(connection, columns)
         connection.execute(f"DROP TABLE temp.{saved}")
@@ -338,12 +344,33 @@ def apply_cleanup(connection, existing, current, missing, outdated, obsolete, mi
         connection.execute(f"DROP TABLE {quote_identifier(table)}")
     for table in sorted(missing | outdated):
         connection.execute(current[table]["table", table])
+    # Distinguish the old split molecular source layout from a single-cutoff map.
+    unify = {name for name in PRE_UNIFIED.keys() & outdated
+             if sql_tokens(existing[name]["table", name]) == sql_tokens(PRE_UNIFIED[name])}
     for table in COLUMN_BACKFILL:
-        if table in migrations:
+        if table in migrations - unify:
             restore_rows(connection, table)
-    if PRE_UNIFIED.keys() & outdated:
+    if unify:
         from .unify_moments import restore_molecular_sources
-        restore_molecular_sources(connection, migrations)
+        restore_molecular_sources(connection, migrations & unify)
+
+    # Keep historical execution IDs, archives and provenance. Their statistics describe one cutoff.
+    for table in sorted(PRE_SERIES.keys() & migrations):
+        if not table.endswith("_stats"):
+            continue
+        parent = table.removesuffix("_stats")
+        kind = parent.split("_")[0]
+        columns = ", ".join(quote_identifier(row[1]) for row in connection.execute(
+            f"PRAGMA temp.table_info(saved_{table})"))
+        extra, value = (", molecular", ", 0") if kind == "dmp" else ("", "")
+        trial = f"{kind}_esp_srf"
+        key = f"p.{kind}_map_id" if "_vs_" in parent else "p.id"
+        connection.execute(f"""
+            INSERT INTO {table} ({columns}, evaluation_id, rank_mask{extra})
+            SELECT s.*, s.id, t.rank_mask{value} FROM temp.saved_{table} s
+            LEFT JOIN {parent} p ON p.id=s.id LEFT JOIN {trial} t ON t.id={key}
+        """)
+        connection.execute(f"DROP TABLE temp.saved_{table}")
 
     # Install triggers after the copy to avoid replaying user-defined side effects.
     for table in sorted(missing | outdated):

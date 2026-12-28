@@ -11,6 +11,7 @@ from orm_import.qcAPI_database import RecordStatus
 from server_internal.get.get_ext import return_data
 from util.job_warnings import capture_job_warnings
 from util.run_utils import ClientSettings
+from run_routines.surfaces.run_espcmp import SurfaceTask, run_batch
 
 from .body import execute_job_script, get_next_record, wait_for_job_completion
 from .prepare_input import prepare, prefetch
@@ -90,11 +91,30 @@ def load_jobs(jobs, group, settings: ClientSettings, max_iter):
     return tasks, registries
 
 
+def task_groups(tasks):
+    # Each surface, table and reference gets its own worker call.
+    groups = {}
+    for task in tasks:
+        script = task[0]
+        if isinstance(script, SurfaceTask):
+            groups.setdefault(script.batch_key, []).append(script)
+        else:
+            yield task
+    yield from groups.values()
+
+
+def run_group(group):
+    if isinstance(group, list):
+        return run_batch(group)
+    return [run_core(group)]
+
+
 def run_jobs(pool, tasks, delay, queued):
     """Yield results to the client as soon as each calculation finishes."""
     if queued:
         # Stage fast results without waiting for slower siblings.
-        yield from pool.imap_unordered(run_core, tasks, chunksize=1)
+        for results in pool.imap_unordered(run_group, list(task_groups(tasks)), chunksize=1):
+            yield from results
     else:
         # Poll a single claim in case another worker finishes it first.
         task, = tasks

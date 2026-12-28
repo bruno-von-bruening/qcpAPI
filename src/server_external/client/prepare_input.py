@@ -15,7 +15,8 @@ from .registry import ChainRegistry
 
 from .util import DENSITY_COMMANDS, PROPERTY_WORKERS, cd
 
-from run_routines.surfaces.workflow import SURFACE_WORKERS, run_surface_job
+from run_routines.surfaces.workflow import MAPS, SURFACE_WORKERS, run_surface_job
+from run_routines.surfaces.run_espcmp import COMPARISONS, SurfaceTask
 from run_routines.wave_function.run_wfn import compute_wave_function
 from run_routines.pol.run_pol import compute_polarizability_psi4
 from run_routines.part.run_partitioning import exc_partitioning
@@ -183,11 +184,21 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
         # The density dispatcher executes each surface command immediately.
         if worker in DENSITY_COMMANDS:
             command = (*command, DENSITY_COMMANDS[worker], "--execute", *density_options(tracker))
-        # A reset must refresh an existing download without changing sibling jobs.
+        # Send only this job's rows to the subprocess. Cached NPZ files stay shared on disk.
         registry = copy(registry)
+        if registry.join_maps:
+            registry.records = {}
+            for entry in results.sub_entries.values():
+                registry.register(entry)
+            registry.downloads = {}
+
+        # A cumulative series shares a single evaluation. Sparse masks use the general worker.
         registry.replay_options = density_options(tracker)
-        if f"{type(results.record).__name__}_File" in results.sub_entries:
-            registry.store_map = True
+        model = type(results.record)
+        if model in COMPARISONS:
+            return SurfaceTask(tracker, results.record, command, registry)
+        if model in MAPS and results.record.series:
+            return SurfaceTask(tracker, results.record, command, registry)
         settings = results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
@@ -233,6 +244,10 @@ def prepare_trial(job, registry):
         if trial is None:
             continue
         registry.join_maps = True
+        if file_model.__name__ in job.sub_entries:
+            return
+        if trial.series and registry.series_directory(trial).is_dir():
+            return
         if any((registry.staging / file_model.__name__ / str(trial.id)).glob("input.*")):
             return
         if registry.replay_tag is None:

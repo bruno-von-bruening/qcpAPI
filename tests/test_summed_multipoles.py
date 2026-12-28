@@ -128,16 +128,9 @@ def test_custom_sum_reused_across_ranks_and_meshes(db, monkeypatch, tmp_path):
         total = job.sub_entries["Molecular_Multipoles"]
         assert total.id == stored.id
         registry.register(total)
-    monkeypatch.setattr(registry, "surface_input", lambda *args: tmp_path / "mesh")
-    monkeypatch.setattr(workflow, "map_result", lambda *args: None)
-
-    def check_worker(record, command, registry, directory, stem, ranks, mesh, moments, center):
-        assert center is None
-        assert json.loads(moments.read_text()) == stored.as_site().model_dump(mode="json")
-        return None, {}
-
-    monkeypatch.setattr(workflow, "run_multipole_worker", check_worker)
-    workflow.molecular_map(job.record, (), registry, None, tmp_path)
+    moments, center = workflow.molecular_input(job.record, registry, tmp_path)
+    assert center is None
+    assert json.loads(moments.read_text()) == stored.as_site().model_dump(mode="json")
 
     # A statistics-only comparison can replay the same tensor in a fresh registry.
     trial = jobs[0]
@@ -208,11 +201,62 @@ def test_unified_source_selection(db):
 
     # One row per method even after selecting another origin for the distributed sum.
     ids = select_sources()
-    assert len(set(ids)) == 3
-    custom = select_sources(molecular_multipoles_id=[ids[-1]], expansion_center=[1., 2., 3.])
+    assert len(set(ids)) == 2
+    requested = dict(surface_id=surface.id, code_tag=fit.code_tag, distributed_multipoles_id=[10],
+                     expansion_center=[1., 2., 3.])
+    custom = [surface_job_inputs(db, MOL_ESP_SRF, row)["molecular_multipoles_id"]
+              for row, _ in expand_parent_inputs(db, MOL_ESP_SRF, [requested], {})]
     assert custom[0] not in ids
     assert select_sources(molecular_multipoles_id=custom) == custom
     assert select_sources() == ids
+
+
+def test_single_cutoff_migration(db, tmp_path):
+    from orm_import.pre_series import PRE_SERIES
+
+    # Use distinct IDs for the four jobs so a comparison cannot accidentally use its own ID as a trial.
+    fit = db.exec(select(ElectrostaticPartitioning)).one()
+    tag, wfn, part = fit.code_tag, fit.wave_function_id, fit.id
+    mesh = ISD_SRF(wave_function_id=wfn, code_tag=tag, status=RecordStatus.succeeded)
+    source = Molecular_Multipoles(wfn_id=wfn, side_result_from="test", evaluated_through="density",
+                                 expansion_center_type="origin", expansion_center=(0, 0, 0), ranks=[1],
+                                 multipoles=[1., 2., 3.], convention="Cartesian", traceless=False)
+    db.add_all([mesh, source])
+    db.flush()
+    reference = DNS_ESP_SRF(wave_function_id=wfn, surface_id=mesh.id, code_tag=tag,
+                            grid_id=db.exec(select(grid_setup)).one().grid_hash)
+    db.add(reference)
+    db.commit()
+    ref, surface, mol = reference.id, mesh.id, source.id
+    db.close()
+    path = tmp_path / "sums.db"
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for name, sql in PRE_SERIES.items():
+            conn.execute(f"DROP TABLE {name}")
+            conn.execute(sql)
+        conn.execute("INSERT INTO dmp_esp_srf VALUES (1,1,'none',11,?,?,31,NULL,?)", (tag, surface, part))
+        conn.execute("INSERT INTO mol_esp_srf VALUES (1,1,'none',12,?,?,7,?,'[0,0,0]')", (tag, surface, mol))
+        for kind, trial, key in [("dmp", 11, 21), ("mol", 12, 22)]:
+            conn.execute(f"INSERT INTO {kind}_vs_dns_esp_srf VALUES (1,1,'none',?,?,?,?,?)",
+                         (key, tag, trial, ref, surface))
+            for name, parent in [(kind, trial), (kind + "_vs_dns", key)]:
+                conn.execute(f"INSERT INTO {name}_esp_srf_stats (id,mean,min,max,mind,maxd,abs,rms,absd,rmsd) "
+                             "VALUES (?,1,1,1,0,0,1,1,0,0)", (parent,))
+
+    # Preview is read-only. Preserve the existing stats and map relationships on migration.
+    before = path.read_bytes()
+    assert cleanup_database(path)
+    assert path.read_bytes() == before
+    cleanup_database(path, apply=True, force=True)
+    assert cleanup_database(path) == []
+    with closing(sqlite3.connect(path)) as conn:
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        for name, key, mask in [("dmp", 11, 31), ("mol", 12, 7), ("dmp_vs_dns", 21, 31), ("mol_vs_dns", 22, 7)]:
+            assert conn.execute(f"SELECT id,evaluation_id,rank_mask,rms FROM {name}_esp_srf_stats").fetchall() == [
+                (key, key, mask, 1.)]
+        assert conn.execute("SELECT series FROM dmp_esp_srf").fetchone() == (0,)
+        assert conn.execute("SELECT series FROM mol_esp_srf").fetchone() == (0,)
 
 
 def test_unify_populated_molecular_tables(db, tmp_path):

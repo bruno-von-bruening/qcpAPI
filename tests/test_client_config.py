@@ -47,7 +47,7 @@ def test_client_settings_override_only_supplied_fields(tmp_path, monkeypatch):
     assert config.load_server_config(str(path)).max_threads == 6
     assert config.load_server_config(str(path), max_threads=3).max_threads == 3
 
-    # An explicit file preference beats the workflow's statistics-only default.
+    # The grouped comparison keeps trial maps in scratch even with a global file preference.
     invoke = Mock()
     monkeypatch.setattr(client, "main_internal", invoke)
     args = ["-c", str(path), "-p", "eval_mupo_esp", "--surface-id", "all"]
@@ -55,7 +55,7 @@ def test_client_settings_override_only_supplied_fields(tmp_path, monkeypatch):
     loaded = invoke.call_args.args[0]
     settings = ClientSettings.from_config(loaded)
     assert settings.num_threads == 4 and settings.memory_GB == 2.5
-    assert settings.output.store_map and not settings.output.store_surface_density
+    assert not settings.output.store_map and not settings.output.store_surface_density
     assert settings.scratch_dir == str(tmp_path) and settings.test
     assert loaded.client.keep_workdir and loaded.client.num_subworkers == 2
     assert loaded.client.max_iter == 40 and loaded.client.delay == 10

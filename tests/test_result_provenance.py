@@ -1,10 +1,38 @@
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from orm_import.database_declaration import Wave_Function
+from orm_import.database_declaration import Wave_Function, WFN_DATA
 from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.result_provenance import QcpApiVersion, ResultProvenance, register_server_version, upgrade_version_table
 from server_internal.fill.fill import wrapper_gen_fill
 from util.trackers import track_http_request
+
+
+def test_optional_wave_function_data():
+    from run_routines.psi4.run_psi4_help import wave_function_data
+
+    # A missing report creates no row. A zero shift is still a reported value.
+    assert wave_function_data({"energy": -1}, "wfn") == {}
+    shift = wave_function_data({"AC_SHIFT": 0.0}, "wfn")["WFN_DATA"]
+    assert shift.AC_SHIFT == 0 and shift.IP is None and shift.HOMO is None
+
+    # Exercise the serialized child shared by the batch and single-job upload paths.
+    engine = create_engine("sqlite://")
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        version = register_server_version(session, "0.3.0", "0.5.0")
+        job = Wave_Function(method="pbe0-grac", basis="cc-pvdz", conformation_id="test", protocol={"type": "pk"})
+        job.status = RecordStatus.running
+        worker = Worker(hostname="test")
+        session.add_all([job, worker])
+        session.commit()
+        session.refresh(job)
+        entry = job.model_dump()
+        entry.update(status=RecordStatus.succeeded, energy=-1.0)
+        values = dict(IP=0.6, HOMO=-0.4, AC_SHIFT=0.2)
+        data = wave_function_data(values, job.id)["WFN_DATA"]
+        wrapper_gen_fill(entry, session, str(worker.id), "Wave_Function", track_http_request(),
+                         version, sub_entries={"WFN_DATA": data.model_dump(mode="json")})
+        assert session.get(WFN_DATA, job.id).model_dump() == dict(wave_function_id=job.id, **values)
 
 
 def test_result_version_across_reruns(monkeypatch):
