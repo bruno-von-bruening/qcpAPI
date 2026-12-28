@@ -56,6 +56,10 @@ def surface(record, command, registry, settings, directory):
     spacing, = report["spacings"]
     mesh = load_json_or_yaml(str(path))
     record.num_faces, record.num_vertices = len(mesh["faces"]), len(mesh["vertices"])
+    # Older workers omitted topology. Clear stale values when rerunning with one.
+    meta = mesh.get("meta", {})
+    record.num_bodies = meta.get("num_bodies")
+    record.genus = meta.get("genus")
     if spacing != record.spacing:
         raise ValueError(f"Worker returned spacing {spacing}, expected {record.spacing}")
     return {ISD_SRF_File.__name__: str(path)}, {}

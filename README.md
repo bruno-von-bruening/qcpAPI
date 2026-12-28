@@ -448,6 +448,11 @@ definitions, and removes the empty legacy `partitioning` tables. After
 verifying the schema, it records the installed qcpAPI and qcp_orm versions in
 `Meta`.
 
+The update adds nullable `num_bodies` and `genus` columns to `isd_srf` in
+place. This change alone needs only `--apply`. Older surfaces keep their IDs
+and ESP links. Their topology stays `NULL` until measured, since the vertex
+and face counts alone cannot determine both values.
+
 When the preview lists a data migration, use both flags with the updated ORM.
 
 ```bash

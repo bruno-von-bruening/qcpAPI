@@ -81,6 +81,8 @@ def run_isodens_surf(python_exc, esp_script, fchk_file: str, record, worker_id, 
             record['status'] = RecordStatus.succeeded
             record['num_faces']=num_faces
             record['num_vertices']=num_vertices
+            record['num_bodies'] = meta.get('num_bodies')
+            record['genus'] = meta.get('genus')
 
             run_data=dict(
                 files={ISD_SRF_File.__name__:surface_file},

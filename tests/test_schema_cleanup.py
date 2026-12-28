@@ -244,6 +244,34 @@ def legacy_moment_database(tmp_path, split):
     return path, grid_id, wave
 
 
+def test_add_topology_to_populated_surfaces(tmp_path):
+    from orm_import.schema_cleanup import cleanup_database
+
+    # Keep a real surface with a dependent multipole map and an existing mesh size.
+    path, _, _ = legacy_moment_database(tmp_path, split=False)
+    cleanup_database(path, apply=True, force=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("ALTER TABLE isd_srf DROP COLUMN genus")
+        db.execute("ALTER TABLE isd_srf DROP COLUMN num_bodies")
+        db.execute("UPDATE isd_srf SET num_vertices=100, num_faces=196")
+        db.execute("CREATE INDEX surface_spacing ON isd_srf(spacing)")
+
+    # Preview is read-only. Adding nullable result fields needs no table rebuild.
+    before = path.read_bytes()
+    changes = ["Add nullable isd_srf.num_bodies and isd_srf.genus"]
+    assert cleanup_database(path) == changes
+    assert path.read_bytes() == before
+    assert cleanup_database(path, apply=True) == changes
+    assert cleanup_database(path, apply=True) == []
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT id, num_vertices, num_faces, num_bodies, genus FROM isd_srf").fetchall() == [
+            (4, 100, 196, None, None)
+        ]
+        assert db.execute("SELECT surface_id FROM dmp_esp_srf").fetchall() == [(4,)]
+        assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='surface_spacing'").fetchone()
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
 @pytest.mark.parametrize("split", [False, True])
 def test_migrate_populated_multipole_sources(tmp_path, split):
     from orm_import.schema_cleanup import cleanup_database

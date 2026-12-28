@@ -371,6 +371,22 @@ class OfflineUpdateRequired(ValueError):
     """The live update found structural changes that require exclusive access."""
 
 
+def add_surface_topology(connection, existing, current, *, apply):
+    # Only the previous surface layout can be upgraded by appending two columns.
+    key = ("table", "isd_srf")
+    target = current["isd_srf"][key]
+    previous = re.sub(r"\bnum_bodies INTEGER,\s*genus INTEGER,\s*", "", target)
+    if previous == target or sql_tokens(existing.get("isd_srf", {}).get(key, "")) != sql_tokens(previous):
+        return []
+
+    # Existing rows have unknown topology. Neither count follows from V and F alone.
+    if apply:
+        connection.execute("ALTER TABLE isd_srf ADD COLUMN num_bodies INTEGER")
+        connection.execute("ALTER TABLE isd_srf ADD COLUMN genus INTEGER")
+    existing["isd_srf"][key] = target
+    return ["Add nullable isd_srf.num_bodies and isd_srf.genus"]
+
+
 def cleanup_database(database: str | Path, *, apply: bool = False, force: bool = False,
                      check_apply: bool = False, metadata_only: bool = False) -> list[str]:
     # Hold a write lock from inspection through commit so row counts cannot change.
@@ -381,7 +397,7 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
         connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
         existing = definitions(connection)
 
-        renamed = []
+        changes = add_surface_topology(connection, existing, current, apply=apply and not metadata_only)
 
         # SQLite can rename the ESP mean column in place, including in populated databases.
         for table in sorted(existing.keys() & current.keys()):
@@ -390,13 +406,13 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
             key = ("table", table)
             columns = {row[1] for row in connection.execute(f"PRAGMA table_info({quote_identifier(table)})")}
             if "avr" in columns and "mean" not in columns:
-                renamed.append(f"Rename {table}.avr to mean")
+                changes.append(f"Rename {table}.avr to mean")
                 if apply and not metadata_only:
                     connection.execute(f"ALTER TABLE {quote_identifier(table)} RENAME COLUMN avr TO mean")
                 existing[table][key] = re.sub(r"\bavr\b", "mean", existing[table][key])
 
-        # Compare the remaining schema changes after accounting for the column rename.
-        if renamed and apply and not metadata_only:
+        # Compare the remaining schema changes after the in-place column updates.
+        if changes and apply and not metadata_only:
             existing = definitions(connection)
         # Add the CamCASP index in place when the partitioning table already exists.
         index = ("index", "uq_camcasp_settings")
@@ -415,10 +431,10 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
                 blockers.append("Missing the previous distributed multipoles layout")
             else:
                 migrations.add("distributed_multipoles")
-                renamed.append("Merge dmp_calculation jobs, summaries and archive links into distributed_multipoles")
+                changes.append("Merge dmp_calculation jobs, summaries and archive links into distributed_multipoles")
         if parent in migrations:
             prepare_partitioning(connection)
-            renamed.append("Lowercase partitioning methods and named bases, preserving IDs and refreshing settings hashes")
+            changes.append("Lowercase partitioning methods and named bases, preserving IDs and refreshing settings hashes")
         if blockers:
             raise ValueError("\n".join(blockers))
         if migrations and (apply or check_apply) and not force:
@@ -430,12 +446,12 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
         # Include metadata changes in the preview so the server can skip a no-op restart.
         meta = None if "meta" in missing | outdated else read_meta(connection)
         versions = (__version__, qcp_orm.__version__)
-        changes = renamed + [
+        changes.extend(
             f"{label} {', '.join(sorted(tables))}"
             for label, tables in (("Create", missing), ("Recreate", outdated - migrations),
                                   ("Migrate with --apply --force", migrations), ("Remove", obsolete))
             if tables
-        ]
+        )
         if add_index and parent not in outdated:
             changes.append("Create index uq_camcasp_settings")
             if apply and not metadata_only:

@@ -14,6 +14,23 @@ from server_internal.get.get_ext import return_data
 from util.config import qcAPI_storage_info
 
 
+@pytest.mark.parametrize("topology", [{}, {"num_bodies": 1, "genus": 3}, {"num_bodies": 2, "genus": 0}])
+def test_surface_worker_records_measured_topology(tmp_path, monkeypatch, topology):
+    from run_routines.surfaces import workflow
+
+    # An older worker must clear both measurements on a rerun.
+    record = ISD_SRF(wave_function_id="wfn", code_tag="dens", num_bodies=1, genus=1)
+    mesh = dict(vertices=[0] * 8, faces=[0] * 12, meta=topology)
+    monkeypatch.setattr(workflow, "density_config", Mock(return_value={}))
+    monkeypatch.setattr(workflow, "run_command", Mock())
+    monkeypatch.setattr(workflow, "surface_report", Mock(return_value={"spacings": [record.spacing]}))
+    monkeypatch.setattr(workflow, "load_json_or_yaml", Mock(return_value=mesh))
+
+    workflow.surface(record, ["qcp_dens", "ISODENS_SURF"], Mock(), None, tmp_path)
+    assert (record.num_vertices, record.num_faces) == (8, 12)
+    assert (record.num_bodies, record.genus) == (topology.get("num_bodies"), topology.get("genus"))
+
+
 def test_client_batch_defaults(tmp_path, monkeypatch):
     # Existing invocations continue to execute one claim at a time.
     invoke = Mock()
