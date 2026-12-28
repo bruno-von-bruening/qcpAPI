@@ -305,6 +305,36 @@ def surface_job_inputs(session, model, values):
     return values
 
 
+def esp_map_parents(session, model, code_tag, ids):
+    # A surface ID fixes the mesh identity. The commit cascade determines readiness.
+    surfaces = select(ISD_SRF.id, ISD_SRF.wave_function_id)
+    if ids != "all":
+        surfaces = surfaces.where(ISD_SRF.id.in_(ids))
+    if model is DNS_ESP_SRF:
+        meshes = session.exec(surfaces).all()
+        return [dict(wave_function_id=wfn, surface_id=key, grid_id=grid.grid_hash, code_tag=code_tag)
+                for grid in eligible_grids(session) for key, wfn in meshes]
+
+    # Rank masks require recorded moments. A recomputation may use another checkpoint.
+    mesh = surfaces.subquery()
+    moments = Distributed_Multipoles
+    pairs = select(mesh.c.id, moments.id, moments.partitioning_id).join(
+        moments, moments.wave_function_id == mesh.c.wave_function_id
+    ).where(moments.status == RecordStatus.succeeded)
+    if model is DMP_ESP_SRF:
+        return [dict(surface_id=surf, distributed_multipoles_id=key, partitioning_id=part, code_tag=code_tag)
+                for surf, key, part in session.exec(pairs)]
+
+    # Molecular maps also accept Psi4 moments. Match both source types by wave function.
+    psi4 = select(mesh.c.id, Molecular_Multipoles.id).join(
+        Molecular_Multipoles, Molecular_Multipoles.wfn_id == mesh.c.wave_function_id)
+    jobs = [dict(surface_id=surf, molecular_multipoles_id=key, code_tag=code_tag)
+            for surf, key in session.exec(psi4)]
+    jobs.extend(dict(surface_id=surf, distributed_multipoles_id=key, code_tag=code_tag)
+                for surf, key, _ in session.exec(pairs))
+    return jobs
+
+
 def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None,
                      cross_grids=None):
     """Generate jobs from the eligible parents, inside the population transaction."""
@@ -373,51 +403,20 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         partitions = session.exec(eligible).all()
         return [{"partitioning_id": part, "grid_id": grid.grid_hash, "code_tag": code_tag}
                 for grid in eligible_grids(session) for part in partitions]
-    if model is DNS_ESP_SRF:
-        query = select(ISD_SRF).where(ISD_SRF.status == RecordStatus.succeeded)
-        if ids != "all":
-            query = query.where(ISD_SRF.id.in_(ids))
-        surfaces = session.exec(query).all()
-        return [{"wave_function_id": surf.wave_function_id, "surface_id": surf.id,
-                 "grid_id": grid.grid_hash, "code_tag": code_tag} for grid in eligible_grids(session) for surf in surfaces]
-
-    # DMP maps pair parents on the same wave function. Differences pair maps on the same mesh.
     if model is Distributed_Polarisabilities:
         pairs = select(Wave_Function.id, ElectrostaticPartitioning.id).join(ElectrostaticPartitioning).where(
             Wave_Function.status == RecordStatus.succeeded, ElectrostaticPartitioning.status == RecordStatus.succeeded)
         return [{"wave_function_id": wfn, "partitioning_id": part} for wfn, part in session.exec(pairs)]
-    if model in (DMP_ESP_SRF, MOL_ESP_SRF):
-        # A recomputed set can evaluate a different checkpoint of the same conformation.
-        distributed = select(Distributed_Multipoles.id, Distributed_Multipoles.partitioning_id,
-                             Distributed_Multipoles.wave_function_id.label("wfn")).where(
-                                 Distributed_Multipoles.status == RecordStatus.succeeded).subquery()
-    if model is DMP_ESP_SRF:
-        pairs = select(distributed.c.id, distributed.c.partitioning_id, ISD_SRF.id).join(
-            ISD_SRF, ISD_SRF.wave_function_id == distributed.c.wfn).where(ISD_SRF.status == RecordStatus.succeeded)
-        if ids != "all":
-            pairs = pairs.where(ISD_SRF.id.in_(ids))
-        return [dict(partitioning_id=part, distributed_multipoles_id=key, surface_id=surf, code_tag=code_tag)
-                for key, part, surf in session.exec(pairs)]
-    if model is MOL_ESP_SRF:
-        # Default molecular maps include every compatible Psi4 result and distributed multipole set.
-        surfaces = select(ISD_SRF).where(ISD_SRF.status == RecordStatus.succeeded)
-        if ids != "all":
-            surfaces = surfaces.where(ISD_SRF.id.in_(ids))
-        jobs = []
-        for surface in session.exec(surfaces):
-            psi4 = select(Molecular_Multipoles.id).where(Molecular_Multipoles.wfn_id == surface.wave_function_id)
-            sources = select(distributed.c.id).where(distributed.c.wfn == surface.wave_function_id)
-            for field, parents in (("molecular_multipoles_id", psi4), ("distributed_multipoles_id", sources)):
-                jobs.extend({field: parent, "surface_id": surface.id, "code_tag": code_tag}
-                            for parent in session.exec(parents))
-        return jobs
 
-    # Compare only completed maps attached to the same mesh.
+    if model in (DNS_ESP_SRF, DMP_ESP_SRF, MOL_ESP_SRF):
+        return esp_map_parents(session, model, code_tag, ids)
+
+    # Pair maps on the same mesh. Both map statuses participate in the cascade.
     if model in (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF):
         trial, field = (DMP_ESP_SRF, "dmp_map_id") if model is DMP_vs_DNS_ESP_SRF else (MOL_ESP_SRF, "mol_map_id")
         pairs = select(trial.id, DNS_ESP_SRF.id, DNS_ESP_SRF.surface_id).join(
             DNS_ESP_SRF, DNS_ESP_SRF.surface_id == trial.surface_id
-        ).where(trial.status == RecordStatus.succeeded, DNS_ESP_SRF.status == RecordStatus.succeeded)
+        )
         if ids != "all":
             pairs = pairs.where(DNS_ESP_SRF.surface_id.in_(ids))
         return [{field: trial_id, "rho_map_id": rho, "surface_id": surf, "code_tag": code_tag}
@@ -468,7 +467,7 @@ def expand_parent_inputs(session, model, records, defaults):
             if not cross_grids:
                 selectors.pop("grid_id", None)
 
-        # Intersect each selector independently with the compatible, completed parents.
+        # Intersect each selector independently with the compatible parents.
         allowed = {}
         for key, value in selectors.items():
             if value == "inherit_all":

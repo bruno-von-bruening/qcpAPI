@@ -102,7 +102,8 @@ records:
     relative_refinement_prc: 0.01  # Percent deviation from the target density. Use null to disable.
     dens_eval: analytic
 """,
-            tables.DNS_ESP_SRF: """# Use a surface from this wave function and the default integration grid.
+            tables.DNS_ESP_SRF: """# Queue every compatible surface and grid. Select a grid hash for a single grid.
+# Maps on failed or unfinished surfaces become ready when their parents succeed.
 records:
   - wave_function_id: inherit_all
     surface_id: inherit_all
@@ -125,13 +126,13 @@ records:
     # The default is the nuclear centre of charge. To override it, supply three coordinates in bohr.
     # expansion_center: [0.0, 0.0, 0.0]
 """,
-            tables.MOL_vs_DNS_ESP_SRF: """# Both maps must use this surface.
+            tables.MOL_vs_DNS_ESP_SRF: """# Pair maps on the same surface. Both must succeed before the comparison runs.
 records:
   - mol_map_id: inherit_all
     rho_map_id: inherit_all
     surface_id: inherit_all
 """,
-            tables.DMP_vs_DNS_ESP_SRF: """# Both maps must use this surface.
+            tables.DMP_vs_DNS_ESP_SRF: """# Pair maps on the same surface. Both must succeed before the comparison runs.
 records:
   - dmp_map_id: inherit_all
     rho_map_id: inherit_all

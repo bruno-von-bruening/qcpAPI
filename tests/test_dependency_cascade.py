@@ -1,14 +1,16 @@
 """Automatic dependency transitions against the real surface and map foreign keys."""
 import pytest
 from sqlalchemy import event
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from orm_import.database_declaration import (
     Code, Compound, Conformation, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, DNS_ESP_SRF,
-    ElectrostaticPartitioning, ISD_SRF, Wave_Function,
+    ElectrostaticPartitioning, ISD_SRF, Wave_Function, grid_setup,
 )
 from orm_import.qcAPI_database import RecordStatus
 from server_internal.dependencies import refresh_before_commit, refresh_dependencies, track_changes
+from server_internal.get.get_ext import queued_jobs
+from server_internal.populate.populate import populate_main
 
 
 @pytest.fixture
@@ -32,6 +34,50 @@ def maps():
         db.commit()
         yield db, wfn, fit, surface, trial, density, comparison
     engine.dispose()
+
+
+def test_populate_blocked_maps_and_comparisons(maps):
+    db, wfn, fit, surface, trial, *_ = maps
+    wfn.status = fit.status = RecordStatus.succeeded
+    surface.status = RecordStatus.failed
+    grid = grid_setup()
+    other = ISD_SRF(wave_function_id=wfn.id, code_tag=wfn.code_tag, iso_density=0.002)
+    db.add_all([grid, grid_setup(radial_points=79), other])
+    db.commit()
+
+    # Cross all surfaces with one grid, including a failed mesh and an unfinished one.
+    inputs = dict(surface_id="inherit_all", wave_function_id="inherit_all", grid_id=grid.grid_hash, code_tag=wfn.code_tag)
+    result = populate_main(DNS_ESP_SRF, db, json={"records": [inputs]})
+    ids = result["ids"]["succeeded"]
+    assert len(ids) == 2
+    query = select(DNS_ESP_SRF).where(DNS_ESP_SRF.id.in_(ids))
+    rows = {row.surface_id: row for row in db.exec(query)}
+    blocked = rows[surface.id]
+    assert blocked.status == RecordStatus.failed_parent
+    assert rows[other.id].status == RecordStatus.waiting_for_parent
+    assert not queued_jobs(db, query, DNS_ESP_SRF, 2)
+
+    # Only the failed mesh has a matching trial map. Repeating population reuses both jobs.
+    pairs = dict(dmp_map_id="inherit_all", rho_map_id=ids, surface_id="inherit_all", code_tag=wfn.code_tag)
+    result = populate_main(DMP_vs_DNS_ESP_SRF, db, json={"records": [pairs]})
+    key, = result["ids"]["succeeded"]
+    comparison = db.get(DMP_vs_DNS_ESP_SRF, key)
+    assert comparison.rho_map_id == blocked.id
+    assert comparison.status == RecordStatus.failed_parent
+    repeated = populate_main(DNS_ESP_SRF, db, json={"records": [inputs]})
+    assert set(repeated["ids"]["omitted"]) == set(ids)
+
+    # Resetting the mesh unblocks each generation only when its own parents finish.
+    surface.status = RecordStatus.pending
+    db.commit()
+    assert blocked.status == comparison.status == RecordStatus.waiting_for_parent
+    surface.status = RecordStatus.succeeded
+    db.commit()
+    assert [row.id for row in queued_jobs(db, query, DNS_ESP_SRF, 2)] == [blocked.id]
+    assert comparison.status == RecordStatus.waiting_for_parent
+    trial.status = blocked.status = RecordStatus.succeeded
+    db.commit()
+    assert comparison.status == RecordStatus.pending
 
 
 def test_missing_parent_and_repair(maps):

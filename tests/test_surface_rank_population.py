@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine, select
 
@@ -11,7 +12,12 @@ from server_external.launch_server import app_setup
 from util.config import qcAPI_storage_info
 
 
-def test_mixed_distributed_ranks_in_automatic_population(tmp_path):
+@pytest.mark.parametrize(("surface_status", "map_status"), [
+    (RecordStatus.succeeded, RecordStatus.pending),
+    (RecordStatus.failed, RecordStatus.failed_parent),
+    (RecordStatus.pending, RecordStatus.waiting_for_parent),
+])
+def test_mixed_distributed_ranks_in_automatic_population(tmp_path, surface_status, map_status):
     # Both sources share a mesh and have identical requested lmax but different recorded ranks.
     database = tmp_path / "mixed.db"
     app = app_setup(database, qcAPI_storage_info(storage_root_directory=str(tmp_path)))
@@ -23,8 +29,7 @@ def test_mixed_distributed_ranks_in_automatic_population(tmp_path):
         wfn = Wave_Function(method="hf", basis="sto-3g", conformation_id=geom.id, code_tag=code.tag)
         session.add_all([code, compound, geom, wfn])
         session.flush()
-        surface = ISD_SRF(wave_function_id=wfn.id, code_tag=code.tag,
-                          status=RecordStatus.succeeded)
+        surface = ISD_SRF(wave_function_id=wfn.id, code_tag=code.tag, status=surface_status)
         session.add(surface)
         sources = {}
         for highest, method in ((4, "MBIS"), (5, "LISA")):
@@ -47,6 +52,7 @@ def test_mixed_distributed_ranks_in_automatic_population(tmp_path):
             assert len(automatic.json()["ids"]["succeeded"]) == 11
             for highest, parent_id in sources.items():
                 rows = session.exec(select(model).filter_by(**{parent_field: parent_id})).all()
+                assert {row.status for row in rows} == {map_status}
                 by_mask = {row.rank_mask: row.id for row in rows}
                 assert sorted(by_mask) == [2**(r+1)-1 for r in range(highest + 1)]
 

@@ -57,7 +57,7 @@ Set `QCPAPI_HOME` to the repository root to use its registry in generated config
 Generate a population YAML file offline and submit it using your client config. In calculation
 records, `inherit_all` selects every eligible parent for that field. To restrict a field, supply
 a YAML list of IDs. For example, `partitioning_id: [1, 3]` with `surface_id: inherit_all`
-selects the completed partitionings with those IDs and each compatible completed surface.
+selects the stored moment sets for those partitionings and each compatible surface.
 Scalar IDs still support explicitly queued jobs. Pass multiple population files after `--files`
 to submit their records together. Geometry paths beginning with `$HERE/` resolve relative to
 the file that contains the record.
@@ -206,7 +206,7 @@ To use another grid, replace the hash in all three files.
 ### Share the density across queued jobs
 
 ```bash
-# Optional. Queue reference ESPs for completed meshes on the same grid.
+# Optional. Queue reference ESPs for all matching surfaces on the same grid.
 qcp_api populate -c config.yaml -p esprho -f examples/density_esp.yaml
 # Check the queues before starting the grouped client.
 qcp_api progress_info -c config.yaml -p KLD --refresh 0
@@ -661,8 +661,21 @@ Populate an `ISD_SRF` for a completed wave function with a checkpoint. Each row 
 vertex density deviation of 0.01% of the target isodensity. qcpAPI passes this number directly to the
 qcp_dens job target `refinement_tol_perc`. NULL disables edge refinement. The worker chooses the bounding box. The settings hash is `setup_id`. Surface and map files use
 `.json.xz`; each values-only map references the shared mesh through its vertex, triangle, and normalized-weight hashes.
-Population reuses a surface for the same wave function, setup and evaluator. Once the moment sources
-exist, the client can generate the mesh and all its eligible maps in one invocation.
+Population reuses a surface for the same wave function, setup and evaluator.
+
+You can populate ESP maps as soon as the surface rows exist. This includes failed
+and unfinished surfaces. Automatic distributed and molecular maps still need stored
+moments to determine the available ranks. Once both map rows exist, you can populate
+their comparison on the same surface before either map finishes.
+
+For example, rerun `qcp_api populate -c config.yaml -p esprho -f examples/density_esp.yaml`
+to backfill maps skipped by earlier versions. A failed surface gives its maps
+`failed_parent` (`-6`). Resetting the surface moves them to `waiting_for_parent`
+(`-5`). They become `pending` (`-1`) when all parents succeed. Comparisons follow
+the same rules for their two maps. Retry the original surface ID to release its
+children automatically. A replacement surface with a new ID needs its own maps.
+
+Once the moment sources exist, the client can generate the mesh and all its eligible maps in one invocation.
 
 ```bash
 qcp_api CLIENT --config config.yaml --record-id 1 -p isosurf esprho espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF
@@ -679,8 +692,8 @@ qcp_api client -c config.yaml -p esp_cmp --surface-id 219 220 --batch-size 10 --
 Use `--surface-id all` for all completed meshes. Include `esprho` in the
 longer chain above to generate missing density maps too.
 
-To share the integration grid with DMP and KLD, finish the meshes first, then
-populate `esprho` and run `density_eval` as shown above. Run `esp_cmp` after
+To share the integration grid with DMP and KLD, populate `esprho` and finish the
+meshes before starting `density_eval` as shown above. Run `esp_cmp` after
 the reference maps and moments finish. Mesh generation and the local ESP
 correction at the surface vertices still evaluate their own points.
 

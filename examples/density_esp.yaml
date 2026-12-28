@@ -1,4 +1,5 @@
-# Queue a reference map for each completed mesh on the shared LISA grid.
+# Queue a reference map for each surface on the shared LISA grid.
+# Failed or unfinished surfaces block their maps until the surface succeeds.
 records:
   - wave_function_id: inherit_all
     surface_id: inherit_all  # Or supply a list of mesh IDs, e.g. [219, 220].
