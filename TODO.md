@@ -9,6 +9,7 @@ Implement merging of file information
 
 # TODO 
 - Population
+  - [ ] Add `populate --preview` to report new and reused rows, tag differences and automatic dependencies without persisting jobs, prerequisites or producer registrations. Support `--preview --force` and measure the cost of expanding large requests twice before considering a default preview.
   - [ ] Organize population logic by responsibility so input templates, parent selection, validation and job creation are easy to find and maintain together.
 - Client 
   - [x] Simplify the client's `main()` by moving batch selection and workflow-specific setup into helpers.
