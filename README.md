@@ -270,7 +270,8 @@ qcp_api client -p part --filters family__stockholder method__LISA method__MBIS -
 Use `-p part Distributed_Multipoles kld` to request both evaluations explicitly. The registry
 reuses the density only for a matching wavefunction and grid. The density worker
 verifies the checkpoint digest and quadrature. BS-ISA follow-ups default to a
-150-point Treutler–Ahlrichs grid with the fine angular preset. Use
+300-point Treutler–Ahlrichs grid with the `insane` angular preset and rotation
+seed 37 (`6ab4789d491c1bc9`). Use
 `--evaluation-grid GRID_HASH` to select an existing qcp_dens grid.
 
 Use `grid_id: lisa_default` when populating either DMP or KLD to register and
@@ -280,10 +281,10 @@ select the LISA workflow grid automatically. The client also accepts
 ```yaml
 records:
   - radial_transform: treutler-ahlrichs
-    radial_points: 150
+    radial_points: 300
     angular_scheme: pruned
-    angular_preset: fine
-    rotate: 0
+    angular_preset: insane
+    rotate: 37
 ```
 
 ```bash

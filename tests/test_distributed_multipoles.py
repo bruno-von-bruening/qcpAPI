@@ -67,8 +67,9 @@ def test_dmp_sources(tmp_path):
         assert {db.get(DMP_ESP_SRF, i).distributed_multipoles_id for i in ids} == {None, result.id}
 
         # A preset and its explicit hash must resolve to the same job for either worker.
-        lisa = grid_setup.from_horton_grid({"radial": {"scheme": "treutler-ahlrichs", "points": 150},
-                                            "angular": {"scheme": "pruned", "preset": "fine"}})
+        lisa = grid_setup.from_horton_grid({"radial": {"scheme": "treutler-ahlrichs", "points": 300},
+                                            "angular": {"scheme": "pruned", "preset": "insane"}, "rotate": 37})
+        assert lisa.grid_hash == "6ab4789d491c1bc9"
         for model in ("Distributed_Multipoles", "KLD"):
             preset = dict(inputs, partitioning_id="inherit_all", grid_id="lisa_default")
             endpoint = f"/populate/{model}"

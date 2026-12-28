@@ -20,7 +20,7 @@ from run_routines.surfaces.workflow import SURFACE_WORKERS
 from server_internal.get.get_ext import return_data
 from util.code_version import populate_code_tag
 from util.config import load_worker_config
-from util.evaluation_grid import lisa_default_grid
+from util.evaluation_grid import default_evaluation_grid
 from util.job_warnings import capture_job_warnings
 from util.util import print_flush
 
@@ -127,7 +127,7 @@ def retain_fit(registry, tracker, result, stages, evaluation_grid, keep_workdir)
     tracker.archive_exclusions.extend(registry.stage_files(keep_sources=keep_workdir))
 
     # Cache samples under the grid Horton actually used.
-    grid = lisa_default_grid() if part.method == PartitionMethod.BSISA else grid_setup()
+    grid = default_evaluation_grid() if part.method == PartitionMethod.BSISA else grid_setup()
     if density := result.run_data.files.get("density"):
         manifest = read_horton_manifest(Path(tracker.working_dir))
         grid = grid_setup.from_horton_grid(manifest["settings"]["grid"])
@@ -135,7 +135,7 @@ def retain_fit(registry, tracker, result, stages, evaluation_grid, keep_workdir)
 
     # Apply overrides after caching to prevent reuse on a different grid.
     if evaluation_grid == "lisa_default":
-        grid = lisa_default_grid()
+        grid = default_evaluation_grid()
     elif evaluation_grid:
         grid = registry.resolve(grid_setup, evaluation_grid)
     registry.register(grid)

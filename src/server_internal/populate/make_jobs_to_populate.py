@@ -61,9 +61,9 @@ def camcasp_inputs(session, values, method):
 
 def default_evaluation_grid_id(session, *, horton=False):
     # Register the shared density grid once per database.
-    from util.evaluation_grid import lisa_default_grid
+    from util.evaluation_grid import default_evaluation_grid
 
-    grid = grid_setup.from_horton_grid() if horton else lisa_default_grid()
+    grid = grid_setup.from_horton_grid() if horton else default_evaluation_grid()
     if session.get(grid_setup, grid.grid_hash) is None:
         session.add(grid)
         session.flush()
