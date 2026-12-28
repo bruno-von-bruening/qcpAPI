@@ -276,8 +276,10 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
 
     from sqlalchemy import event
     @event.listens_for(engine, "connect")
-    def enable_fk(dbapi_conn, conn_record):
+    def configure_sqlite(dbapi_conn, conn_record):
         dbapi_conn.execute("PRAGMA foreign_keys=ON;")
+        # Give bulk population room to defer dirty page spills and their exclusive lock.
+        dbapi_conn.execute("PRAGMA cache_size=-16384")
     SessionDep = Annotated[Session, Depends(get_session)]
     ### LAUNCH the server via uvicorn
     # Make the app

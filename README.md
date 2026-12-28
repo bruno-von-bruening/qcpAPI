@@ -604,6 +604,11 @@ request has its own SQLModel session. SQLite still permits one writer at a
 time. Keep a single server process and run schema maintenance with workers
 stopped. No change to SQLite's journal mode is required.
 
+Each server connection can use about 16 MiB of SQLite page cache on demand.
+This reduces early writes during large population requests. In rollback
+journal mode those writes can block reads until commit. Very large requests
+can still exceed the cache. The setting lasts only for the connection.
+
 Run `curl http://127.0.0.1:8000/timings` to see the current minute and the
 previous 59 minutes, grouped by HTTP method, route and model. Each server
 process keeps its own counters in memory and starts fresh on restart.

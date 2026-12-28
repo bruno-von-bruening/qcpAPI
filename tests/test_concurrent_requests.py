@@ -252,6 +252,25 @@ def test_simultaneous_claims(queue):
     assert len({job["worker_id"] for job in jobs}) == 4
 
 
+def test_monitor_can_read_during_bulk_population(queue, monkeypatch):
+    api, engine, _ = queue
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE bulk_write (payload BLOB)")
+
+    def bulk_write(model, session, **kwargs):
+        # Exceed SQLite's usual 2 MiB cache while the transaction is still open.
+        connection = session.connection()
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        connection.exec_driver_sql("INSERT INTO bulk_write VALUES (zeroblob(4194304))")
+        assert expire_claims(engine, 600) == 0
+        session.rollback()
+        return {}
+
+    monkeypatch.setattr(populate, "populate_main", bulk_write)
+    response = api.post("/populate/DMP_ESP_SRF", json={})
+    assert response.is_success, response.text
+
+
 def test_info_while_population_waits_for_writer(queue, monkeypatch):
     api, engine, inputs = queue
     started = Event()
