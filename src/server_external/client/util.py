@@ -56,6 +56,7 @@ def worker_commands(config, tags):
     if "esp_comparison" in resolved:
         from run_routines.surfaces import run_espcmp
 
+        resolved[Producer.DENSITY] = commands[Producer.DENSITY]
         script = Path(run_espcmp.__file__).resolve()
         if not script.is_file():
             raise FileNotFoundError(script)

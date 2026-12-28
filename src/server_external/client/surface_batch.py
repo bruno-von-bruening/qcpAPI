@@ -4,12 +4,12 @@ import requests
 from util.http_util import retry_connect
 from orm_import.database_declaration import (
     ISD_SRF, ISD_SRF_File, FCHK_File, DNS_ESP_SRF, DNS_ESP_SRF_File,
-    DMP_ESP_SRF, DMP_ESP_SRF_File, DMP_vs_DNS_ESP_SRF, MOL_ESP_SRF_File,
+    DMP_ESP_SRF, DMP_ESP_SRF_File, DMP_vs_DNS_ESP_SRF, MOL_ESP_SRF, MOL_ESP_SRF_File,
     MOL_vs_DNS_ESP_SRF, MOM_File,
 )
 
 
-def surface_files(row):
+def surface_files(row, parents):
     # Enumerate dependencies without contacting the server.
     if not isinstance(row, ISD_SRF):
         yield ISD_SRF_File, row.surface_id
@@ -17,6 +17,9 @@ def surface_files(row):
         yield FCHK_File, row.wave_function_id
     elif isinstance(row, (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
         yield DNS_ESP_SRF_File, row.rho_map_id
+        if DMP_ESP_SRF.__name__ in parents or MOL_ESP_SRF.__name__ in parents:
+            # A registry link or the supplied trial recipe replaces the download.
+            return
         if isinstance(row, DMP_vs_DNS_ESP_SRF):
             yield DMP_ESP_SRF_File, row.dmp_map_id
         else:

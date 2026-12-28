@@ -30,6 +30,7 @@ def main(
     batch_size: int = 1,
     num_subworkers: int = 1,
     filters: dict | None = None,
+    output: dict | None = None,
 ) -> None:
     """Finish each batch and its follow-ups before claiming more jobs.
 
@@ -38,8 +39,8 @@ def main(
     """
 
     # Resolve every worker before reserving jobs.
-    chain, method, address, commands = configure_chain(property_chain, method, config_file)
-    address = normalize_address(address)
+    chain, method, config, commands = configure_chain(property_chain, method, config_file)
+    address = normalize_address(config.address)
     check_server(address)
 
     # Thread and memory limits apply per subprocess.
@@ -49,6 +50,7 @@ def main(
         num_threads=num_threads,
         memory_GB=mem_GB,
         test=do_test,
+        output={**config.output.model_dump(), **(output or {})},
         config_file=os.path.realpath(config_file),
     )
 

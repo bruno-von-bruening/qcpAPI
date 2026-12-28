@@ -724,6 +724,38 @@ qcp_api client -c config.yaml -p esp_cmp --surface-id 219 220 --batch-size 10 --
 Use `--surface-id all` for all completed meshes. Include `esprho` in the
 longer chain above to generate missing density maps too.
 
+### ESP output and temporary maps
+
+Use matching local builds of qcpAPI, qcp_dens, qcp_objects and qcp_global_utils
+for these output settings. Each calculation starts its own worker, records its
+own timings and uploads its own results. The batch shares the mesh and the
+reference ESP. It decodes downloaded inputs once into local NPZ arrays.
+
+```bash
+# Compute statistics for individual distributed maps without writing their values.
+qcp_api client -c config.yaml -p espdmp --no-store-map
+```
+
+Clients default to retaining maps. Set these optional defaults in the
+client configuration. Explicit CLI switches override the settings.
+
+```yaml
+output:
+  store_map: false             # Keep statistics for new multipole and difference jobs.
+  store_surface_density: false # Omit density samples at the final mesh vertices.
+```
+
+The mesh always retains vertices, faces, normalized weights and metadata.
+Use `--no-store-surface-density` to omit the optional vertex densities.
+The density ESP contains values, units and mesh hashes. All permanent files
+use JSON/XZ. Temporary NPZ maps live in the batch registry, outside individual
+work directories. The client removes the registry after the batch, including
+on errors and with `--keep-workdir`. Statistics-only differences write no map.
+
+A later comparison can regenerate a trial from its moments, rank mask and
+expansion center with the matching qcp_dens version. A reset of a job that
+already has a downloadable file refreshes it to avoid serving stale values.
+
 To share the integration grid with DMP and KLD, populate `esprho` and finish the
 meshes before starting `density_eval` as shown above. Run `esp_cmp` after
 the reference maps and moments finish. Mesh generation and the local ESP

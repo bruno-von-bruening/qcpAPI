@@ -26,7 +26,9 @@ def test_surface_worker_records_measured_topology(tmp_path, monkeypatch, topolog
     monkeypatch.setattr(workflow, "surface_report", Mock(return_value={"spacings": [record.spacing]}))
     monkeypatch.setattr(workflow, "load_json_or_yaml", Mock(return_value=mesh))
 
-    workflow.surface(record, ["qcp_dens", "ISODENS_SURF"], Mock(), None, tmp_path)
+    registry = Mock()
+    registry.surface_output.return_value = tmp_path / "mesh.json.xz"
+    workflow.surface(record, ["qcp_dens", "ISODENS_SURF"], registry, None, tmp_path)
     assert (record.num_vertices, record.num_faces) == (8, 12)
     assert (record.num_bodies, record.genus) == (topology.get("num_bodies"), topology.get("genus"))
 
@@ -97,3 +99,30 @@ def test_claim_release_and_resume(tmp_path, monkeypatch):
         assert not queue.path.exists()
         assert api.get("/job_batch/surfaces?pending=true").json() == [2, 3]
     engine.dispose()
+
+
+def test_temporary_trial_lifetime(tmp_path):
+    from server_external.client.registry import ChainRegistry, registry_directory
+
+    # A failed comparison must release both links without touching the kept job.
+    work = tmp_path / "kept-job"
+    work.mkdir()
+    with pytest.raises(RuntimeError, match="comparison failed"):
+        with registry_directory(tmp_path) as scratch:
+            registry = ChainRegistry("test", scratch, join_maps=True)
+            trial = registry.surface_output(work, "multipolar", temporary=True)
+            trial.write_bytes(b"trial")
+            registry.retain_map_output("DMP_ESP_SRF_File", 1, trial)
+            cached = scratch / "DMP_ESP_SRF_File" / "1" / "input.npz"
+            assert cached.samefile(trial) and not list(work.iterdir())
+            raise RuntimeError("comparison failed")
+    assert work.exists() and not trial.exists() and not cached.exists()
+
+
+def test_output_settings_in_client_config(tmp_path):
+    from util.config import load_worker_config
+
+    config = tmp_path / "worker.yml"
+    config.write_text("environment: {}\noutput: {store_map: false, store_surface_density: false}\n")
+    output = load_worker_config(str(config)).output
+    assert not output.store_map and not output.store_surface_density

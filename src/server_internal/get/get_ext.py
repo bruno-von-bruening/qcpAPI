@@ -109,6 +109,18 @@ def make_production_data(data:return_data)->return_data:
             data.sub_entries[Code.__name__] = data.record.code_entry
             if isinstance(data.record, DNS_ESP_SRF) and data.record.grid_setup is not None:
                 data.sub_entries[grid_setup.__name__] = data.record.grid_setup
+
+            # A reset of a previously stored result must replace its file along with the statistics.
+            if isinstance(data.record, (DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
+                previous = data.record.map_file
+                if previous is not None:
+                    data.sub_entries[type(previous).__name__] = previous
+
+            # A statistics-only trial can be reconstructed from its original moment recipe.
+            if isinstance(data.record, (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
+                trial = data.record.dmp_map if isinstance(data.record, DMP_vs_DNS_ESP_SRF) else data.record.mol_map
+                if trial.map_file is None:
+                    data.sub_entries[type(trial).__name__] = trial
         #elif NAME_DISPOL == UNIQUE_NAME:
         #    production_data=dict(
         #        wfn_entry=record.wave_function,

@@ -66,6 +66,10 @@ def main(argv=None):
     parser.add_argument("--record-id", "--surface-id", nargs="+", dest="record_ids",
                         help="Select IDs in the first table. For esp_cmp use mesh IDs or all completed meshes")
     parser.add_argument("--batch-size", type=int, default=1, help="Maximum jobs per claim and upload (default 1)")
+    parser.add_argument("--store-map", action=argparse.BooleanOptionalAction,
+                        help="Keep portable multipole and difference maps alongside their statistics.")
+    parser.add_argument("--store-surface-density", action=argparse.BooleanOptionalAction,
+                        help="Include the density at each vertex in the permanent mesh.")
     parser.add_argument("--num-subworkers", "--subworkers", type=int, default=1,
                         help="Local processes per batch. Threads and memory are per process")
     parser.add_argument("--keep-workdir", action="store_true",
@@ -141,7 +145,8 @@ def main(argv=None):
         args.config,
         num_threads, memory,
         max_iter, delay, scratch_dir=args.scratch_dir, do_test=do_test,
-        filters=filters,
+        filters=filters, output={key: value for key, value in vars(args).items()
+                                 if key in ("store_map", "store_surface_density") and value is not None},
         record_ids=args.record_ids, batch_size=args.batch_size, num_subworkers=args.num_subworkers,
         property_chain=prop_chain, automatic=automatic, evaluation_grid=args.evaluation_grid, method=method, keep_workdir=args.keep_workdir
     )

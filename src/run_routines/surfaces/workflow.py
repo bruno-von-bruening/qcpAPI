@@ -1,6 +1,7 @@
 """Run the configured surface and potential executables in the worker's job directory."""
 
 import json
+from copy import copy
 from pathlib import Path
 from shlex import join
 
@@ -19,6 +20,7 @@ from orm_import.qcAPI_database import RecordStatus
 from qcpAPI.data_passing import job_results, my_run_data
 from run_routines.resource_usage import resource_summary
 from run_routines.worker_config import density_config
+from util.producers import Producer
 
 
 def surface_report(directory):
@@ -27,10 +29,27 @@ def surface_report(directory):
     return yaml.safe_load((path if path.exists() else directory / "results.yaml").read_text())
 
 
+def read_mesh(path):
+    if path.suffix == ".npz":
+        from qcp_objects.objects.surface_files import read_surface_file
+        return read_surface_file(path)
+    return load_json_or_yaml(str(path))
+
+
 def run_command(command, arguments):
     # Scripts manage their own runtime settings.
     argv = [*command, *map(str, arguments)]
     run_shell_command(join(argv), stdout_file="calculation.out", stderr_file="calculation.err")
+
+
+def surface_config(command, job, path, *, store_map=True, **changes):
+    # Ask the worker to write only products this job or a later comparison needs.
+    from qcp_global_utils.environment.file_handling import OutputFormat
+    stem, fmt = OutputFormat.split_path(path)
+    output = dict(filename=str(stem), format=fmt.value)
+    if job != "ISODENS_SURF":
+        output.update(store_map=store_map, store_statistics=True)
+    return density_config(command[:2], job, output=output, **changes)
 
 
 def surface(record, command, registry, settings, directory):
@@ -42,10 +61,10 @@ def surface(record, command, registry, settings, directory):
 
     # Pass the percentage deviation from the target density directly to the worker.
     checkpoint = registry.surface_input(FCHK_File, record.wave_function_id, directory)
-    path = directory / "surface.json.xz"
+    path = registry.surface_output(directory, "surface", temporary=not registry.store_surface_density)
     targets = dict(iso_density=record.iso_density, grid_spacing=record.spacing,
                    refinement_tol_perc=record.relative_refinement_prc)
-    config = density_config(command[:2], "ISODENS_SURF", job_targets=targets, output_file=str(path),
+    config = surface_config(command, "ISODENS_SURF", path, job_targets=targets,
                             density_evaluation={"wave_function": str(checkpoint)})
     source = directory / "ISODENS_SURF.yml"
     source.write_text(yaml.safe_dump(config, sort_keys=False))
@@ -54,7 +73,7 @@ def surface(record, command, registry, settings, directory):
     # Read back what the worker actually computed.
     report = surface_report(directory)
     spacing, = report["spacings"]
-    mesh = load_json_or_yaml(str(path))
+    mesh = read_mesh(path)
     record.num_faces, record.num_vertices = len(mesh["faces"]), len(mesh["vertices"])
     # Older workers omitted topology. Clear stale values when rerunning with one.
     meta = mesh.get("meta", {})
@@ -71,14 +90,14 @@ def density_map(record, command, registry, settings, directory):
         raise ValueError("Density ESP requires its registered grid setup")
     checkpoint = registry.surface_input(FCHK_File, record.wave_function_id, directory)
     mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
-    path = directory / "density.json.xz"
-    if load_json_or_yaml(str(mesh))["length_units"].upper() != "BOHR":
+    path = registry.surface_output(directory, "density", temporary=registry.join_maps)
+    if read_mesh(mesh)["length_units"].upper() != "BOHR":
         raise ValueError("qcp_dens ESP requires surface coordinates in bohr")
     # Use the exact kernel recipe stored with the row, including an explicitly disabled switch.
     if record.settings is None:
         raise ValueError("Historical density ESP settings are unknown; queue a job with an explicit recipe")
     config = directory / "ESP.yml"
-    document = density_config(command[:2], "ESP", output_file=str(path),
+    document = surface_config(command, "ESP", path,
                               density_evaluation={"wave_function": str(checkpoint)},
                               job_targets=dict(surfaces=[str(mesh)], range_separation=record.settings["range_sep"]))
     config.write_text(yaml.safe_dump(document, sort_keys=False))
@@ -113,23 +132,28 @@ def multipole_map(record, command, registry, settings, directory):
         source = registry.resolve(Distributed_Multipoles, record.distributed_multipoles_id)
         moments = directory / "recomputed.mom"
         source.to_object().write_orient_moment_file(str(moments), decimal_places=17)
-    path = directory / "multipolar.json.xz"
-    fields = run_multipole_worker(command, ranks, mesh, moments, path)
+    path, fields = run_multipole_worker(record, command, registry, directory, "multipolar", ranks, mesh, moments)
     return map_result(record, path, DMP_ESP_SRF_File, DMP_ESP_SRF_Stats, fields)
 
 
-def run_multipole_worker(command, ranks, mesh, moments, path, center=None):
+def run_multipole_worker(record, command, registry, directory, stem, ranks, mesh, moments, center=None):
+    temporary = type(record) in registry.trial_sources
+    write = registry.store_map or temporary
+    path = registry.surface_output(directory, stem, temporary=temporary)
+
+
     # Pass the original source to the density worker, which owns translation and evaluation.
     targets = {"multipoles": str(moments), "grid": str(mesh), "ranks": ranks}
     if center is not None:
         targets["expansion_center"] = list(center)
-    config = path.with_suffix("").with_suffix(".yml")
-    document = density_config(command[:2], "MUL_ESP", job_targets=targets, output_file=str(path))
+    config = directory / (stem + ".yml")
+    document = surface_config(command, "MUL_ESP", path, job_targets=targets, store_map=write)
     config.write_text(yaml.safe_dump(document, sort_keys=False))
     run_command(command, ["-c", config])
 
     # Read the statistics object named by this job's result manifest.
-    return load_json_or_yaml(str(path.parent / surface_report(path.parent)["files"]["statistics"]))
+    fields = load_json_or_yaml(str(directory / surface_report(directory)["files"]["statistics"]))
+    return path if write else None, fields
 
 
 def molecular_map(record, command, registry, settings, directory):
@@ -148,29 +172,48 @@ def molecular_map(record, command, registry, settings, directory):
     inputs = directory / "moments.json"
     inputs.write_text(json.dumps(request, allow_nan=False))
     mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
-    path = directory / "molecular.json.xz"
-    fields = run_multipole_worker(command, ranks, mesh, inputs, path, record.expansion_center)
+    path, fields = run_multipole_worker(record, command, registry, directory, "molecular", ranks, mesh,
+                                        inputs, record.expansion_center)
     return map_result(record, path, MOL_ESP_SRF_File, MOL_ESP_SRF_Stats, fields)
+
+
+def trial_input(model, key, file_model, registry, directory):
+    # Prefer the exact trial linked by a preceding stage, then a stored file.
+    trial = registry.records.get((model, key))
+    cached = registry.staging / file_model.__name__ / str(key)
+    if trial is None or any(cached.glob("input.*")):
+        return registry.surface_input(file_model, key, directory)
+
+    # A statistics-only trial can also be compared after its original registry expired.
+    if trial.status != RecordStatus.succeeded:
+        raise ValueError(f"Trial {model.__name__} {key} has not succeeded")
+    command = (*registry.commands[Producer.DENSITY], "MUL_ESP", "--execute", *registry.replay_options)
+    replay = copy(registry)
+    replay.trial_sources = {model}
+    files, _ = SURFACE_WORKERS[model](trial, command, replay, None, directory)
+    return Path(files[file_model.__name__])
 
 
 def difference_map(record, command, registry, settings, directory):
     # Pass the multipolar potential as the trial and the density potential as the reference.
     if isinstance(record, MOL_vs_DNS_ESP_SRF):
-        trial = registry.surface_input(MOL_ESP_SRF_File, record.mol_map_id, directory)
+        trial = trial_input(MOL_ESP_SRF, record.mol_map_id, MOL_ESP_SRF_File, registry, directory)
         output, stats = MOL_vs_DNS_ESP_SRF_File, MOL_vs_DNS_ESP_SRF_Stats
     else:
-        trial = registry.surface_input(DMP_ESP_SRF_File, record.dmp_map_id, directory)
+        trial = trial_input(DMP_ESP_SRF, record.dmp_map_id, DMP_ESP_SRF_File, registry, directory)
         output, stats = DMP_vs_DNS_ESP_SRF_File, DMP_vs_DNS_ESP_SRF_Stats
     reference = registry.surface_input(DNS_ESP_SRF_File, record.rho_map_id, directory)
     mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
-    path = directory / "difference.json.xz"
+    path = registry.surface_output(directory, "difference")
     statistics = directory / "difference_statistics.json"
-    run_command(command, ["--surface", mesh, "--trial", trial, "--ref", reference,
-                          "-o", path, "--statistics", statistics])
+    arguments = ["--surface", mesh, "--trial", trial, "--ref", reference, "--statistics", statistics]
+    if registry.store_map:
+        arguments.extend(["-o", path])
+    run_command(command, arguments)
 
     # Read statistics computed with the verified surface in the density environment.
     fields = load_json_or_yaml(str(statistics))
-    return map_result(record, path, output, stats, fields)
+    return map_result(record, path if registry.store_map else None, output, stats, fields)
 
 
 def map_result(record, path, file_model, stats_model, fields):
@@ -178,7 +221,8 @@ def map_result(record, path, file_model, stats_model, fields):
     if "avr" in fields:
         fields.setdefault("mean", fields.pop("avr"))
     stats = stats_model.model_validate({"id": record.id, **fields})
-    return {file_model.__name__: str(path)}, {stats_model.__name__: stats}
+    files = {file_model.__name__: str(path)} if path else {}
+    return files, {stats_model.__name__: stats}
 
 
 SURFACE_WORKERS = {
@@ -191,6 +235,23 @@ SURFACE_WORKERS = {
 }
 
 
+def portable_outputs(record, files, run_data, registry, directory):
+    # Scratch arrays may feed several comparisons. Only portable files can enter the upload.
+    run_data.stats_only = not (registry.store_map or isinstance(record, (ISD_SRF, DNS_ESP_SRF)))
+    uploads = {}
+    for model, path in files.items():
+        path = Path(path)
+        if path.suffix == ".npz":
+            run_data.registry_files[model] = str(path)
+            if run_data.stats_only:
+                continue
+            from qcp_objects.objects.surface_files import read_surface_file, write_surface_file
+            target = directory / path.with_suffix(".json.xz").name
+            path = write_surface_file(target, read_surface_file(path))
+        uploads[model] = str(path)
+    return uploads
+
+
 def run_surface_job(tracker, record, command, registry, settings):
     # Use the standard result uploader for each stage.
     directory = Path(tracker.working_dir).resolve()
@@ -198,7 +259,7 @@ def run_surface_job(tracker, record, command, registry, settings):
     files, sub_entries = {}, {}
     run_data = my_run_data(run_directory=str(directory))
     try:
-        files, sub_entries = calculate(record, command, registry, settings, directory)
+        products, sub_entries = calculate(record, command, registry, settings, directory)
 
         # Each density invocation writes one whole-job process-tree report in its own directory.
         reports = list((directory / "results_supp").glob("*_resources.yml"))
@@ -210,9 +271,13 @@ def run_surface_job(tracker, record, command, registry, settings):
 
         # Local copies of registered parents are already available from their file tables.
         tracker.archive_exclusions.append("inputs")
+        files = portable_outputs(record, products, run_data, registry, directory)
         record.status = RecordStatus.succeeded
     except Exception as exc:
         tracker.add_error(f"Could not complete {type(record).__name__}: {exc}")
         record.status = RecordStatus.failed
+    finally:
+        # NPZ is local scratch, even if a calculation or JSON conversion failed.
+        tracker.archive_exclusions.extend(str(path.relative_to(directory)) for path in directory.rglob("*.npz"))
     return tracker, job_results(record=record, run_data=run_data,
                                 sub_entries=sub_entries, files_for_entries=files)

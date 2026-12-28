@@ -140,6 +140,11 @@ def submit_one(session, version, item, files):
     output = None
     if model in SURFACES and success:
         output = name + "_File"
+        # A mesh and its reference potential are required. Trial and difference arrays are optional.
+        if model not in (ISD_SRF, DNS_ESP_SRF) and data.get("stats_only") is True:
+            if name + "_Stats" not in children:
+                raise ValueError("Missing surface statistics")
+            output = None
         if model is not ISD_SRF:
             allowed.add(name + "_Stats")
             if children[name + "_Stats"]["id"] != key:

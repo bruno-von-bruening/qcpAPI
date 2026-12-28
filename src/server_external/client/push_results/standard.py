@@ -78,7 +78,10 @@ def prepare_standard_results(tracker, results):
             return value.model_dump(mode="json")
         return value
 
-    return dict(main_record=record.model_dump(mode="json"), sub_entries=serialize(results.sub_entries))
+    data = dict(main_record=record.model_dump(mode="json"), sub_entries=serialize(results.sub_entries))
+    if results.run_data.stats_only:
+        data["stats_only"] = True
+    return data
 
 
 def push_standard_results(tracker:Tracker,results:job_results, serv_adr, worker_id:str, do_test=False, delete_local=True):

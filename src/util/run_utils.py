@@ -1,5 +1,6 @@
 from . import *
 from .import_helper import *
+from .config import SurfaceOutput
 
 
 def list_to_string(the_list):
@@ -34,6 +35,7 @@ class ClientSettings(myBaseModel):
     num_threads: int | None = Field(default=None, gt=0)
     memory_GB: float | None = None
     test: bool = False
+    output: SurfaceOutput = SurfaceOutput()
 
 
 @validate_call

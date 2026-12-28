@@ -58,6 +58,11 @@ class ChainRegistry:
         self.files = {}
         self.downloads = {}
         self.join_maps = join_maps
+        self.store_map = True
+        self.store_surface_density = True
+        self.trial_sources = set()
+        self.replay_tag = None
+        self.replay_options = ()
         self.join_kld = join_kld
         self.keep_density = join_kld
         self.sampled_densities = {}
@@ -131,9 +136,22 @@ class ChainRegistry:
             path = self.checkpoint(key, target)
         else:
             path = self.download(model, key, target / model.__name__)
+            # Decode legacy JSON once before the registry hands inputs to subprocesses.
+            if self.join_maps and path.name.endswith((".json", ".json.xz", ".json.gz")):
+                from qcp_objects.objects.surface_files import read_surface_file, write_surface_file
+
+                path = write_surface_file(target / f"{model.__name__}.npz", read_surface_file(path))
         if self.join_maps:
             return path.rename(target / ("input" + "".join(path.suffixes)))
         return path
+
+    def surface_output(self, directory, stem, *, temporary=False):
+        # The batch owns scratch files, even when individual job directories are kept.
+        if not temporary:
+            return directory / (stem + ".json.xz")
+        scratch = self.staging / "outputs" / directory.name
+        scratch.mkdir(parents=True, exist_ok=True)
+        return scratch.resolve() / (stem + ".npz")
 
     def retain_map_output(self, model, key, path):
         # Link before the normal uploader removes the worker directory.

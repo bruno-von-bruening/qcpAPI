@@ -1,12 +1,13 @@
 from util.http_util import retry_connect
 from util.producers import HORTON_METHODS, PartitionMethod, Producer, choose_partition_code
 from pathlib import Path
+from copy import copy
 from tempfile import mkdtemp
 from shutil import copyfileobj
 import tarfile
 from .surface_batch import surface_files
 from .body import failed_job_result
-from util.code_version import register_code_version
+from util.code_version import populate_code_tag, register_code_version
 from util.run_utils import ClientSettings
 
 from . import *
@@ -131,6 +132,16 @@ def prepare_kld_script(tracker: Tracker, record, registry: ChainRegistry):
 # WF = Annotated[Wave_Function, BeforeValidator(must_be_wave_function)]
 # sqlmodel_inst = Annotated[, BeforeValidator(must_be_wave_function)]
 
+def density_options(tracker):
+    # Replayed trials use the same hardware limits as directly requested maps.
+    options = []
+    if tracker.num_threads:
+        options.extend(["--threads", str(tracker.num_threads)])
+    if tracker.memory_GB:
+        options.extend(["--memory-limit", str(int(tracker.memory_GB * 1024**3))])
+    return tuple(options)
+
+
 @val_call
 def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, registry) -> Callable:
 
@@ -171,11 +182,12 @@ def prepare_script(tracker:Tracker, results:return_data, max_iter:int|None, regi
 
         # The density dispatcher executes each surface command immediately.
         if worker in DENSITY_COMMANDS:
-            command = (*command, DENSITY_COMMANDS[worker], "--execute")
-            if tracker.num_threads is not None:
-                command += ("--threads", str(tracker.num_threads))
-            if tracker.memory_GB is not None:
-                command += ("--memory-limit", str(int(tracker.memory_GB * 1024**3)))
+            command = (*command, DENSITY_COMMANDS[worker], "--execute", *density_options(tracker))
+        # A reset must refresh an existing download without changing sibling jobs.
+        registry = copy(registry)
+        registry.replay_options = density_options(tracker)
+        if f"{type(results.record).__name__}_File" in results.sub_entries:
+            registry.store_map = True
         settings = results.sub_entries.get(grid_setup.__name__)
         return partial(run_surface_job, tracker, results.record, command, registry, settings)
     elif NAME_DISPOL == UNIQUE_NAME:
@@ -214,6 +226,23 @@ def prepare_dispol_script(
     return script
 
 
+def prepare_trial(job, registry):
+    # A comparison may outlive its trial's scratch files. Verify the replay producer once per batch.
+    for model, file_model in ((DMP_ESP_SRF, DMP_ESP_SRF_File), (MOL_ESP_SRF, MOL_ESP_SRF_File)):
+        trial = job.sub_entries.get(model.__name__)
+        if trial is None:
+            continue
+        registry.join_maps = True
+        if any((registry.staging / file_model.__name__ / str(trial.id)).glob("input.*")):
+            return
+        if registry.replay_tag is None:
+            registry.replay_tag = populate_code_tag(registry.address, registry.commands[Producer.DENSITY])
+        if registry.replay_tag != trial.code_tag:
+            raise ValueError(f"Trial {trial.id} requires {trial.code_tag}, found {registry.replay_tag}")
+        if model is DMP_ESP_SRF and trial.distributed_multipoles_id is None:
+            registry.surface_input(MOM_File, trial.partitioning_id, registry.staging)
+
+
 def prepare(job, registry, settings: ClientSettings, max_iter):
     # Apply worker defaults to this tracker only. Sibling jobs share settings.
     record = job.record
@@ -231,10 +260,14 @@ def prepare(job, registry, settings: ClientSettings, max_iter):
     Path(tracker.working_dir).mkdir()
     with cd(tracker.working_dir):
         try:
+            registry.store_map = settings.output.store_map
+            registry.store_surface_density = settings.output.store_surface_density
             for entry in job.sub_entries.values():
                 registry.register(entry)
+            if isinstance(record, (MOL_vs_DNS_ESP_SRF, DMP_vs_DNS_ESP_SRF)):
+                prepare_trial(job, registry)
             if registry.join_maps and type(record) in SURFACE_WORKERS:
-                for model, key in surface_files(record):
+                for model, key in surface_files(record, job.sub_entries):
                     registry.surface_input(model, key, registry.staging)
             elif registry.density_key and isinstance(record, DNS_ESP_SRF):
                 # Track the checkpoint move in the parent before dispatch to a spawned worker.
@@ -251,7 +284,7 @@ def prefetch(jobs, registries):
     for job in jobs:
         registry = registries[job.worker_id]
         if type(job.record) in SURFACE_WORKERS:
-            keys = surface_files(job.record)
+            keys = surface_files(job.record, job.sub_entries)
         elif "FCHK_File" in job.sub_entries:
             keys = [(FCHK_File, job.sub_entries["FCHK_File"].id)]
         else:

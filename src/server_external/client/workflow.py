@@ -150,7 +150,7 @@ def configure_chain(property_chain, method, config_file):
     if properties == [DENSITY_EVAL]:
         config = load_worker_config(config_file)
         commands = worker_commands(config, [Producer.HORTON, Producer.DENSITY, *PROPERTY_WORKERS[DNS_ESP_SRF]])
-        return properties, method, config.address, commands
+        return properties, method, config, commands
 
     chain = [get_object_for_tag(prop) for prop in properties]
     if not chain:
@@ -188,7 +188,7 @@ def configure_chain(property_chain, method, config_file):
         tags.extend(workers)
     commands = worker_commands(config, tags)
 
-    return chain, method, config.address, commands
+    return chain, method, config, commands
 
 
 def selected_ids(address, chain, record_ids, size) -> Iterator[list[str | int] | None]:
@@ -247,6 +247,11 @@ class JobGroup:
         self.shared = ChainRegistry(address, staging, commands=commands, join_kld=KLD in chain[1:], esp_grids=esp_grids,
                                     join_maps=chain[0] in SURFACE_WORKERS and (size > 1 or len(chain) > 1))
 
+        # Only trials consumed later in this chain need a scratch map.
+        for trial, comparison in ((DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF), (MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
+            if comparison in chain:
+                self.shared.trial_sources.add(trial)
+
     def registry_for(self, job):
         # Surface jobs share inputs. Each fit owns a movable checkpoint.
         if self.shared.join_maps:
@@ -271,7 +276,7 @@ class JobGroup:
         if type(row) in SURFACE_WORKERS:
             if type(row) is self.chain[0]:
                 self.leads.append(row)
-            for model, path in result.files_for_entries.items():
+            for model, path in {**result.files_for_entries, **result.run_data.registry_files}.items():
                 registry.retain_map_output(model, row.id, path)
         elif isinstance(row, ElectrostaticPartitioning) and ISA_Weights.__name__ in result.sub_entries:
             # Only automatic BS-ISA adds DMP to the default KLD chain.

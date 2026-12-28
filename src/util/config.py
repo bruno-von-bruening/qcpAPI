@@ -187,8 +187,14 @@ class qcAPI_server_config(config_base,controller_model):
     def database_extension(cls, value: str) -> str:
         return value.replace('.db','')+'.db'
 
+class SurfaceOutput(BaseModel):
+    # The reference ESP and mesh are always retained as portable files.
+    store_map: bool = True
+    store_surface_density: bool = True
+
+
 class qcAPI_worker_config(config_base):
-    pass
+    output: SurfaceOutput = SurfaceOutput()
 
 
 ###### HANDLE CONFIG

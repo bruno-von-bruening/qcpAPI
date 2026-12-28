@@ -36,7 +36,7 @@ def get_file(address: pdtc_address, object:str ,id: str|int, drop_name: str=None
             raise ValueError(f"File extension mismatch for {destination} and {filename}")
 
         # Preserve text validation across chunk boundaries and publish only complete files.
-        validate_text = extension not in {"gz", "xz"} if binary is None else binary
+        validate_text = extension not in {"gz", "xz", "npz"} if binary is None else binary
         decoder = getincrementaldecoder("utf-8")() if validate_text else None
         with TemporaryDirectory(dir=destination.parent) as temp:
             path = Path(temp) / "download"
