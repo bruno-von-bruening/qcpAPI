@@ -142,7 +142,16 @@ def track_changes(session, context):
         if hasattr(row, "status") or isinstance(row, (ISA_Weights, Molecular_Multipoles)):
             changed[row.__table__].add(row.id)
     for row in session.dirty:
-        if hasattr(row, "status") and inspect(row).attrs.status.history.has_changes():
+        if not hasattr(row, "status"):
+            continue
+
+        # A claim leaves the parent unfinished. Keep retries from a failed
+        # status and changes with unknown history on the normal cascade path.
+        history = inspect(row).attrs.status.history
+        if (row.status == RecordStatus.running and history.deleted
+                and history.deleted[0] in (RecordStatus.pending, RecordStatus.worker_lost)):
+            continue
+        if history.has_changes():
             changed[row.__table__].add(row.id)
 
 

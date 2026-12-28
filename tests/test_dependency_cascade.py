@@ -108,6 +108,32 @@ def test_missing_parent_and_repair(maps):
     assert comparison.status == RecordStatus.waiting_for_parent
 
 
+@pytest.mark.parametrize("initial", [RecordStatus.pending, RecordStatus.worker_lost])
+def test_claim_skips_rechecking_waiting_children(maps, initial):
+    db, wfn, fit, surface, *_ = maps
+    wfn.status = initial
+    db.commit()
+    assert wfn.status == initial
+
+    # Record real dependency UPDATEs, including those that would match no rows.
+    updates = []
+    @event.listens_for(db.get_bind(), "before_cursor_execute")
+    def observe(conn, cursor, statement, params, context, many):
+        if statement.startswith("UPDATE") and "RETURNING" in statement:
+            updates.append(statement)
+
+    wfn.status = RecordStatus.running
+    db.commit()
+    assert not updates
+    assert fit.status == surface.status == RecordStatus.waiting_for_parent
+
+    # Failure changes readiness and still reaches both children immediately.
+    wfn.status = RecordStatus.failed
+    db.commit()
+    assert updates
+    assert fit.status == surface.status == RecordStatus.failed_parent
+
+
 def test_branching_cascade(maps):
     db, wfn, fit, surface, trial, density, comparison = maps
     descendants = (fit, surface, trial, density, comparison)

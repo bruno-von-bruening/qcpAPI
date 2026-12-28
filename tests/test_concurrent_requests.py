@@ -251,6 +251,9 @@ def test_simultaneous_claims(queue):
         jobs = [job for result in clients.map(claim, range(8)) for job in result]
     assert sorted(job["record"]["id"] for job in jobs) == [1, 2, 3, 4]
     assert len({job["worker_id"] for job in jobs}) == 4
+    routes = api.get("/timings").json()["routes"]
+    for route in ("GET /get_next/ISD_SRF", "POST /job_batch/claim/ISD_SRF"):
+        assert routes[route]["ms"]["cascade"]["maximum"] == 0
 
 
 def test_queued_writes_leave_threads_for_reads(queue, monkeypatch):
