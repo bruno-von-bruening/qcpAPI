@@ -10,7 +10,22 @@ from sqlmodel import Session, SQLModel, create_engine
 from orm_import.database_declaration import Compound, Conformation, ElectrostaticPartitioning
 from qcpAPI.bin.populate import main
 from server_internal.populate.populate import populate_main
+from server_internal.populate.util import population_summary
 from test_hirshfeld_workflow import get_record, populate_wave_function, run_cli, version_only_worker, workflow_server
+
+
+def test_population_summary_aligns_counts_and_tag_comments():
+    # Mixed batches include exact matches, multiple producer versions and automatic KLDs.
+    message = population_summary(ElectrostaticPartitioning, 4, 347, queued_kld=12,
+                                 variants={"different code_tag A": 247, "different code_tag B": 9})
+    assert message.splitlines() == [
+        "ElectrostaticPartitioning",
+        "- POPULATED  :   4",
+        "- REUSED     : 347  (247 with different code_tag A)",
+        "                    (9 with different code_tag B)",
+        "- QUEUED KLD :  12",
+        "Use --force to create the requested variants.",
+    ]
 
 
 def test_conformation_population_counts_existing_rows_once():
@@ -29,6 +44,7 @@ def test_conformation_population_counts_existing_rows_once():
         # The counters and omitted IDs describe the same existing rows.
         assert result["counts"]["already_there"] == 72
         assert result["counts"]["populated"] == 13
+        assert "- POPULATED : 13\n- REUSED    : 72" in result["message"]
         assert sorted(result["ids"]["omitted"]) == sorted(first["ids"]["succeeded"])
 
 
@@ -103,7 +119,7 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
         template = capsys.readouterr().out
         # Inherited parents must be complete. An explicit Psi4 schedule can create its own checkpoint.
         molpol.write_text(template.replace("wfn_id: inherit_all", f"wfn_id: [{wave_function_id}]"))
-        assert "Populated 0 " in run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
+        assert "- POPULATED : 0" in run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
         molpol.write_text(template.replace("wfn_id: inherit_all", f"ids: [{wave_function_id}]"))
         run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
 
@@ -111,9 +127,9 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
         Path(environment["horton"]["script"]).write_text("print('2.0')\n")
         for table, inputs in (("part", path), ("wfn", tmp_path / "levels.yaml"), ("Molecular_Polarizability", molpol)):
             args = ("populate", table, "--files", str(inputs))
-            assert "Omitted 1" in run_cli(config, *args)
-            assert "Populated 1 " in run_cli(config, *args, "--force")
-            assert "Populated 0 " in run_cli(config, *args, "--force")
+            assert ": 1  (different code_tag:" in run_cli(config, *args)
+            assert "POPULATED : 1" in " ".join(run_cli(config, *args, "--force").split())
+            assert "POPULATED : 0" in " ".join(run_cli(config, *args, "--force").split())
 
 
 def test_multi_file_population_and_group_cascade(tmp_path):
@@ -125,7 +141,7 @@ def test_multi_file_population_and_group_cascade(tmp_path):
             path.write_text(yaml.safe_dump({"records": [{"radial_points": size} for size in sizes]}))
             files.append(str(path))
         result = run_cli(config, "populate", "grid_setup", "--files", *files)
-        assert "Populated 3 " in result and "Reused 1 " in result
+        assert "grid_setup\n- POPULATED : 3\n- REUSED    : 1" in result
 
         # A group tree can list its child first or last and reuse the same membership.
         groups = {"records": [{"id": 1, "name": "parent", "lower": [2]},

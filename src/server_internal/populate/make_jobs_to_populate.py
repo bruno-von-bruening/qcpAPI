@@ -17,6 +17,7 @@ from orm_import.database_declaration import (
     KLD, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Wave_Function,
 )
 from util.camcasp import camcasp_settings, check_dma_grid, default_camcasp_grid
+from .util import population_summary
 
 
 def eligible_grids(session, camcasp=False, method=None):
@@ -130,7 +131,7 @@ def dmp_rows(session, records):
 
 
 def tag_change(field, existing, requested):
-    return f"existing {field}={existing}, requested {field}={requested}"
+    return f"different {field}: {existing} -> {requested}"
 
 
 def populate_dmp(session, requests, force):
@@ -634,14 +635,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
     tracker.counter.populated += len(created)
     tracker.counter.already_there += len(existing)
 
-    # Report how many requested variants would be added with --force.
-    message = f"Populated {len(created)} {model.__name__} entries. Reused {len(existing)} existing entries."
-    if kld_code_tag:
-        message += f" Queued {kld_created} KLD entries."
-    if variants:
-        message += f" Omitted {sum(variants.values())} new variants of the reused entries."
-        for change, count in sorted(variants.items()):
-            message += f"\n  {count} with {change}"
-        message += "\nUse --force to create the requested variants."
-    tracker.messanger.add_message(message)
+    # Keep automatic follow-ups separate from the requested model's totals.
+    extra = {"queued_kld": kld_created} if kld_code_tag else {}
+    tracker.messanger.add_message(population_summary(model, len(created), len(existing), variants=variants, **extra))
     return tracker

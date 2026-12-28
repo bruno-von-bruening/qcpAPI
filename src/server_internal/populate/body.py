@@ -1,6 +1,6 @@
 from . import *
 from .populate_ext import *
-from .util import pop_tracker
+from .util import pop_tracker, population_summary
 from .make_jobs_to_populate import populate_records
 from orm_import.database_declaration import grid_setup
 
@@ -142,28 +142,10 @@ def _populate_prepared_rows(
         raise Exception(analyse_exception(ex))
 
 
-    # Give overview of this section
-    def overview(tracker):
-        di=vars(tracker.counter)
-        to_print=dict(
-            (k,v) for k,v in di.items() if v>0
-        )
-        if len(to_print)==0:
-            to_print={"No changes":0}
-            return [
-                f"Nothing to populate for {object.__name__} (took {timing:.2f} [s])"
-            ]
-        else:
-            max_len=max( len(k) for k in to_print.keys() )
-
-            return [
-                f"Populated {object.__name__} for {len(records)} provided entries (took {timing:.2f} [s]) (only mentioning where > 0):",
-                #f"New entries: {tracker.counter.populated}",
-                #f"Already existing entries: {tracker.counter.already_there}",
-                #f"Prerequisites not met: {tracker.counter.prerequisites_not_met}",
-            ]+[
-                f" - {k:<{max_len}} : {v}" for k,v in to_print.items()
-            ]
-    timing=tracker.messanger.stop_timing(f"Populate {object.__name__}")
-    tracker.messanger.add_message(overview(tracker))
+    # Preserve the input count, elapsed time and any additional outcomes.
+    timing = tracker.messanger.stop_timing(f"Populate {object.__name__}")
+    counts = tracker.counter
+    extra = counts.model_dump(exclude={"populated", "already_there"}, exclude_defaults=True)
+    summary = population_summary(object, counts.populated, counts.already_there, **extra)
+    tracker.messanger.add_message([summary, f"{len(records)} inputs in {timing:.2f} s"])
     return tracker 

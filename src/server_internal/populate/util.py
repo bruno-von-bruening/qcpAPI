@@ -1,6 +1,32 @@
 from orm_import.qcAPI_database import RecordStatus
 from . import *
 
+
+def population_summary(model, populated, reused, *, variants=None, **extra):
+    """Align the counts and annotate the reused subset without counting it twice."""
+    counts = {"populated": populated, "reused": reused, **extra}
+    label_width = max(map(len, counts))
+    count_width = len(str(max(counts.values())))
+    lines = [model.__name__]
+    for name, count in counts.items():
+        label = name.upper().replace("_", " ")
+        row = f"- {label:<{label_width}} : {count:>{count_width}}"
+
+        # Show a subtotal only when a comment describes part of the reused rows.
+        if name == "reused" and variants:
+            comments = []
+            for change, number in sorted(variants.items()):
+                prefix = "" if number == reused else f"{number} with "
+                comments.append(f"({prefix}{change})")
+            continuation = "\n" + " " * (len(row) + 2)
+            row += "  " + continuation.join(comments)
+        lines.append(row)
+
+    if variants:
+        lines.append("Use --force to create the requested variants.")
+    return "\n".join(lines)
+
+
 class counter(BaseModel): # watch out with uninitialized (Dont wanna use enum since values change)
     requested               :int = 0
     prerequisites_not_met   :int = 0

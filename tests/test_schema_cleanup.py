@@ -421,7 +421,7 @@ def test_population_reports_reused_code_tags(tmp_path, table):
         # A previous request in the same batch can also supply the reused row.
         result = populate_main(model, session, json={"records": [old, new]})
         assert result["ids"]["succeeded"] == result["ids"]["omitted"]
-        details = "1 with existing code_tag=qcp_density_operations@0.4.3, requested code_tag=qcp_density_operations@0.5.1"
+        details = "- REUSED    : 1  (different code_tag: qcp_density_operations@0.4.3 -> qcp_density_operations@0.5.1)"
         assert details in result["message"]
         assert details in populate_main(model, session, json={"records": [new]})["message"]
 

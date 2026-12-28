@@ -68,8 +68,9 @@ qcp_api populate -p ElectrostaticPartitioning --config client.yaml --files parti
 ```
 
 By default, population queues missing combinations of scientific inputs. If an
-existing job differs only in its `code_tag` or `setup_tag`, the command groups
-reused entries by existing and requested tag and prints the count for each pair.
+existing job differs only in its `code_tag` or `setup_tag`, the `REUSED` row
+shows the existing tag followed by `->` and the requested tag. Counts in
+parentheses describe subsets of the reused entries.
 Pass `--force` to add the requested variant. Repeating
 the same request reuses the existing job, including when `--force` is set.
 

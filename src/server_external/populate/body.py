@@ -13,16 +13,10 @@ def process_return(response):
     if status_code!=HTTPStatus.OK:
         detail=str(response.json()['detail'])
         raise Exception(f"Request \'{response.url}\' failed with code {status_code}:\n{indent(detail,indent_length=1, indent_character='|   ')}")
-    else:
-        json_obj=response.json()
-        if json_obj is not None:
-            if 'message' in json_obj:
-                message=indent(json_obj['message'])
-                print(f"Successful population with message:\n{message}")
-            else:
-                print(f"Successful population without message.")
-        else:
-            print(f"Successful population without message.")
+
+    # Preserve the server's aligned columns, including multiline tag comments.
+    result = response.json() or {}
+    print(result.get("message") or "Population completed.")
 
 
 def post_populate(request_code, json=None):

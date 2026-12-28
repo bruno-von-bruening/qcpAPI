@@ -1,6 +1,6 @@
 from orm_import.qcAPI_database import RecordStatus
 from . import *
-from .util import get_ids_for_object, message_tracker, counter, get_rows, track_ids
+from .util import get_ids_for_object, message_tracker, counter, get_rows, track_ids, population_summary
 
 #def populate_conformation(session, conformations):
 #    count=counter()
@@ -318,7 +318,8 @@ def populate_group(session, groups:List[dict|SQLModel]):
     except (ValueError, IntegrityError) as error:
         session.rollback()
         raise HTTPException(422, str(error)) from error
-    return {"ids": {"succeeded": created, "omitted": existing}, "message": f"Populated {len(created)} groups"}
+    return {"ids": {"succeeded": created, "omitted": existing},
+            "message": population_summary(Group, len(created), len(existing))}
 
 
 @val_call
