@@ -90,13 +90,15 @@ def delete_cascade(session, model, filters, force, storage_root, messenger):
     try:
         for row in session.execute(query).mappings():
             visit(table, row)
-        messenger.add_message(f"Cascade matched {len(ordered)} rows including dependents")
         if not force:
             session.rollback()
+            messenger.add_message(f"Cascade matched {len(ordered)} rows including dependents. "
+                                  "Nothing was deleted. Use --force to apply the deletion.")
             return
         for table, key in ordered:
             session.execute(table.delete().where(and_(*(col == value for col, value in zip(table.primary_key, key)))))
         session.commit()
+        messenger.add_message(f"Deleted {len(ordered)} rows including dependents.")
     except Exception:
         session.rollback()
         raise
@@ -119,10 +121,12 @@ class deleter(BaseModel):
             to_be_deleted=list(chain( *[v for v in to_delete.values()]))
 
             if len(self.doubly_converged)>0 and not force:
-                messanger.add_message(f"Found {len(self.doubly_converged)} items that are at least doubly converged provide force keyword to remove them")
+                messanger.add_message(f"Found {len(self.doubly_converged)} items that are at least doubly converged. "
+                                      "Nothing was deleted. Use --force to apply the deletion.")
             elif len(to_be_deleted)>0:
                 if not force:
-                    messanger.add_message(f"Found {sum([ len(v) for v in to_delete.values() ])} items to delete provide force keyword to remove them")
+                    messanger.add_message(f"Matched {len(to_be_deleted)} rows. "
+                                          "Nothing was deleted. Use --force to apply the deletion.")
                 else:
                     selected = get_primary_key(the_object).in_(to_be_deleted)
                     paths = set()

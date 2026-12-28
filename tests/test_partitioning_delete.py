@@ -74,6 +74,12 @@ def test_delete_failed_partitioning_with_run_archive(tmp_path, case):
             )])
         session.commit()
 
+        # A preview must explain how to apply the deletion and preserve the archive.
+        preview = delete_route("partitioning", session, force=False, filters=["status--0"], cascade=case != "no_cascade")
+        assert "Nothing was deleted" in preview["message"] and "--force" in preview["message"]
+        assert archive.exists()
+        session.rollback()
+
         # A dependent job rolls back the archive row and leaves its file on disk.
         if case == "no_cascade":
             with pytest.raises(HTTPException) as conflict:
@@ -83,7 +89,8 @@ def test_delete_failed_partitioning_with_run_archive(tmp_path, case):
             delete_route("ElectrostaticPartitioning_Run_Files", session, force=True,
                          filters=[f"id--{failed_id}"])
         else:
-            delete_route("partitioning", session, force=True, filters=["status--0"])
+            applied = delete_route("partitioning", session, force=True, filters=["status--0"])
+            assert "Deleted " in applied["message"] and "--force" not in applied["message"]
 
         # Direct file deletes preserve the parent and shared or external files stay on disk.
         assert (session.get(ElectrostaticPartitioning, failed_id) is not None) == (case in {"no_cascade", "file"})

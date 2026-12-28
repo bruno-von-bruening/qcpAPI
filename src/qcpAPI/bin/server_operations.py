@@ -24,7 +24,7 @@ def main(argv=None):
     add_property_arg(parser)
     parser.add_argument("mode", choices=OPERATIONS)
     parser.add_argument("--force", action="store_true",
-                        help="Confirm the operation. Without --force, reset only counts matching records.")
+                        help="Confirm the operation. Without --force, delete and reset only preview matching records.")
     parser.add_argument("--filters", nargs="+", type=filter_param, metavar="FIELD__VALUE")
     parser.add_argument("--cascade", action=BooleanOptionalAction, default=True,
                         help="Include dependent rows when deleting (default).")
@@ -49,4 +49,8 @@ def main(argv=None):
     if response.status_code != 200:
         parser.exit(1, f"Request failed ({response.status_code}). {response.text}\n")
     result = response.json() or {}
-    print(result.get("message", "Operation completed."))
+    message = result.get("message", "Operation completed.")
+    print(message)
+    # Older servers only report how many rows the cascade matched.
+    if args.mode == "delete" and not args.force and "--force" not in message:
+        print("Nothing was deleted. Use --force to apply the deletion.")
