@@ -68,8 +68,9 @@ qcp_api populate -p ElectrostaticPartitioning --config client.yaml --files parti
 ```
 
 By default, population queues missing combinations of scientific inputs. If an
-existing job differs only in its producer or setup tag, the command reports how
-many entries it omitted. Pass `--force` to add the requested variant. Repeating
+existing job differs only in its `code_tag` or `setup_tag`, the command groups
+reused entries by existing and requested tag and prints the count for each pair.
+Pass `--force` to add the requested variant. Repeating
 the same request reuses the existing job, including when `--force` is set.
 
 With a qcp_orm schema that includes `settings_hash`, the partitioning response
@@ -667,7 +668,7 @@ vertex density deviation of 0.01% of the target isodensity. qcpAPI passes this n
 qcp_dens job target `refinement_tol_perc`. NULL disables edge refinement. The worker chooses the bounding box. The settings hash is `setup_id`. Surface and map files use
 `.json.xz`; each values-only map references the shared mesh through its vertex, triangle, and normalized-weight hashes.
 Population reuses a surface for the same wave function, setup and evaluator.
-With qcp_dens 0.5.1, the worker stores the measured number of connected shells
+With qcp_dens 0.5.1, the worker stores the measured number of connected surfaces
 in `num_bodies` and their total genus in `genus`. A closed surface with
 through-holes is valid. Resetting a job keeps its existing worker version.
 

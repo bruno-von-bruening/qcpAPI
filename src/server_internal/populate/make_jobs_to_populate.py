@@ -1,5 +1,7 @@
 """Generate jobs from eligible inputs and store missing jobs and settings."""
 
+from collections import Counter
+
 from util.producers import CAMCASP_METHODS, HORTON_METHODS, PartitionFamily, PartitionMethod, partition_method
 from orm_import.qcAPI_database import RecordStatus
 import json
@@ -127,6 +129,10 @@ def dmp_rows(session, records):
         yield (fit.id, wfn, grid), rank, record["code_tag"], inherited, "max_rank" in record
 
 
+def tag_change(field, existing, requested):
+    return f"existing {field}={existing}, requested {field}={requested}"
+
+
 def populate_dmp(session, requests, force):
     # Read job keys in one query, without loading the multipole tensors.
     model = Distributed_Multipoles
@@ -140,12 +146,12 @@ def populate_dmp(session, requests, force):
         source = part, wfn, grid
         if origin == "none":
             exact[source, rank, tag] = key
-            prior.setdefault((source, rank), key)
+            prior.setdefault((source, rank), tag)
         elif status == RecordStatus.succeeded:
             native[source] = rank, key
 
     # Deduplicate within this request as well as against earlier producer versions.
-    additions, omitted, variants = {}, [], 0
+    additions, omitted, variants = {}, [], Counter()
     for source, rank, tag, inherited, explicit in dmp_rows(session, records):
         if inherited and not force and source in native:
             highest, key = native[source]
@@ -156,14 +162,15 @@ def populate_dmp(session, requests, force):
         if identity in exact:
             omitted.append(exact[identity])
         elif not force and (source, rank) in prior:
-            omitted.append(prior[source, rank])
-            variants += 1
+            previous = prior[source, rank]
+            omitted.append(exact[source, rank, previous])
+            variants[tag_change("code_tag", previous, tag)] += 1
         else:
             part, wfn, grid = source
             additions[identity] = model(partitioning_id=part, wave_function_id=wfn, grid_id=grid,
                                         max_rank=rank, code_tag=tag).model_dump(exclude={"id"})
             exact[identity] = identity
-            prior.setdefault((source, rank), identity)
+            prior.setdefault((source, rank), tag)
 
     # Only validated, pending, independent evaluations use this bulk insert.
     created = {}
@@ -498,12 +505,19 @@ def job_already_present(session, model, row, key, force):
         identity["settings_hash"] = row.settings_hash
     match = session.exec(select(model).filter_by(**identity)).one_or_none()
     if match is not None or force:
-        return match, False
+        return match, None
 
     # A producer or setup tag alone does not require another calculation.
     inputs = {k: v for k, v in identity.items() if k not in {"code_tag", "setup_tag"}}
     prior = session.exec(select(model).filter_by(**inputs).order_by(model.id)).first()
-    return prior, prior is not None
+    if prior is None:
+        return None, None
+
+    # Count the reused job once even if both tags changed.
+    changes = [tag_change(name, getattr(prior, name), identity[name])
+               for name in ("code_tag", "setup_tag")
+               if name in identity and getattr(prior, name) != identity[name]]
+    return prior, ", ".join(changes)
 
 
 def resolved_inputs(session, model, records):
@@ -555,7 +569,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
     session = tracker.session
     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     created, existing = [], []
-    omitted_versions = 0
+    variants = Counter()
     fits = {}
     try:
         id_field, = model.__table__.primary_key.columns.keys()
@@ -564,7 +578,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
         # Validate scientific inputs and reuse matching records within this batch.
         requests = expand_parent_inputs(session, model, records, defaults)
         if model is Distributed_Multipoles:
-            created, existing, omitted_versions = populate_dmp(session, requests, force)
+            created, existing, variants = populate_dmp(session, requests, force)
             requests = ()
         for values in resolved_inputs(session, model, requests):
             row = model(**values)
@@ -584,7 +598,8 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
 
                 # With --force, reuse only an exact job key match, including code_tag.
                 match, variant = job_already_present(session, model, row, key, force)
-                omitted_versions += variant
+                if variant:
+                    variants[variant] += 1
                 if match is not None and "surface_id" in values and match.surface_id != row.surface_id:
                     raise ValueError("Comparison maps must use the requested surface")
             else:
@@ -623,7 +638,10 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
     message = f"Populated {len(created)} {model.__name__} entries. Reused {len(existing)} existing entries."
     if kld_code_tag:
         message += f" Queued {kld_created} KLD entries."
-    if omitted_versions:
-        message += f" Omitted {omitted_versions} with different tags. Use --force to create them."
+    if variants:
+        message += f" Omitted {sum(variants.values())} new variants of the reused entries."
+        for change, count in sorted(variants.items()):
+            message += f"\n  {count} with {change}"
+        message += "\nUse --force to create the requested variants."
     tracker.messanger.add_message(message)
     return tracker

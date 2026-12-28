@@ -398,6 +398,42 @@ def test_inherit_migrated_moments(tmp_path, forced):
     engine.dispose()
 
 
+@pytest.mark.parametrize("table", ["DNS_ESP_SRF", "Distributed_Multipoles"])
+def test_population_reports_reused_code_tags(tmp_path, table):
+    from sqlmodel import Session, create_engine
+    from orm_import import database_declaration as m
+    from orm_import.schema_cleanup import cleanup_database
+    from server_internal.populate.populate import populate_main
+
+    # Use a migrated surface and partitioning to exercise both population paths.
+    path, grid, wave = legacy_moment_database(tmp_path, split=False)
+    cleanup_database(path, apply=True, force=True)
+    engine = create_engine(f"sqlite:///{path}")
+    with Session(engine) as session:
+        model = getattr(m, table)
+        inputs = (dict(surface_id=4, wave_function_id=wave) if model is m.DNS_ESP_SRF
+                  else dict(partitioning_id=7, max_rank=5))
+        workers = [m.Code(code="qcp_density_operations", reported_version=v) for v in ("0.4.3", "0.5.1")]
+        session.add_all(workers)
+        old, new = [dict(inputs, code_tag=worker.tag, grid_id=grid) for worker in workers]
+        session.commit()
+
+        # A previous request in the same batch can also supply the reused row.
+        result = populate_main(model, session, json={"records": [old, new]})
+        assert result["ids"]["succeeded"] == result["ids"]["omitted"]
+        details = "1 with existing code_tag=qcp_density_operations@0.4.3, requested code_tag=qcp_density_operations@0.5.1"
+        assert details in result["message"]
+        assert details in populate_main(model, session, json={"records": [new]})["message"]
+
+        # Once the requested version exists, prefer it and omit the upgrade hint.
+        forced = populate_main(model, session, json={"records": [new]}, force=True)
+        assert len(forced["ids"]["succeeded"]) == 1
+        exact = populate_main(model, session, json={"records": [new]})
+        assert exact["ids"]["omitted"] == forced["ids"]["succeeded"]
+        assert "--force" not in exact["message"]
+    engine.dispose()
+
+
 def test_queue_evaluations_after_camcasp(tmp_path):
     from sqlmodel import Session, create_engine
     from orm_import import database_declaration as m
