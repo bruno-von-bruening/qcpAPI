@@ -613,15 +613,19 @@ Start a client to process the pending calculations:
 This will start a psi4 client with 4 threads that will process the pending calculations in the database.
 You can run this command multiple times to start multiple clients, and on different machines to distribute the calculations (provided the server is accessible from the client).
 
-Check progress in another terminal. Omit `--refresh 0` for a live view.
+Check progress in another terminal. Give `-p` one or more table names or aliases.
+Each table has its own row. Omit `--refresh 0` for live updates.
 ```bash
 qcp_api progress_info -c config.yaml -p KLD --refresh 0
+qcp_api progress_info -c config.yaml -p espdmp MOL_ESP_SRF espcmp MOL_vs_DNS_ESP_SRF
 ```
 
-`probe_server` remains an alias. The display shows unfinished runnable or
-running jobs, failures and recently active workers as `r,f,w`. The counters
-`wait_for_prnt` and `fail_prnt` show blocked rows. `lost_wkr` shows how many
-of the remaining jobs are retries. The HTTP info endpoint keeps the full names.
+`probe_server` remains an alias. Progress counts successes and failures.
+`r,f,w` gives remaining jobs (pending, running and retries), failed jobs and
+workers active across the server in the last ten minutes. The second group
+`wait_prnt,fail_prnt,lost_wrkr` counts jobs waiting for a parent, jobs blocked
+by a failed or missing parent and retries after a worker was lost. Live updates
+stop when every selected table runs out of remaining jobs.
 
 ## Accessing server from a different machine
 In case the server runs on a machine that requires ssh access one can bind the remote server under a port at the local host:

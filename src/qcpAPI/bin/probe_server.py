@@ -1,51 +1,37 @@
+"""Monitor one or more job tables on the same server."""
 
-
-from util.import_helper import val_call
-from .wrapper import process_argv, add_client_args, process_client_args, add_property_arg, get_property_args
-
-
-from server_external.probe_server import probe_server
 import argparse
 
-@process_argv
-@val_call
-def main(argv):
-    parser = argparse.ArgumentParser(description="Show calculation progress and jobs waiting for a retry or parent.")
+from orm_import.utils import get_object_for_tag
+from server_external.probe_server import probe_server
+from .wrapper import add_client_args, server_address
 
-    parser=add_client_args(parser)
-    parser=add_property_arg(parser)
 
-    add=parser.add_argument
-    add(
-        "--refresh", "-r", type=float, default=1.0, help="refresh rate in seconds"
-    )
-    add(
-        "--worker_delay","-d",
-        type=float,
-        default=10.,
-        help="delay for recent worker check in minutes",
-    )
-    add(
-        "--b1", type=float, default=0.9, help="exponential moving average parameter"
-    )
-    add(
-        "--method", type=str, default='wfn', help='which method to display'
-    )
+def progress_table(name):
+    # Resolve aliases locally so each row identifies the table the server counts.
+    model = get_object_for_tag(name)
+    if "status" not in model.__table__.c:
+        raise argparse.ArgumentTypeError(f"{model.__name__} has no calculation status")
+    return model.__name__
 
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_client_args(parser)
+    parser.add_argument("--property", "-p", required=True, action="extend", nargs="+", type=progress_table,
+                        metavar="TABLE", help="Job tables or aliases, in display order")
+    parser.add_argument("--refresh", "-r", type=float, default=1.0,
+                        help="Seconds between updates (default 1). Use 0 for a single snapshot.")
+    parser.add_argument("--worker_delay", "-d", type=float, default=10.,
+                        help="Worker activity window in minutes (default 10)")
+
+    # Accept legacy arguments without advertising unsupported filtering or smoothing.
+    parser.add_argument("--b1", type=float, help=argparse.SUPPRESS)
+    parser.add_argument("--method", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    address, config_file = process_client_args(args, parser)
-    property=get_property_args(args)
-    delay = args.worker_delay * 60
-    property = args.property
-    refresh=args.refresh
-    method=args.method
-    probe_server(address, delay, refresh, property, method)
+    tables = list(dict.fromkeys(args.property))
+    probe_server(server_address(parser, args), args.worker_delay * 60, args.refresh, tables, args.method)
 
 
 if __name__ == "__main__":
     main()
-
-
-# NOTES:
-# - use websocket for real-time updates
-# - in client, put psi4 in a multiprocessing process and in the main thread periodically check back with the server to see if the job was already compleated by another worker (and to be marked as active)

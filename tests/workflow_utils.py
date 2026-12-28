@@ -126,7 +126,7 @@ def get_record(address, table, record_id="all", **filters):
 def check_completed_run(config, table, *, keep_workdir=False):
     # Probe the completed job and verify the requested worker directory policy.
     output = run_cli(config, "probe_server", table, "--refresh", "0")
-    assert "[100.00%]" in output and "(r,f,w = 0,0," in output
+    assert "[100.00%]" in output and "r,f,w=0,0," in output
     assert any((config.parent / "scratch").glob(f"{table}_*_wid-*")) == keep_workdir
 
 
