@@ -1,7 +1,6 @@
 """Plan SQLite schema updates and apply supported migrations atomically."""
 
 from orm_import.qcAPI_database import RecordStatus
-from contextlib import closing
 import json
 from math import comb
 from pathlib import Path
@@ -11,6 +10,7 @@ from time import time
 
 import qcp_orm
 from qcpAPI import __version__
+from util.sqlite_connections import existing_database
 from .pre_dmp import PRE_DMP, PRE_ORDERING, SEPARATE_ORDERING, SPLIT_DMP
 from .pre_unified import PRE_UNIFIED
 from .pre_series import PRE_SERIES
@@ -89,7 +89,8 @@ def definitions(connection):
 
 def current_definitions():
     # Load the same models as server startup, including worker and provenance tables.
-    from server_external.launch_server import SQLModel, create_engine
+    from server_external.launch_server import SQLModel
+    from sqlmodel import create_engine
 
     engine = create_engine("sqlite://")
     try:
@@ -433,9 +434,8 @@ def add_surface_topology(connection, existing, current, *, apply):
 def cleanup_database(database: str | Path, *, apply: bool = False, force: bool = False,
                      check_apply: bool = False, metadata_only: bool = False) -> list[str]:
     # Hold a write lock from inspection through commit so row counts cannot change.
-    mode = "rw" if apply else "ro"
     current = current_definitions()
-    with closing(sqlite3.connect(f"{Path(database).resolve().as_uri()}?mode={mode}", uri=True)) as connection, connection:
+    with existing_database(database, write=apply) as connection, connection:
         connection.execute("PRAGMA foreign_keys = OFF")
         connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
         existing = definitions(connection)

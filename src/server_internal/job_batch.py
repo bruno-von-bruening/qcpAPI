@@ -29,6 +29,7 @@ from server_internal.timing import upload_contention
 from server_internal.writers import write_access
 from util.trackers import track_http_request
 from util.sql_util import normalize_filter
+from util.sqlite_connections import BUSY_TIMEOUT_SECONDS
 
 
 SURFACES = (
@@ -38,8 +39,8 @@ STAGES = {model.__name__: model for model in (
     *SURFACES, Wave_Function, Molecular_Polarizability, ElectrostaticPartitioning, Distributed_Multipoles, KLD,
 )}
 
-# SQLite already waits five seconds per attempt. Share the extra waits across the request.
-UPLOAD_LOCK_RETRIES = 5
+# Keep a continuously blocked upload near 30 seconds, including the first attempt.
+UPLOAD_LOCK_RETRIES = max(0, 30 // BUSY_TIMEOUT_SECONDS - 1)
 log = logging.getLogger(__name__)
 
 

@@ -610,9 +610,12 @@ result. Population keeps its turn for the whole table. A long queue can
 still exceed a client's HTTP timeout. Ordinary reads, previews and file
 transfers bypass the queue.
 
-Keep a single server process per database. Other processes bypass this queue
-and can still cause SQLite lock timeouts. Run schema maintenance with workers
-stopped. The server leaves SQLite's journal mode unchanged.
+Keep a single server process per database. Other processes bypass this queue.
+SQLite retries busy locks for up to ten seconds per lock acquisition on server
+and maintenance connections. A persistent lock can still time out. SQLite may
+also return busy immediately to avoid deadlock. The server allows an extra
+ten seconds during startup and leaves SQLite's journal mode unchanged.
+Run schema maintenance with workers stopped.
 
 Each server connection can use about 16 MiB of SQLite page cache on demand.
 This reduces early writes during large population requests. In rollback
@@ -989,8 +992,8 @@ results leave the upload queue. The job registry keeps dependencies for
 the next stage until the group finishes.
 
 If SQLite is busy when a batch upload starts a write transaction, the server
-retries before publishing files. The batch shares five extra attempts, each
-with SQLite's default five-second wait. If the writer stays busy, the queue
+retries before publishing files. The batch shares two extra attempts, each
+with a ten-second SQLite wait. If the writer stays busy, the queue
 retains the unacknowledged results. The `begin_immediate` timing includes
 waits that timed out.
 

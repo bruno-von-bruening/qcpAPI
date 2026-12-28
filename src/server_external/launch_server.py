@@ -14,12 +14,13 @@ from fastapi import FastAPI, HTTPException, Request,Depends
 from anyio import Lock as AsyncLock, create_task_group
 from anyio.to_thread import current_default_thread_limiter
 import contextlib # allows to run e.g. with calling server trough a with statment.
-from sqlmodel import SQLModel, func, col, select, Session,create_engine,update
+from sqlmodel import SQLModel, func, col, select, Session, update
 from sqlalchemy.orm import load_only
 from fastapi.encoders import jsonable_encoder
 from http import HTTPStatus
 
 from util.import_helper import *
+from util.sqlite_connections import BUSY_TIMEOUT_SECONDS, database_engine
 
 # from data_base.database_declaration import (
 #     Compound,
@@ -114,12 +115,7 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
               worker_timeout=DEFAULT_WORKER_TIMEOUT):
     from server_internal.dependencies import ensure_dependency_indexes, refresh_before_commit, refresh_dependencies, track_changes
     from server_internal.timing import install_timings, session_started
-    # Start a session
-    def start_engine(db_file):
-        sqlite_url = f"sqlite:///{db_file}"
-        connect_args = {"check_same_thread": False}
-        engine = create_engine(sqlite_url, connect_args=connect_args, echo=False)
-        return engine
+
     def update_meta_table(engine):
         import qcpAPI
         import qcp_orm
@@ -273,7 +269,7 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
             engine.dispose()
 
     # SQL session
-    engine=start_engine(db_file)
+    engine = database_engine(db_file)
 
     from sqlalchemy import event
     @event.listens_for(engine, "connect")
@@ -337,7 +333,8 @@ def start_server(
                     self.run()
 
                 thread = threading.Thread(target=_runner, daemon=True)
-                startup_deadline = monotonic() + 10
+                # Leave room for a busy database during startup reconciliation.
+                startup_deadline = monotonic() + 10 + BUSY_TIMEOUT_SECONDS
                 thread.start()
 
                 while not self.started:

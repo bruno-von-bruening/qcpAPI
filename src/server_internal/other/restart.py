@@ -9,18 +9,18 @@ import sqlite3
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
 
 from sqlalchemy import delete, update
-from sqlmodel import create_engine
 
 from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.schema_cleanup import OfflineUpdateRequired, cleanup_database
 from orm_import.utils import object_mapper
 from server_internal.dependencies import refresh_dependencies
 from server_internal.writers import write_access
+from util.sqlite_connections import database_engine
 
 
 def reset_worker_claims(database):
     # Reset the database that accepted the request, even if the YAML now points elsewhere.
-    engine = create_engine(f"sqlite:///{database}")
+    engine = database_engine(database)
     try:
         with engine.begin() as connection:
             connection.exec_driver_sql("BEGIN IMMEDIATE")

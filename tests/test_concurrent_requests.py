@@ -25,6 +25,7 @@ from server_internal.populate import populate
 from server_internal.worker_claims import expire_claims, monitor_claims
 from util.config import DEFAULT_WORKER_TIMEOUT
 from util.config import qcAPI_storage_info
+from util.sqlite_connections import BUSY_TIMEOUT_SECONDS, existing_database
 
 
 @pytest.fixture
@@ -337,6 +338,8 @@ def test_info_while_population_waits_for_writer(queue, monkeypatch):
     populate_main = populate.populate_main
 
     def observed_population(*args, **kwargs):
+        timeout = args[1].connection().exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+        assert timeout == BUSY_TIMEOUT_SECONDS * 1000
         started.set()
         return populate_main(*args, **kwargs)
 
@@ -354,6 +357,16 @@ def test_info_while_population_waits_for_writer(queue, monkeypatch):
             assert info.json()["pending"] == 4
             assert not population.done()
         assert population.result(timeout=5).is_success
+
+
+@pytest.mark.parametrize("write", [True, False])
+def test_maintenance_lock_wait(tmp_path, write):
+    # Schema updates and read-only reports use separate raw SQLite connections.
+    database = tmp_path / "existing.db"
+    database.touch()
+    with existing_database(database, write=write) as db:
+        assert db.execute("PRAGMA busy_timeout").fetchone() == (BUSY_TIMEOUT_SECONDS * 1000,)
+    assert (job_batch.UPLOAD_LOCK_RETRIES + 1) * BUSY_TIMEOUT_SECONDS == 30
 
 
 @pytest.mark.parametrize("release", [True, False])

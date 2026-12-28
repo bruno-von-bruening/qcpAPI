@@ -1,10 +1,11 @@
 """Read SQLite page statistics and measure files referenced by qcpAPI."""
 
 from collections import defaultdict
-from contextlib import closing
 from pathlib import Path
 import sqlite3
 import stat
+
+from util.sqlite_connections import existing_database
 
 
 # Rowid tables store records on leaves. WITHOUT ROWID tables also store
@@ -140,7 +141,7 @@ def storage_report(database, storage_root=None, *, relocate=False):
     # Use one read-only snapshot. Release the database before filesystem I/O.
     database = Path(database).resolve(strict=True)
     root = Path(storage_root).resolve(strict=True) if storage_root is not None else None
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+    with existing_database(database) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         usage = database_usage(db)
