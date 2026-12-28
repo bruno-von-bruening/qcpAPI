@@ -755,6 +755,13 @@ Every successful native or independent DMP calculation stores the sum at
 the center of nuclear charge. It includes all available ranks, including
 the monopole, and retains Cartesian traces when available.
 
+Each `MOL_ESP_SRF` row references a single `molecular_multipoles_id`.
+Requesting another center in bohr during population adds one sum per
+distributed source at that center. All meshes and rank selections share
+it. For an unfinished source, the reserved row has an empty tensor and
+its maps wait for the calculation. A successful rerun refreshes every
+stored center. Deleting the source deletes its sums.
+
 ### Map storage settings
 
 Other clients default to retaining maps. Set these optional defaults in the
@@ -837,10 +844,11 @@ to expire. Neither command deletes input files or committed results.
 
 Each follow-up uses the same surface and stores its own file, statistics and run summary. Each stage
 also runs independently by selecting its table and pending record ID. For a molecular map, supply
-either `molecular_multipoles_id` (Psi4) or `distributed_multipoles_id` (translated site moments).
-The default expansion centre is the nuclear centre of charge. Set `expansion_center` to three
-coordinates in bohr to override it. `qcp_dens MUL_ESP` translates the moments and evaluates
-the potential. Bit `l` in `rank_mask` selects multipole rank `l`.
+`molecular_multipoles_id` for any stored source. Population also accepts
+`distributed_multipoles_id` to select the sum at the nuclear center of charge.
+An explicitly selected sum defaults to its own center. Set `expansion_center` to three
+coordinates in bohr to override it. `qcp_dens MUL_ESP` evaluates the stored sum
+directly and translates Psi4 inputs as needed. Bit `l` in `rank_mask` selects multipole rank `l`.
 The API requests `settings.lmax: 5` for new Horton MBIS, LISA and GISA partitionings and keeps that
 setting in the partitioning identity. To populate rank five for an older rank-four fit, submit
 the original partitioning inputs with `lmax: 5` in `settings`. An explicit `lmax: 4` still

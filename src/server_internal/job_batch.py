@@ -13,7 +13,7 @@ from sqlmodel import select
 
 from orm_import.database_declaration import (
     Code, FCHK_File, MOM_File, ISD_SRF_File, DNS_ESP_SRF_File, DMP_ESP_SRF_File, MOL_ESP_SRF_File,
-    Molecular_Multipoles, Wave_Function, Molecular_Polarizability, ElectrostaticPartitioning, Distributed_Multipoles, KLD,
+    Wave_Function, Molecular_Polarizability, ElectrostaticPartitioning, Distributed_Multipoles, KLD,
     ISD_SRF, DNS_ESP_SRF, DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF,
 )
 from orm_import.qcAPI_database import RecordStatus, Worker
@@ -76,15 +76,9 @@ def reserve_jobs(session, rows, host):
             checkpoint = session.get(FCHK_File, row.wave_function_id)
             if checkpoint:
                 data.sub_entries["FCHK_File"] = checkpoint
-        if isinstance(row, (MOL_ESP_SRF, DMP_ESP_SRF)):
-            if row.distributed_multipoles_id is not None:
-                source = session.get(Distributed_Multipoles, row.distributed_multipoles_id)
-                data.sub_entries["Distributed_Multipoles"] = source
-            elif isinstance(row, MOL_ESP_SRF):
-                source = session.get(Molecular_Multipoles, row.molecular_multipoles_id)
-                wfn = session.get(Wave_Function, source.wfn_id)
-                for obj in (source, wfn, wfn.conformation, wfn.conformation.compound):
-                    data.sub_entries[type(obj).__name__] = obj
+        if isinstance(row, DMP_ESP_SRF) and row.distributed_multipoles_id is not None:
+            source = session.get(Distributed_Multipoles, row.distributed_multipoles_id)
+            data.sub_entries["Distributed_Multipoles"] = source
         jobs.append(data.model_dump())
     session.commit()
     return jobs

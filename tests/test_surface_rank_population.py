@@ -4,7 +4,7 @@ from sqlmodel import Session, create_engine, select
 
 from orm_import.database_declaration import (
     Code, Compound, Conformation, Distributed_Multipoles, DMP_ESP_SRF, ElectrostaticPartitioning,
-    ISD_SRF, MOL_ESP_SRF, Wave_Function,
+    ISD_SRF, MOL_ESP_SRF, Molecular_Multipoles, Wave_Function,
 )
 from orm_import.qcAPI_database import RecordStatus
 from qcp_objects.objects.properties import DistributedMultipoleMoments, read_mom_file
@@ -51,7 +51,12 @@ def test_mixed_distributed_ranks_in_automatic_population(tmp_path, surface_statu
             assert automatic.is_success, automatic.text
             assert len(automatic.json()["ids"]["succeeded"]) == 11
             for highest, parent_id in sources.items():
-                rows = session.exec(select(model).filter_by(**{parent_field: parent_id})).all()
+                query = select(model)
+                if model is MOL_ESP_SRF:
+                    query = query.join(Molecular_Multipoles).where(Molecular_Multipoles.distributed_multipoles_id == parent_id)
+                else:
+                    query = query.where(model.partitioning_id == parent_id)
+                rows = session.exec(query).all()
                 assert {row.status for row in rows} == {map_status}
                 by_mask = {row.rank_mask: row.id for row in rows}
                 assert sorted(by_mask) == [2**(r+1)-1 for r in range(highest + 1)]

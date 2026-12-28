@@ -5,9 +5,10 @@ from graphlib import TopologicalSorter
 import logging
 from time import perf_counter
 
-from sqlalchemy import and_, case, exists, inspect, or_, update
+from sqlalchemy import and_, case, exists, func, inspect, or_, select, update
 
 from orm_import.database_declaration import Distributed_Multipoles, ISA_Weights, KLD, Molecular_Polarizability
+from orm_import.database_declaration import MOL_ESP_SRF, Molecular_Multipoles
 from orm_import.qcAPI_database import RecordStatus
 from orm_import.utils import object_mapper
 from .timing import cascade_finished
@@ -38,6 +39,20 @@ def parent_conditions(table, tables):
     if table in (KLD.__table__, Distributed_Multipoles.__table__):
         parents[ISA_Weights.__table__].add(table.c.partitioning_id)
         waiting.append(~exists().where(ISA_Weights.id == table.c.partitioning_id))
+
+    # Molecular moments are a result table. Only sums have an upstream DMP job.
+    if table is MOL_ESP_SRF.__table__:
+        moments = Molecular_Multipoles.__table__
+        parent = Distributed_Multipoles.__table__
+        key = table.c.molecular_multipoles_id
+        parents[moments].add(key)
+        source = moments.outerjoin(parent, parent.c.id == moments.c.distributed_multipoles_id)
+        direct = moments.c.distributed_multipoles_id.is_(None)
+        linked = select(1).select_from(source).where(moments.c.id == key)
+        failed = parent.c.status.in_((RecordStatus.failed, RecordStatus.failed_parent))
+        missing.append(~linked.where(direct | ~failed).exists())
+        ready = direct | ((parent.c.status > RecordStatus.failed) & (func.json_array_length(moments.c.multipoles) > 0))
+        waiting.append(~linked.where(ready).exists())
     return parents, waiting, missing
 
 
@@ -46,6 +61,7 @@ def dependency_plan():
     # Psi4 can produce its own wave function during the polarizability job.
     tables = {model.__table__ for model in object_mapper.values() if "status" in model.__table__.c}
     graph = TopologicalSorter()
+    graph.add(Molecular_Multipoles.__table__, Distributed_Multipoles.__table__)
     plans = {}
     for table in tables - {Molecular_Polarizability.__table__}:
         parents, waiting, missing = parent_conditions(table, tables)
@@ -93,6 +109,10 @@ def refresh_dependencies(connection, changed=None):
         if changed is not None:
             selectors = [column.in_(changed[parent]) for parent, columns in parents.items()
                          if changed.get(parent) for column in columns]
+            # Follow changed DMP IDs through the stored molecular expansions.
+            if table is MOL_ESP_SRF.__table__ and (ids := changed.get(Distributed_Multipoles.__table__)):
+                sums = select(Molecular_Multipoles.id).where(Molecular_Multipoles.distributed_multipoles_id.in_(ids))
+                selectors.append(table.c.molecular_multipoles_id.in_(sums))
             if changed.get(table):
                 selectors.append(table.c.id.in_(changed[table]))
             if not selectors:
@@ -119,7 +139,7 @@ def track_changes(session, context):
     # Ignore worker heartbeats, files and unrelated metadata updates.
     changed = session.info.setdefault("changed_dependencies", defaultdict(set))
     for row in session.new | session.deleted:
-        if hasattr(row, "status") or isinstance(row, ISA_Weights):
+        if hasattr(row, "status") or isinstance(row, (ISA_Weights, Molecular_Multipoles)):
             changed[row.__table__].add(row.id)
     for row in session.dirty:
         if hasattr(row, "status") and inspect(row).attrs.status.history.has_changes():

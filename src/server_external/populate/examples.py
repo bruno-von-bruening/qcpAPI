@@ -118,7 +118,8 @@ records:
     surface_id: inherit_all
     # rank_mask: 63  # All ranks 0–5. Omit for every available cumulative cutoff.
 """,
-            tables.MOL_ESP_SRF: """# Select a Psi4 source or replace molecular_multipoles_id with distributed_multipoles_id.
+            tables.MOL_ESP_SRF: """# Include Psi4 moments and one molecular sum per distributed result.
+# To select one distributed calculation, replace molecular_multipoles_id with distributed_multipoles_id.
 records:
   - surface_id: inherit_all
     molecular_multipoles_id: inherit_all

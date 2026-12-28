@@ -6,7 +6,6 @@ from util.producers import CAMCASP_METHODS, HORTON_METHODS, PartitionFamily, Par
 from orm_import.qcAPI_database import RecordStatus
 import json
 
-import numpy as np
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select, func
@@ -18,6 +17,7 @@ from orm_import.database_declaration import (
 )
 from util.camcasp import camcasp_settings, check_dma_grid, default_camcasp_grid
 from server_internal.dependencies import track_insertions
+from server_internal.summed_multipoles import store_sum
 from .util import population_summary
 
 
@@ -226,6 +226,46 @@ def selected_rank_mask(values, available, model):
     return masks[0] if masks else available
 
 
+def molecular_map_inputs(session, surface, values):
+    """Resolve both explicit molecular IDs and the distributed source shortcut."""
+    values = values.copy()
+    molecular_id = values.get("molecular_multipoles_id")
+    distributed_id = values.pop("distributed_multipoles_id", None)
+    if (molecular_id is None) == (distributed_id is None):
+        raise ValueError("Supply either molecular_multipoles_id or distributed_multipoles_id")
+
+    # Use a selected sum's own center unless the caller explicitly requests another.
+    axes = ("center_x", "center_y", "center_z")
+    if any(axis in values for axis in axes):
+        if "expansion_center" in values or not all(axis in values for axis in axes):
+            raise ValueError("Provide one complete expansion centre in bohr")
+        values["expansion_center"] = [values.pop(axis) for axis in axes]
+    center = values.get("expansion_center")
+    if molecular_id is not None:
+        source = session.get(Molecular_Multipoles, molecular_id)
+        if source is None or source.wfn_id != surface.wave_function_id:
+            raise ValueError("Moments and surface must use the same wave function")
+        distributed_id = source.distributed_multipoles_id
+        if distributed_id is not None and center is None:
+            center = source.expansion_center
+    if center is None:
+        center = surface.wave_function.conformation.center_of_nuclear_charge()
+
+    # Each distributed source contributes only one tensor per requested center.
+    if distributed_id is not None:
+        sites = session.get(Distributed_Multipoles, distributed_id)
+        if sites is None or sites.wave_function_id != surface.wave_function_id:
+            raise ValueError("Moments and surface must use the same wave function")
+        source = store_sum(session, sites, center)
+    values.update(molecular_multipoles_id=source.id, expansion_center=center)
+
+    # Psi4 omits rank zero. Its charge is supplied by the compound.
+    ranks = source.validated().ranks
+    first_missing = next((rank for rank in range(1, 6) if rank not in ranks), 6)
+    values["rank_mask"] = selected_rank_mask(values, (1 << first_missing) - 1, MOL_ESP_SRF)
+    return values
+
+
 def surface_job_inputs(session, model, values):
     # Resolve the mesh and validate that a trial and its surface share a wave function.
     if model is ElectrostaticPartitioning:
@@ -267,43 +307,32 @@ def surface_job_inputs(session, model, values):
             raise ValueError("The density ESP worker supports grid evaluation")
         return {**values, "wave_function_id": surface.wave_function_id}
 
-    # Select exactly one scientific source for a molecular expansion.
-    if model is DMP_ESP_SRF:
-        values = values.copy()
-        key = values.get("distributed_multipoles_id")
-        moments = session.get(Distributed_Multipoles, key) if key is not None else session.exec(
-            select(Distributed_Multipoles).where(
-                Distributed_Multipoles.partitioning_id == values["partitioning_id"],
-                Distributed_Multipoles.side_result_from != "none",
-            )
-        ).one_or_none()
-        if key is not None:
-            if moments is None or values.setdefault("partitioning_id", moments.partitioning_id) != moments.partitioning_id:
-                raise ValueError("Invalid distributed multipole source")
-            if moments.side_result_from != "none":
-                values.pop("distributed_multipoles_id")
-        source = session.get(ElectrostaticPartitioning, values["partitioning_id"])
-        if moments is not None:
-            source = moments
-    elif values.get("molecular_multipoles_id") is not None:
-        if values.get("distributed_multipoles_id") is not None:
-            raise ValueError("Choose one source of molecular moments")
-        source = session.get(Molecular_Multipoles, values["molecular_multipoles_id"])
-    elif values.get("distributed_multipoles_id") is not None:
-        moments = session.get(Distributed_Multipoles, values["distributed_multipoles_id"])
+    if model is MOL_ESP_SRF:
+        return molecular_map_inputs(session, surface, values)
+
+    # A distributed map uses either native site moments or a separate integration.
+    values = values.copy()
+    key = values.get("distributed_multipoles_id")
+    moments = session.get(Distributed_Multipoles, key) if key is not None else session.exec(
+        select(Distributed_Multipoles).where(
+            Distributed_Multipoles.partitioning_id == values["partitioning_id"],
+            Distributed_Multipoles.side_result_from != "none",
+        )
+    ).one_or_none()
+    if key is not None:
+        if moments is None or values.setdefault("partitioning_id", moments.partitioning_id) != moments.partitioning_id:
+            raise ValueError("Invalid distributed multipole source")
+        if moments.side_result_from != "none":
+            values.pop("distributed_multipoles_id")
+    source = session.get(ElectrostaticPartitioning, values["partitioning_id"])
+    if moments is not None:
         source = moments
-    else:
-        raise ValueError("Supply molecular_multipoles_id or distributed_multipoles_id")
-    source_wfn = source.wfn_id if isinstance(source, Molecular_Multipoles) else getattr(source, "wave_function_id", None)
+    source_wfn = getattr(source, "wave_function_id", None)
     if source_wfn != surface.wave_function_id:
         raise ValueError("Moments and surface must use the same wave function")
 
     # Resolve the default mask from the actual stored source, including older rank-four jobs.
-    if isinstance(source, Molecular_Multipoles):
-        ranks = source.validated().ranks
-        first_missing = next((rank for rank in range(1, 6) if rank not in ranks), 6)
-        available = (1 << first_missing) - 1
-    elif moments is not None and moments.status <= RecordStatus.failed:
+    if moments is not None and moments.status <= RecordStatus.failed:
         # Independent integrations request all ranks up to max_rank before tensors exist.
         available = (1 << (moments.max_rank + 1)) - 1
     elif moments is not None:
@@ -318,23 +347,10 @@ def surface_job_inputs(session, model, values):
         available = (1 << (highest + 1)) - 1
     values = values.copy()
     values["rank_mask"] = selected_rank_mask(values, available, model)
-    if model is DMP_ESP_SRF:
-        return values
-
-    # Resolve the default to bohr coordinates so an equivalent explicit centre reuses the job.
-    axes = ("center_x", "center_y", "center_z")
-    if any(axis in values for axis in axes):
-        if "expansion_center" in values or not all(axis in values for axis in axes):
-            raise ValueError("Provide one complete expansion centre in bohr")
-        values["expansion_center"] = [values.pop(axis) for axis in axes]
-    if "expansion_center" not in values:
-        conf = surface.wave_function.conformation
-        coords = conf.coordinates_from_string(conf.coordinates)
-        values["expansion_center"] = np.average(coords, weights=conf.elements_from_string(conf.elements), axis=0).tolist()
     return values
 
 
-def esp_map_parents(session, model, code_tag, ids):
+def esp_map_parents(session, model, code_tag, ids, *, molecular_ids=None):
     # A surface ID fixes the mesh identity. The commit cascade determines readiness.
     surfaces = select(ISD_SRF.id, ISD_SRF.wave_function_id)
     if ids != "all":
@@ -344,8 +360,21 @@ def esp_map_parents(session, model, code_tag, ids):
         return [dict(wave_function_id=wfn, surface_id=key, grid_id=grid.grid_hash, code_tag=code_tag)
                 for grid in eligible_grids(session) for key, wfn in meshes]
 
-    # Pair each requested or completed integration with its own wave function.
+    # Explicit molecular IDs can also select previously summed custom centers.
     mesh = surfaces.subquery()
+    if model is MOL_ESP_SRF:
+        molecular = Molecular_Multipoles
+        query = select(mesh.c.id, molecular.id).join(molecular, molecular.wfn_id == mesh.c.wave_function_id)
+        if molecular_ids is not None:
+            query = query.where(molecular.id.in_(molecular_ids))
+        else:
+            query = query.where(molecular.distributed_multipoles_id.is_(None))
+        jobs = [dict(surface_id=surf, molecular_multipoles_id=key, code_tag=code_tag)
+                for surf, key in session.exec(query)]
+        if molecular_ids is not None:
+            return jobs
+
+    # Default molecular maps use one center per DMP source, including queued jobs.
     moments = Distributed_Multipoles
     pairs = select(mesh.c.id, moments.id, moments.partitioning_id).join(
         moments, moments.wave_function_id == mesh.c.wave_function_id
@@ -354,11 +383,6 @@ def esp_map_parents(session, model, code_tag, ids):
         return [dict(surface_id=surf, distributed_multipoles_id=key, partitioning_id=part, code_tag=code_tag)
                 for surf, key, part in session.exec(pairs)]
 
-    # Molecular maps also accept Psi4 moments. Match both source types by wave function.
-    psi4 = select(mesh.c.id, Molecular_Multipoles.id).join(
-        Molecular_Multipoles, Molecular_Multipoles.wfn_id == mesh.c.wave_function_id)
-    jobs = [dict(surface_id=surf, molecular_multipoles_id=key, code_tag=code_tag)
-            for surf, key in session.exec(psi4)]
     jobs.extend(dict(surface_id=surf, distributed_multipoles_id=key, code_tag=code_tag)
                 for surf, key, _ in session.exec(pairs))
     return jobs
@@ -456,6 +480,8 @@ def expand_parent_inputs(session, model, records, defaults):
         return
 
     parent_keys = {column.key for column in model.__table__.columns if column.foreign_keys} - {"code_tag", "algorithm"}
+    if model is MOL_ESP_SRF:
+        parent_keys.add("distributed_multipoles_id")
     for record in records:
         if not isinstance(record, dict):
             raise ValueError("Each record must be an object")
@@ -496,8 +522,14 @@ def expand_parent_inputs(session, model, records, defaults):
                     raise ValueError(f"{key} expects inherit_all or a list of parent IDs")
                 allowed[key] = set(values)
         options = {key: value for key, value in record.items() if key not in selectors}
-        candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"),
-                                      cross_grids=cross_grids)
+        if model is MOL_ESP_SRF:
+            if {"molecular_multipoles_id", "distributed_multipoles_id"} <= selectors.keys():
+                raise ValueError("Choose one source of molecular moments")
+            candidates = esp_map_parents(session, model, options.get("code_tag"), allowed.get("surface_id") or "all",
+                                         molecular_ids=allowed.pop("molecular_multipoles_id", None))
+        else:
+            candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"),
+                                          cross_grids=cross_grids)
         # A method filter selects fits without changing the identity of the evaluation.
         if model in (KLD, Distributed_Multipoles):
             options.pop("method", None)
@@ -514,13 +546,18 @@ def job_already_present(session, model, row, key, force):
     if getattr(row, "method", None) in CAMCASP_METHODS and "settings" in identity:
         del identity["settings"]
         identity["settings_hash"] = row.settings_hash
-    match = session.exec(select(model).filter_by(**identity)).one_or_none()
+    query = select(model)
+    if model is MOL_ESP_SRF:
+        # Older JSON centers can use integer literals or signed zero for the same point.
+        for axis, value in enumerate(identity.pop("expansion_center")):
+            query = query.where(func.json_extract(model.expansion_center, f"$[{axis}]") == value)
+    match = session.exec(query.filter_by(**identity)).one_or_none()
     if match is not None or force:
         return match, None
 
     # A producer or setup tag alone does not require another calculation.
     inputs = {k: v for k, v in identity.items() if k not in {"code_tag", "setup_tag"}}
-    prior = session.exec(select(model).filter_by(**inputs).order_by(model.id)).first()
+    prior = session.exec(query.filter_by(**inputs).order_by(model.id)).first()
     if prior is None:
         return None, None
 

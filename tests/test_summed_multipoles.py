@@ -1,16 +1,22 @@
 """Molecular tensors belong to the distributed source, independently of ESP jobs."""
 import json
+
 import numpy as np
 import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from orm_import.database_declaration import (
     Code, Compound, Conformation, Distributed_Multipoles, ElectrostaticPartitioning,
-    Molecular_Multipoles, Wave_Function, grid_setup,
+    DNS_ESP_SRF, ISD_SRF, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Wave_Function, grid_setup,
 )
 from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.result_provenance import ResultProvenance, register_server_version
+from run_routines.surfaces import workflow
+from server_external.client.registry import ChainRegistry
 from server_internal.fill.fill import wrapper_gen_fill
+from server_internal.get.get_ext import return_data
+from server_internal.job_batch import reserve_jobs
+from server_internal.populate.make_jobs_to_populate import expand_parent_inputs, surface_job_inputs
 from util.trackers import track_http_request
 
 
@@ -82,3 +88,124 @@ def test_sums_follow_successful_fills_and_replacements(db, native):
     rows = db.exec(select(Molecular_Multipoles).order_by(Molecular_Multipoles.id)).all()
     assert [row.id for row in rows] == keys
     assert [row.multipoles[0] for row in rows] == [2., 2.]
+
+
+def test_custom_sum_reused_across_ranks_and_meshes(db, monkeypatch, tmp_path):
+    # A custom center belongs to the sites and is shared by every map on those sites.
+    fit = db.exec(select(ElectrostaticPartitioning)).one()
+    source = Distributed_Multipoles(id=fit.id, wave_function_id=fit.wave_function_id, **tensors(1.))
+    db.add(source)
+    db.commit()
+    db.info["version_key"] = register_server_version(db, "0.1", "1.0")
+    jobs = []
+    for spacing in (0.1, 0.2):
+        surface = ISD_SRF(wave_function_id=fit.wave_function_id, code_tag=fit.code_tag, spacing=spacing,
+                          status=RecordStatus.succeeded)
+        db.add(surface)
+        db.flush()
+        for mask in (1, 3):
+            fields = dict(distributed_multipoles_id=source.id, surface_id=surface.id,
+                          rank_mask=mask, code_tag=fit.code_tag, expansion_center=(0.5, 0., 1.))
+            jobs.append(MOL_ESP_SRF(**surface_job_inputs(db, MOL_ESP_SRF, fields)))
+    db.add_all(jobs)
+    db.commit()
+    claimed = reserve_jobs(db, jobs, "test")
+    stored = db.exec(select(Molecular_Multipoles)).one()
+    assert stored.ranks == [0, 1]
+    assert stored.evaluated_through == Molecular_Multipoles.eval_kind.distributed
+    assert {job.molecular_multipoles_id for job in jobs} == {stored.id}
+    assert db.get(ResultProvenance, (stored.__tablename__, str(stored.id))).version_key == db.info["version_key"]
+
+    # Wire round trip and worker input use the stored tensor without translating again.
+    registry = ChainRegistry("test", tmp_path)
+    for payload in claimed:
+        job = return_data(**json.loads(json.dumps(payload)))
+        assert "Distributed_Multipoles" not in job.sub_entries
+        total = job.sub_entries["Molecular_Multipoles"]
+        assert total.id == stored.id
+        registry.register(total)
+    monkeypatch.setattr(registry, "surface_input", lambda *args: tmp_path / "mesh")
+    monkeypatch.setattr(workflow, "map_result", lambda *args: None)
+
+    def check_worker(record, command, registry, directory, stem, ranks, mesh, moments, center):
+        assert center is None
+        assert json.loads(moments.read_text()) == stored.as_site().model_dump(mode="json")
+        return None, {}
+
+    monkeypatch.setattr(workflow, "run_multipole_worker", check_worker)
+    workflow.molecular_map(job.record, (), registry, None, tmp_path)
+
+    # A statistics-only comparison can replay the same tensor in a fresh registry.
+    trial = jobs[0]
+    trial.status = RecordStatus.succeeded
+    reference = DNS_ESP_SRF(surface_id=trial.surface_id, wave_function_id=fit.wave_function_id,
+                            grid_id=db.exec(select(grid_setup)).one().grid_hash,
+                            code_tag=fit.code_tag, status=RecordStatus.succeeded)
+    db.add(reference)
+    db.flush()
+    comparison = MOL_vs_DNS_ESP_SRF(mol_map_id=trial.id, rho_map_id=reference.id,
+                                    surface_id=trial.surface_id, code_tag=fit.code_tag)
+    db.add(comparison)
+    db.commit()
+    replay, = reserve_jobs(db, [comparison], "test")
+    assert replay["sub_entries"]["Molecular_Multipoles"]["id"] == stored.id
+    assert db.exec(select(Molecular_Multipoles)).one().id == stored.id
+
+
+def test_advance_scheduling_tracks_distributed_parent(db):
+    from sqlalchemy import event
+    from server_internal.dependencies import refresh_before_commit, track_changes
+
+    fit = db.exec(select(ElectrostaticPartitioning)).one()
+    grid = db.exec(select(grid_setup)).one()
+    parent = ElectrostaticPartitioning(wave_function_id=fit.wave_function_id, method="lisa",
+                                       code_tag=fit.code_tag, grid_id=grid.grid_hash)
+    surface = ISD_SRF(wave_function_id=fit.wave_function_id, code_tag=fit.code_tag, status=RecordStatus.succeeded)
+    db.add_all([parent, surface])
+    db.flush()
+    source = Distributed_Multipoles(partitioning_id=parent.id, wave_function_id=fit.wave_function_id,
+                                    grid_id=grid.grid_hash, code_tag=fit.code_tag, max_rank=1)
+    db.add(source)
+    db.commit()
+    event.listen(db, "after_flush", track_changes)
+    event.listen(db, "before_commit", refresh_before_commit)
+
+    # Schedule before the tensor exists. Failure and recovery must reach the map through the result.
+    inputs = dict(surface_id=surface.id, distributed_multipoles_id=source.id, code_tag=fit.code_tag)
+    trial = MOL_ESP_SRF(**surface_job_inputs(db, MOL_ESP_SRF, inputs))
+    db.add(trial)
+    db.commit()
+    key = trial.molecular_multipoles_id
+    assert trial.status == RecordStatus.waiting_for_parent
+    assert trial.molecular_multipoles.multipoles == []
+    source.status = RecordStatus.failed
+    db.commit()
+    assert trial.status == RecordStatus.failed_parent
+    fill(db, source, **tensors(1.))
+    assert trial.status == RecordStatus.pending
+    assert trial.molecular_multipoles_id == key
+    assert trial.molecular_multipoles.multipoles[0] == 1.
+
+
+def test_unified_source_selection(db):
+    fit = db.exec(select(ElectrostaticPartitioning)).one()
+    surface = ISD_SRF(wave_function_id=fit.wave_function_id, code_tag=fit.code_tag, status=RecordStatus.succeeded)
+    db.add_all([surface, Distributed_Multipoles(id=10, partitioning_id=fit.id, **tensors(1.))])
+    for kind in (Molecular_Multipoles.eval_kind.density, Molecular_Multipoles.eval_kind.energy):
+        db.add(Molecular_Multipoles(wfn_id=fit.wave_function_id, side_result_from="test", evaluated_through=kind,
+                                    expansion_center_type="origin", expansion_center=(0, 0, 0), ranks=[1],
+                                    multipoles=[1., 2., 3.], convention="Cartesian", traceless=False))
+    db.commit()
+    fields = dict(surface_id=surface.id, code_tag=fit.code_tag, molecular_multipoles_id="inherit_all")
+
+    def select_sources(**overrides):
+        records = expand_parent_inputs(db, MOL_ESP_SRF, [{**fields, **overrides}], {})
+        return [surface_job_inputs(db, MOL_ESP_SRF, row)["molecular_multipoles_id"] for row, _ in records]
+
+    # One row per method even after selecting another origin for the distributed sum.
+    ids = select_sources()
+    assert len(set(ids)) == 3
+    custom = select_sources(molecular_multipoles_id=[ids[-1]], expansion_center=[1., 2., 3.])
+    assert custom[0] not in ids
+    assert select_sources(molecular_multipoles_id=custom) == custom
+    assert select_sources() == ids

@@ -216,6 +216,8 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
         # Each request owns a session, including its dependency change tracker.
         session_started()
         with Session(engine) as session:
+            # Population can also create a molecular tensor at a newly requested center.
+            session.info["version_key"] = app.state.version_key
             event.listen(session, "after_flush", track_changes)
             event.listen(session, "before_commit", refresh_before_commit)
             yield session

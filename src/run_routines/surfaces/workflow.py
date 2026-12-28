@@ -142,7 +142,7 @@ def run_multipole_worker(record, command, registry, directory, stem, ranks, mesh
     path = registry.surface_output(directory, stem, temporary=temporary)
 
 
-    # Pass the original source to the density worker, which owns translation and evaluation.
+    # Only an untranslated source needs an expansion center in the worker.
     targets = {"multipoles": str(moments), "grid": str(mesh), "ranks": ranks}
     if center is not None:
         targets["expansion_center"] = list(center)
@@ -159,11 +159,15 @@ def run_multipole_worker(record, command, registry, directory, stem, ranks, mesh
 def molecular_map(record, command, registry, settings, directory):
     # Serialize the source at its full precision, including its actual expansion sites.
     ranks = [rank for rank in range(record.rank_mask.bit_length()) if record.rank_mask & (1 << rank)]
-    if record.molecular_multipoles_id is None:
-        source = registry.resolve(Distributed_Multipoles, record.distributed_multipoles_id)
-        request = source.to_object().model_dump(mode="json")
+    center = record.expansion_center
+    source = registry.resolve(Molecular_Multipoles, record.molecular_multipoles_id).validated()
+    if source.evaluated_through == Molecular_Multipoles.eval_kind.distributed:
+        # The stored sum is already centered. Only Psi4 needs translation in the worker.
+        if tuple(center) != source.expansion_center:
+            raise ValueError("Molecular ESP center differs from the stored sum")
+        request = source.as_site().model_dump(mode="json")
+        center = None
     else:
-        source = registry.resolve(Molecular_Multipoles, record.molecular_multipoles_id).validated()
         wfn = registry.resolve(Wave_Function, source.wfn_id)
         conf = registry.resolve(Conformation, wfn.conformation_id)
         request = {"charge": registry.resolve(Compound, conf.compound_id).charge, "psi4": source.model_dump(mode="json")}
@@ -173,7 +177,7 @@ def molecular_map(record, command, registry, settings, directory):
     inputs.write_text(json.dumps(request, allow_nan=False))
     mesh = registry.surface_input(ISD_SRF_File, record.surface_id, directory)
     path, fields = run_multipole_worker(record, command, registry, directory, "molecular", ranks, mesh,
-                                        inputs, record.expansion_center)
+                                        inputs, center)
     return map_result(record, path, MOL_ESP_SRF_File, MOL_ESP_SRF_Stats, fields)
 
 

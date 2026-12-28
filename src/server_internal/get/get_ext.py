@@ -117,10 +117,22 @@ def make_production_data(data:return_data)->return_data:
                     data.sub_entries[type(previous).__name__] = previous
 
             # A statistics-only trial can be reconstructed from its original moment recipe.
+            trial = data.record
             if isinstance(data.record, (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF)):
                 trial = data.record.dmp_map if isinstance(data.record, DMP_vs_DNS_ESP_SRF) else data.record.mol_map
                 if trial.map_file is None:
                     data.sub_entries[type(trial).__name__] = trial
+                else:
+                    trial = None
+
+            # A molecular trial always has one source, including statistics-only replay.
+            if isinstance(trial, MOL_ESP_SRF):
+                source = trial.molecular_multipoles.validated()
+                data.sub_entries[type(source).__name__] = source
+                if source.distributed_multipoles_id is None:
+                    wave = trial.molecular_multipoles.wave_function
+                    for obj in (wave, wave.conformation, wave.conformation.compound):
+                        data.sub_entries[type(obj).__name__] = obj
         #elif NAME_DISPOL == UNIQUE_NAME:
         #    production_data=dict(
         #        wfn_entry=record.wave_function,
