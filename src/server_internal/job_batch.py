@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from uuid import UUID
 
 from fastapi import HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 
@@ -22,9 +23,10 @@ from orm_import.database_declaration import (
 from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.utils import get_object_for_tag
 from server_internal.fill.fill import wrapper_gen_fill
-from server_internal.fill.uploads import stage_uploads
+from server_internal.fill.uploads import write_upload
 from server_internal.get.get_ext import create_worker, make_production_data, queued_jobs, return_data
 from server_internal.timing import upload_contention
+from server_internal.writers import write_access
 from util.trackers import track_http_request
 from util.sql_util import normalize_filter
 
@@ -117,6 +119,14 @@ def reserve_jobs(session, rows, host):
         jobs.append(data.model_dump())
     session.commit()
     return jobs
+
+
+def submit_staged(session, staged, version, item, retries_left, remaining):
+    # Each item gets one turn, sharing the external lock retry budget across the batch.
+    retries_left = begin_upload(session, retries_left, item, remaining)
+    if retries_left is not None:
+        submit_one(session, version, item, staged)
+    return retries_left
 
 
 def submit_one(session, version, item, files):
@@ -243,7 +253,7 @@ def add_job_batches(app, SessionDep, storage):
             query = query.where(ISD_SRF.id.in_(ids))
         return session.exec(query.order_by(ISD_SRF.id).limit(limit)).all()
 
-    @app.post("/job_batch/density_eval")
+    @app.post("/job_batch/density_eval", dependencies=[write_access])
     def density_eval(session: SessionDep, request: Request, limit: int = Query(1, ge=1, le=100),
                      keys: list[tuple[str, str]] | None = None, wave_ids: list[str] | None = None,
                      include_esp: bool = False):
@@ -255,7 +265,7 @@ def add_job_batches(app, SessionDep, storage):
         rows = next_density_jobs(session, limit, keys, wave_ids, include_esp=include_esp)
         return reserve_jobs(session, rows, request.client.host)
 
-    @app.post("/job_batch/claim/{name}")
+    @app.post("/job_batch/claim/{name}", dependencies=[write_access])
     def claim(name: str, selection: dict, session: SessionDep, request: Request,
               code_tag: str | None = None, method: str | None = None, limit: int = Query(10, ge=1, le=100)):
         model = STAGES.get(name)
@@ -269,7 +279,7 @@ def add_job_batches(app, SessionDep, storage):
         return claim_jobs(session, model, ids, surfaces, code_tag, method, limit, request.client.host,
                           selection.get("filters"))
 
-    @app.post("/job_batch/heartbeat")
+    @app.post("/job_batch/heartbeat", dependencies=[write_access])
     def heartbeat(session: SessionDep, ids: list[UUID]):
         # A queued job is still owned while its siblings occupy the subprocesses.
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -280,9 +290,9 @@ def add_job_batches(app, SessionDep, storage):
         return len(workers)
 
     @app.post("/job_batch/submit")
-    def submit(session: SessionDep, request: Request, manifest: UploadFile, files: list[UploadFile] = None):
+    async def submit(session: SessionDep, request: Request, manifest: UploadFile, files: list[UploadFile] = None):
         # Parse one multipart request, then acknowledge each job independently.
-        items = json.load(manifest.file)
+        items = await run_in_threadpool(json.load, manifest.file)
         files = files or []
         if not 1 <= len(items) <= 100 or sum(item["count"] for item in items) != len(files):
             raise HTTPException(422, "Invalid batch size")
@@ -296,19 +306,17 @@ def add_job_batches(app, SessionDep, storage):
                 raise HTTPException(422, "Invalid file count")
             try:
                 # Files stay private until the claim is rechecked under the writer lock.
-                with stage_uploads(storage, files[:count]) as staged:
-                    retries_left = begin_upload(session, retries_left, item, len(items) - index)
-                    if retries_left is None:
-                        # Do not spend another timeout on every remaining row during a long write.
-                        for pending in items[index:]:
-                            errors[pending["worker_id"]] = (
-                                f"SQLite writer still busy. Retry the saved upload for "
-                                f"{pending['model']} row {pending['id']}."
-                            )
-                        break
-                    submit_one(session, request.app.state.version_key, item, staged)
+                retries_left = await write_upload(request, session, storage, files[:count], submit_staged,
+                                                  request.app.state.version_key, item, retries_left, len(items) - index)
+                if retries_left is None:
+                    # Do not spend another timeout on every remaining row during a long write.
+                    for pending in items[index:]:
+                        errors[pending["worker_id"]] = (
+                            f"SQLite writer still busy. Retry the saved upload for "
+                            f"{pending['model']} row {pending['id']}."
+                        )
+                    break
             except Exception as exc:
-                session.rollback()
                 errors[item["worker_id"]] = str(exc)
             files = files[count:]
         return {"errors": errors}

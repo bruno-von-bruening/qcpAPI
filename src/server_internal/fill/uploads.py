@@ -7,8 +7,26 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
+from fastapi.concurrency import contextmanager_in_threadpool, run_in_threadpool
+
 from server_internal.timing import staging_finished
+from server_internal.writers import writer_slot
 from util.sql_util import get_primary_key_name
+
+
+async def write_upload(request, session, storage, files, publish, *args):
+    # Finish a failed transaction before allowing another writer into SQLite.
+    def write(staged):
+        try:
+            return publish(session, staged, *args)
+        except BaseException:
+            session.rollback()
+            raise
+
+    # Keep disk copies and cleanup outside the queue and off the event loop.
+    async with contextmanager_in_threadpool(stage_uploads(storage, files)) as staged:
+        async with writer_slot(request):
+            return await run_in_threadpool(write, staged)
 
 
 @dataclass

@@ -53,7 +53,7 @@ def expire_claims(engine, timeout):
         return count
 
 
-async def monitor_claims(engine, timeout):
+async def monitor_claims(engine, timeout, writer_lock):
     # Allow reconnects after restart. Retry a busy check with a fresh session and cutoff.
     interval = min(60, timeout)
     retry_delay = min(5, interval)
@@ -61,7 +61,9 @@ async def monitor_claims(engine, timeout):
     while True:
         await anyio.sleep(retry_delay if busy_checks else interval)
         try:
-            count = await anyio.to_thread.run_sync(expire_claims, engine, timeout)
+            # Even the initial heartbeat read can be blocked during a large write.
+            async with writer_lock:
+                count = await anyio.to_thread.run_sync(expire_claims, engine, timeout)
             if busy_checks >= 2:
                 log.info("Worker expiry check resumed after %d busy checks", busy_checks)
             busy_checks = 0

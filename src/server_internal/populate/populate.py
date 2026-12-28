@@ -5,6 +5,7 @@ from .util import pop_tracker
 from .prepare_populate import register_code
 from .make_jobs_to_populate import populate_records
 from .populate_ext import populate_group
+from server_internal.writers import write_access
 
 from fastapi import Query
 from .body import generic_populate, gen_prepare_records_switch
@@ -80,7 +81,7 @@ def populate_main(
 
 def populate_functions(app, SessionDep): 
 
-    @app.post("/populate/{object}")
+    @app.post("/populate/{object}", dependencies=[write_access])
     def do_populate(
         object: str,
         session: SessionDep,

@@ -2,6 +2,7 @@ from . import *
 from .get_main import get_object, get_group_structure
 from util.sql_util import *
 from orm_import.qcAPI_database import File_Model
+from server_internal.writers import write_access, write_if_heartbeat
 
 
 
@@ -73,7 +74,7 @@ def get_functions(app, SessionDep):
             return {**messanger.dump(), 'json':json_str}
         except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Problem in returning data: {analyse_exception(ex)}")
 
-    @app.get("/get_status/{property}/{id}")
+    @app.get("/get_status/{property}/{id}", dependencies=[write_if_heartbeat])
     def get_status(id: str, property: str, session: SessionDep, worker_id: str = None):
         try:
             if worker_id is not None:
@@ -91,7 +92,7 @@ def get_functions(app, SessionDep):
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, analyse_exception(ex))
 
-    @app.get("/get_next/{property}")
+    @app.get("/get_next/{property}", dependencies=[write_access])
     def get_next(
         session: SessionDep, 
         request: Request,

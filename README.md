@@ -586,8 +586,9 @@ Single and batch requests claim matching pending jobs first. Any remaining
 batch slots can take matching `worker_lost` jobs. The server checks for stale
 heartbeats every minute or sooner if the timeout is shorter. Set
 `worker_timeout: 600` in the server YAML to use the default ten minutes.
-The check also runs during population, even if no clients are connected.
-If SQLite is busy, the monitor retries after at most five seconds. It logs
+The monitor runs even if no clients are connected. It waits its turn
+behind active writers before checking for expired claims. If SQLite still
+reports a busy lock, the monitor retries after at most five seconds. It logs
 one warning if the retry is also blocked. It rechecks heartbeats before
 releasing stale claims.
 Allow enough time for several client heartbeats (`--delay`, default 60 seconds)
@@ -599,10 +600,19 @@ job identifier require a manual reset after confirming the worker stopped.
 
 The server runs blocking database routes in FastAPI's thread pool. Set
 `max_threads` in the server YAML (default 4) or pass `--max-threads`.
-This limits concurrent pool work. Scientific worker settings are independent. Each
-request has its own SQLModel session. SQLite still permits one writer at a
-time. Keep a single server process and run schema maintenance with workers
-stopped. No change to SQLite's journal mode is required.
+This limits concurrent pool work. Scientific worker settings are independent.
+Each request has its own SQLModel session.
+
+One server queues its writes, including job claims, heartbeats and the worker
+expiry check. Waiting for a turn takes no request thread or SQLite connection.
+Uploads stage files before joining the queue and take a separate turn per
+result. Population keeps its turn for the whole table. A long queue can
+still exceed a client's HTTP timeout. Ordinary reads, previews and file
+transfers bypass the queue.
+
+Keep a single server process per database. Other processes bypass this queue
+and can still cause SQLite lock timeouts. Run schema maintenance with workers
+stopped. The server leaves SQLite's journal mode unchanged.
 
 Each server connection can use about 16 MiB of SQLite page cache on demand.
 This reduces early writes during large population requests. In rollback
@@ -618,9 +628,11 @@ statement count and the mean, root mean square and maximum duration in
 milliseconds for each phase. Total time starts when the ASGI app receives
 the request. Dispatch measures time to database session setup excluding body
 reads. Receive and send measure time in the ASGI stream calls. Execute covers
-the remaining time. SQL, SQLite `BEGIN IMMEDIATE` and dependency cascade
-times overlap these phases. Upstream queuing and client network time are
-outside the measurement.
+the remaining time. The `writer_queue` metric sums time awaiting a turn inside
+the server. The `begin_immediate` metric measures time acquiring SQLite's
+writer lock. Both metrics, SQL and dependency cascade times overlap the
+request phases. Upstream queuing and client network time are outside the
+measurement.
 
 For `POST /job_batch/submit`, `upload_lock_retries` counts extra attempts to
 acquire the SQLite writer. `uploads_deferred` counts batch entries left in

@@ -219,7 +219,7 @@ def test_worker_monitor_recovers_after_blocked_read(queue, caplog, monkeypatch, 
         writer.exec_driver_sql("BEGIN EXCLUSIVE")
         context.setattr(anyio, "sleep", next_check)
         with pytest.raises(StopAsyncIteration):
-            anyio.run(monitor_claims, monitor, 600)
+            anyio.run(monitor_claims, monitor, 600, anyio.Lock())
     monitor.dispose()
 
     # Only the stale job can expire. Resume the normal polling interval after recovery.
@@ -250,6 +250,66 @@ def test_simultaneous_claims(queue):
         jobs = [job for result in clients.map(claim, range(8)) for job in result]
     assert sorted(job["record"]["id"] for job in jobs) == [1, 2, 3, 4]
     assert len({job["worker_id"] for job in jobs}) == 4
+
+
+def test_queued_writes_leave_threads_for_reads(queue, monkeypatch):
+    api, _, inputs = queue
+    started, release = Event(), Event()
+    job = api.get("/get_next/ISD_SRF?record_id=4").json()
+    item = dict(model="ISD_SRF", id=4, worker_id=job["worker_id"], timestamp=job["record"]["timestamp"], count=0)
+
+    def hold_writer(model, session, **kwargs):
+        # Fail with a transaction open. The next writer must see the rollback.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        session.get(ISD_SRF, 1).status = RecordStatus.failed
+        session.flush()
+        started.set()
+        assert release.wait(timeout=12)
+        raise ValueError("injected population failure")
+
+    monkeypatch.setattr(populate, "populate_main", hold_writer)
+    with ThreadPoolExecutor(max_workers=10) as clients:
+        population = clients.submit(api.post, "/populate/DMP_ESP_SRF", json={})
+        try:
+            assert started.wait(timeout=3)
+            # More writers than the default thread limit, including both upload paths.
+            writes = [
+                clients.submit(api.get, "/get_next/ISD_SRF?record_id=1"),
+                clients.submit(api.post, "/job_batch/claim/ISD_SRF", json={"ids": [2]}),
+                clients.submit(api.post, "/job_batch/heartbeat", json=[]),
+                clients.submit(api.post, "/reset/ISD_SRF?force=true&ids=3"),
+                clients.submit(api.post, f"/upload_file/FCHK_File/{inputs['wave_function_id']}",
+                               files={"file": ("sample.fchk", b"fixture")}),
+                clients.submit(api.post, "/job_batch/submit", files={"manifest": ("jobs.json", json.dumps([item]))}),
+            ]
+            lock = api.app.state.writer_lock
+            deadline = monotonic() + 3
+            while lock.statistics().tasks_waiting < len(writes) and monotonic() < deadline:
+                sleep(0.01)
+            assert lock.statistics().tasks_waiting == len(writes)
+
+            # Reads and previews see committed state without joining the queue.
+            info = clients.submit(api.get, "/info/ISD_SRF").result(timeout=2)
+            assert info.json()["pending"] == 3
+            status = clients.submit(api.get, "/get_status/ISD_SRF/1").result(timeout=2)
+            assert status.json() == RecordStatus.pending
+            preview = clients.submit(api.post, "/delete/ISD_SRF").result(timeout=2)
+            assert "--force" in preview.json()["message"]
+        finally:
+            release.set()
+
+        assert population.result().status_code == 500
+        for future in writes:
+            future.result(timeout=3).raise_for_status()
+        assert writes[0].result().json()["record"]["id"] == 1
+        assert writes[-1].result().json() == {"errors": {}}
+
+    # In-process queueing is distinct from retries at the SQLite boundary.
+    routes = api.get("/timings").json()["routes"]
+    assert routes["GET /info/ISD_SRF"]["ms"]["writer_queue"]["maximum"] == 0
+    assert routes["POST /job_batch/submit"]["ms"]["writer_queue"]["mean"] > 0
+    assert routes["POST /job_batch/submit"]["upload_lock_retries"] == 0
+    assert api.get("/info/ISD_SRF").json()["running"] == 2
 
 
 def test_monitor_can_read_during_bulk_population(queue, monkeypatch):

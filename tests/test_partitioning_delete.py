@@ -2,7 +2,7 @@ import asyncio
 from io import BytesIO
 from pathlib import Path
 
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException, Request, UploadFile
 import pytest
 from sqlmodel import Session, create_engine, select
 
@@ -32,9 +32,9 @@ def test_delete_failed_partitioning_with_run_archive(tmp_path, case):
     async def delete_case():
         async with app.router.lifespan_context(app):
             with Session(engine) as session:
-                exercise_delete(session)
+                await exercise_delete(session)
 
-    def exercise_delete(session):
+    async def exercise_delete(session):
         nonlocal archive
         session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
         code = Code(code="test", reported_version="0.1")
@@ -55,8 +55,9 @@ def test_delete_failed_partitioning_with_run_archive(tmp_path, case):
 
         # Exercise an actual upload before deleting a file row directly.
         if case == "file":
-            upload_route("ElectrostaticPartitioning_Run_Files", str(failed_id), session, None,
-                         UploadFile(BytesIO(b"archive"), filename="diagnostics.tar.xz"))
+            request = Request({"type": "http", "app": app})
+            await upload_route("ElectrostaticPartitioning_Run_Files", str(failed_id), session, request,
+                               UploadFile(BytesIO(b"archive"), filename="diagnostics.tar.xz"))
             uploaded = session.get(ElectrostaticPartitioning_Run_Files, failed_id)
             archive = Path(uploaded.realpath)
             assert archive.read_bytes() == b"archive"

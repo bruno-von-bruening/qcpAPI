@@ -2,7 +2,8 @@ from .. import *
 import uuid
 from pathlib import Path
 
-from .uploads import stage_uploads
+from .uploads import write_upload
+from server_internal.writers import write_access
 from server_internal.worker_claims import release_claim
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.result_provenance import record_result_version
@@ -250,7 +251,7 @@ def add_upload_functions(app, SessionDep,
 ):
     """ Http requests to be added to app """
 
-    @app.put("/fill/{property}/{worker_id}")
+    @app.put("/fill/{property}/{worker_id}", dependencies=[write_access])
     def fill(
         data: dict, 
         worker_id: str, 
@@ -310,7 +311,7 @@ def add_upload_functions(app, SessionDep,
             raise HTTPException(ex.status_code, ex.detail)
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Failed request: {analyse_exception(ex)}")
-    @app.post("/kill_worker/{worker_id}")
+    @app.post("/kill_worker/{worker_id}", dependencies=[write_access])
     def kill_worker(
         worker_id: str,
         session: SessionDep, request: Request,
@@ -329,8 +330,17 @@ def add_upload_functions(app, SessionDep,
             raise HTTPException(ex.status_code, ex.detail)
         except Exception as ex:
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Failed request: {analyse_exception(ex)}")
+
+    def publish_file(session, staged, model, key, worker_id):
+        # Direct clients upload before /fill. Check the claim before replacing a file.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if worker_id is not None and session.get(Worker, worker_id) is None:
+            raise HTTPException(HTTPStatus.PRECONDITION_FAILED, "Worker claim expired")
+        session.merge(staged[0].publish(model, key))
+        session.commit()
+
     @app.post("/upload_file/{the_property}/{id}")
-    def upload_file(
+    async def upload_file(
         the_property: str, 
         id: str,
         session: SessionDep, request: Request,
@@ -344,14 +354,7 @@ def add_upload_functions(app, SessionDep,
             the_model=get_object_for_tag(the_property)
             assert issubclass( the_model, File_Model ), f"{the_model} is not a subclass of {File_Model}"
 
-            # Copy the body before reserving SQLite's single writer.
-            with stage_uploads(storage_info, [file]) as staged:
-                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                # Direct clients upload before /fill. Check the claim before replacing a file.
-                if worker_id is not None and session.get(Worker, worker_id) is None:
-                    raise HTTPException(HTTPStatus.PRECONDITION_FAILED, "Worker claim expired")
-                session.merge(staged[0].publish(the_model, id))
-                session.commit()
+            await write_upload(request, session, storage_info, [file], publish_file, the_model, id, worker_id)
 
             return tracker.dump()
         except HTTPException as ex:

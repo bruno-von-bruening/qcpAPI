@@ -15,6 +15,7 @@ from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.schema_cleanup import OfflineUpdateRequired, cleanup_database
 from orm_import.utils import object_mapper
 from server_internal.dependencies import refresh_dependencies
+from server_internal.writers import write_access
 
 
 def reset_worker_claims(database):
@@ -63,7 +64,7 @@ def add_restart_function(app: FastAPI):
         except (sqlite3.Error, ValueError) as error:
             raise HTTPException(HTTPStatus.CONFLICT, str(error)) from error
 
-    @app.post("/schema_update")
+    @app.post("/schema_update", dependencies=[write_access])
     def update_schema(background_tasks: BackgroundTasks, response: Response, force: bool = False):
         # A metadata-only update can finish online, including while workers hold claims.
         database = app.state.database_file

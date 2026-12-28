@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from typing import List
 
 from fastapi import FastAPI, HTTPException, Request,Depends
-from anyio import create_task_group
+from anyio import Lock as AsyncLock, create_task_group
 from anyio.to_thread import current_default_thread_limiter
 import contextlib # allows to run e.g. with calling server trough a with statment.
 from sqlmodel import SQLModel, func, col, select, Session,create_engine,update
@@ -259,10 +259,11 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
         limiter = current_default_thread_limiter()
         previous_limit = limiter.total_tokens
         limiter.total_tokens = max_threads
+        app.state.writer_lock = AsyncLock()
         try:
             # Stop the monitor before disposing the database on shutdown or restart.
             async with create_task_group() as tasks:
-                tasks.start_soon(monitor_claims, engine, worker_timeout)
+                tasks.start_soon(monitor_claims, engine, worker_timeout, app.state.writer_lock)
                 try:
                     yield
                 finally:
@@ -280,7 +281,8 @@ def app_setup(db_file, storage_info, *, startup_input=None, max_threads=DEFAULT_
         dbapi_conn.execute("PRAGMA foreign_keys=ON;")
         # Give bulk population room to defer dirty page spills and their exclusive lock.
         dbapi_conn.execute("PRAGMA cache_size=-16384")
-    SessionDep = Annotated[Session, Depends(get_session)]
+    # Close or roll back the session before handing the writer to another request.
+    SessionDep = Annotated[Session, Depends(get_session, scope="function")]
     ### LAUNCH the server via uvicorn
     # Make the app
     app = FastAPI(lifespan=lifespan)

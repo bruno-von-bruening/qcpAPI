@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import delete
 
 from . import *
+from .writers import write_access, write_if_forced
 from orm_import.database_declaration import ElectrostaticPartitioning_Run_Files, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF
 from orm_import.qcAPI_database import File_Model
 from util.sql_util import get_primary_key, get_duplicate_entries, normalize_filter
@@ -59,8 +60,8 @@ def delete_cascade(session, model, filters, force, storage_root, messenger):
     """Follow referencing foreign keys, including composite and shared-parent keys."""
     from util.sql_util import filter_db_query
 
-    # Take a consistent snapshot of the selected rows and their descendants.
-    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    # A preview needs a consistent snapshot but never upgrades to a writer.
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE" if force else "BEGIN")
     file_models = {item.__table__: item for item in object_mapper.values() if issubclass(item, File_Model)}
     children = {}
     for table in model.metadata.tables.values():
@@ -169,7 +170,7 @@ class deleter(BaseModel):
 
 def operation_functions(app, SessionDep, storage_info):
     storage_root = Path(storage_info.storage_root_directory).resolve()
-    @app.post("/drop_table/{prop}")
+    @app.post("/drop_table/{prop}", dependencies=[write_if_forced])
     def drop_table(
         prop: str,
         session: SessionDep,
@@ -196,7 +197,7 @@ def operation_functions(app, SessionDep, storage_info):
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not process drop_table request: {analyse_exception(ex)}")
 
 
-    @app.post("/reset/{prop}")
+    @app.post("/reset/{prop}", dependencies=[write_if_forced])
     def reset(
         prop: str,
         session: SessionDep,
@@ -245,7 +246,7 @@ def operation_functions(app, SessionDep, storage_info):
         return {"message": f"Reset {len(results)} {model.__name__} records to pending."}
 
 
-    @app.post("/delete/{prop}")
+    @app.post("/delete/{prop}", dependencies=[write_if_forced])
     def delete(
         prop: str,
         session: SessionDep,
@@ -284,7 +285,7 @@ def operation_functions(app, SessionDep, storage_info):
             raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, f"Could not execute delete for {prop}: {analyse_exception(ex)}")
         return {'message':f"{messanger.message}"}
 
-    @app.post("/clean_pending/{prop}")
+    @app.post("/clean_pending/{prop}", dependencies=[write_access])
     def clean_double(
         prop: str,
         session: SessionDep,
@@ -303,7 +304,7 @@ def operation_functions(app, SessionDep, storage_info):
             return {'message':message}
         except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR,f"Could not execute {clean_double}: {analyse_exception(ex)}")
 
-    @app.post("/clean_double/{prop}")
+    @app.post("/clean_double/{prop}", dependencies=[write_if_forced])
     def clean_double(
         prop: str,
         session: SessionDep,

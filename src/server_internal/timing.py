@@ -16,7 +16,8 @@ log = logging.getLogger(__name__)
 _COUNTS = ("received_bytes", "sent_bytes", "statements", "upload_lock_retries", "uploads_deferred")
 SLOW_WRITE_SECONDS = 5
 _MODELS = {alias.lower(): model.__name__ for alias, model in object_mapper.items()}
-_PHASES = ("dispatch", "receive", "execute", "send", "sql", "begin_immediate", "cascade", "stage_files", "total")
+_PHASES = ("dispatch", "receive", "execute", "send", "writer_queue", "sql", "begin_immediate",
+           "cascade", "stage_files", "total")
 
 
 def route_name(scope):
@@ -88,6 +89,13 @@ def session_started():
     values = _current.get()
     if values is not None:
         values["dispatch"] = monotonic() - values["start"] - values["receive"]
+
+
+def writer_waited(seconds):
+    # Sum the waits for individually committed items in a batch.
+    values = _current.get()
+    if values is not None:
+        values["writer_queue"] += seconds
 
 
 def staging_finished(seconds):
