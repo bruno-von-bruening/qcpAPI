@@ -242,7 +242,7 @@ def test_water_gdma_from_stored_checkpoint(water_camcasp, tmp_path, switch):
         assert coords == pytest.approx(atom, abs=1e-7)
         assert coords == pytest.approx(site, abs=1e-7)
 
-    # The archive retains the original MOM file and the summary reports no truncation.
+    # The original punch is downloadable via MOM_File and stored only once.
     summary = get_record(address, f"{table}_Run_Summary", job["id"])
     with open_run_archive(address, table, job["id"]) as (bundle, directory):
         check_camcasp_archive(bundle)
@@ -259,7 +259,7 @@ def test_water_gdma_from_stored_checkpoint(water_camcasp, tmp_path, switch):
             assert (document["grid"]["radial"], document["grid"]["angular"]) == (20, 50)
             assert "Grid Smoothing 3" in output and "BEGIN GRID" in output
         path = f"{directory}/partition_input_dma/OUT/DMA_Z{switch}_L5.mom"
-        assert bundle.extractfile(path).read() == punch.read_bytes()
+        assert path not in bundle.getnames()
     assert "Distributed_Multipoles stores ranks 0–4" not in (summary["warnings"] or "")
     assert not get_records(address, "ISA_Weights", job["id"])
     assert not get_records(address, "KLD", partitioning_id=job["id"])
@@ -300,9 +300,10 @@ def test_water_bsisa_dmp(water_camcasp):
         check_camcasp_summary(archive, prefix, "part", summary)
         for name in ("partition.yaml", "partition_input_part/partition_input_part.cks",
                      "partition_input_part/OUT/partition_input_part.out",
-                     "partition_input_part/OUT/partition_input_atoms.ISA",
-                     "partition_input_part/OUT/partition_input_ISA.mom"):
+                     "partition_input_part/OUT/partition_input_atoms.ISA"):
             assert archive.getmember(f"{prefix}/{name}").size > 0
+        assert f"{prefix}/partition_input_part/OUT/partition_input_ISA.mom" not in archive.getnames()
+        assert download(address, "MOM_File", isa["id"])
         assert not any(name.endswith("_ISA-GRID.mom") for name in archive.getnames())
 
     # The default chain evaluates the same solution and passes the density to KLD.
@@ -509,6 +510,13 @@ def test_esp_difference(workflow, shared_esp):
     surface_id = shared_esp[IsodensitySurfaceRun.tag].id
     for table in ("DNS_ESP_SRF", "DMP_ESP_SRF", "DMP_vs_DNS_ESP_SRF"):
         assert len(get_records(workflow.address, table, surface_id=surface_id)) == 1
+
+    # The checks above use the separately stored mesh and maps. Keep only the run diagnostics here.
+    for stage in (IsodensitySurfaceRun, DensityESPRun, GDMAMapRun, GDMADifferenceRun):
+        with open_run_archive(workflow.address, stage.table, shared_esp[stage.tag].id) as (bundle, root):
+            assert f"{root}/results_for_database.json" in bundle.getnames()
+            assert f"{root}/inputs" not in bundle.getnames()
+            assert not any(name.endswith(".json.xz") for name in bundle.getnames())
 
 
 @pytest.fixture(scope="module")

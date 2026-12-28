@@ -207,6 +207,9 @@ def run_surface_job(tracker, record, command, registry, settings):
             run_data.resource_usage = resource_summary(yaml.safe_load(report.read_text()))
         if isinstance(record, ISD_SRF) and (timings := surface_report(directory).get("wall_seconds")):
             run_data.resource_usage["timing_list"] = json.dumps(timings)
+
+        # Local copies of registered parents are already available from their file tables.
+        tracker.archive_exclusions.append("inputs")
         record.status = RecordStatus.succeeded
     except Exception as exc:
         tracker.add_error(f"Could not complete {type(record).__name__}: {exc}")

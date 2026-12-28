@@ -120,7 +120,7 @@ class ChainRegistry:
 
     def surface_input(self, model, key, directory):
         # Cache by parent identity across the child processes of this surface chain.
-        target = self.staging / model.__name__ / str(key) if self.join_maps else directory
+        target = self.staging / model.__name__ / str(key) if self.join_maps else directory / "inputs"
         target.mkdir(parents=True, exist_ok=True)
         if self.join_maps:
             cached = list(target.glob("input.*"))

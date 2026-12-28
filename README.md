@@ -142,6 +142,16 @@ CPU load, memory, production time and the duration of each stage.
 The worker no longer samples scratch file sizes. The archive excludes
 temporary files, orbital vectors and checkpoint copies.
 
+#### Run archives and scientific files
+
+Successful jobs upload each registered output once, in its own file table.
+Download meshes from `ISD_SRF_File`, density potentials from `DNS_ESP_SRF_File`
+and native multipoles from `MOM_File`. Direct and batched uploads omit those
+files from `*_Run_Files`. Surface jobs also omit local copies of parent inputs.
+Archives keep the worker configuration, logs, statistics and result manifest.
+Failed jobs retain partial outputs for diagnosis under the usual scratch rules.
+Existing archives stay unchanged.
+
 #### Reevaluate distributed multipoles
 
 Horton and explicit `Distributed_Multipoles` evaluations store full Stone-normalized Cartesian tensors

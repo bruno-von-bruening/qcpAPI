@@ -9,12 +9,10 @@ from tempfile import mkdtemp
 from uuid import UUID
 
 import httpx
-from sqlmodel import SQLModel
 from util.http_util import retry_connect
-from orm_import.qcAPI_database import RecordStatus
 
 from . import finalize_diagnostics
-from .generic import pack_results_files
+from .generic import pack_results_files, standalone_files
 from .standard import prepare_standard_results
 
 
@@ -52,17 +50,17 @@ class UploadQueue:
         data = prepare_standard_results(tracker, result)
         directory = self.path / tracker.worker_id
         directory.mkdir()
-        packed = pack_results_files(tracker, result.record, exclude_files=tracker.archive_exclusions, upload=False)
+        outputs = standalone_files(result.record, result.files_for_entries, tracker.working_dir)
+        packed = pack_results_files(tracker, result.record, exclude_files=tracker.archive_exclusions,
+                                    outputs=outputs, upload=False)
         archive, = packed.iterdir()
         archive = archive.replace(directory / archive.name)
         packed.rmdir()
 
         # Keep an independent link even after the surface registry is closed.
         names = [archive.name]
-        for output in result.files_for_entries.values():
-            if result.record.status != RecordStatus.succeeded:
-                break
-            path = Path(output.realpath if isinstance(output, SQLModel) else output)
+        for output in outputs:
+            path = output.path
             (directory / path.name).hardlink_to(path)
             names.append(path.name)
         write_json(directory / "ready.json", dict(data=data, files=names))
