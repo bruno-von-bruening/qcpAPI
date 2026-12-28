@@ -19,6 +19,8 @@ Implement merging of file information
   - [ ] folder in which every client runs in and drops information
   - [ ] read resources from file
 - ORM
+  - [ ] Add one shared settings table so dependent calculations inherit applicable settings from their parents by default. Allow explicit overrides and keep the resolved settings reproducible for existing runs.
+    - Start with isodensity surfaces and their ESP maps. Define the spacing rule once, e.g. `max(0.10, 0.07 - 0.01 * log10(iso_density))` bohr, and have maps reuse the selected surface.
   - [ ] Make methods lowercase!
   - [ ] Individual wfn table
   - [ ] Change WFN status
