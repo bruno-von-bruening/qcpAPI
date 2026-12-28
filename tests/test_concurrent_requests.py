@@ -1,13 +1,15 @@
 """Exercise simultaneous HTTP requests against a file-backed SQLite queue."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import logging
 from pathlib import Path
 from threading import Barrier, Event
 from time import monotonic, sleep
 from uuid import UUID
 
-import pytest
+import anyio
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlmodel import Session, create_engine
@@ -20,7 +22,7 @@ from server_internal import job_batch
 from server_internal.get.get_ext import return_data
 from server_internal.fill import uploads
 from server_internal.populate import populate
-from server_internal.worker_claims import expire_claims
+from server_internal.worker_claims import expire_claims, monitor_claims
 from util.config import DEFAULT_WORKER_TIMEOUT
 from util.config import qcAPI_storage_info
 
@@ -193,6 +195,40 @@ def test_background_expiration(queue):
             break
         sleep(0.1)
     assert api.get("/get_status/ISD_SRF/1").json() == RecordStatus.worker_lost
+
+
+@pytest.mark.parametrize("blocked", [1, 3])
+def test_worker_monitor_recovers_after_blocked_read(queue, caplog, monkeypatch, blocked):
+    api, engine, _ = queue
+    old, active = api.post("/job_batch/claim/ISD_SRF", json={"ids": [1, 2]}).json()
+    age_claims(engine, old, active)
+    monitor = create_engine(engine.url, connect_args={"timeout": 0.02})
+    delays = []
+
+    # Hold an exclusive SQLite lock across monitor checks, then renew one heartbeat.
+    async def next_check(delay):
+        delays.append(delay)
+        if len(delays) == blocked + 1:
+            writer.rollback()
+            api.post("/job_batch/heartbeat", json=[active["worker_id"]]).raise_for_status()
+        if len(delays) == blocked + 2:
+            raise StopAsyncIteration
+
+    caplog.set_level(logging.INFO, logger="server_internal.worker_claims")
+    with engine.connect() as writer, monkeypatch.context() as context:
+        writer.exec_driver_sql("BEGIN EXCLUSIVE")
+        context.setattr(anyio, "sleep", next_check)
+        with pytest.raises(StopAsyncIteration):
+            anyio.run(monitor_claims, monitor, 600)
+    monitor.dispose()
+
+    # Only the stale job can expire. Resume the normal polling interval after recovery.
+    assert delays == [60, *([5] * blocked), 60]
+    assert caplog.text.count("SQLite busy during worker expiry check") == int(blocked > 1)
+    assert ("resumed after" in caplog.text) == (blocked > 1)
+    assert "Traceback" not in caplog.text
+    assert api.get("/get_status/ISD_SRF/1").json() == RecordStatus.worker_lost
+    assert api.get("/get_status/ISD_SRF/2").json() == RecordStatus.running
 
 
 def test_simultaneous_claims(queue):

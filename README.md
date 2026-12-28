@@ -586,6 +586,10 @@ Single and batch requests claim matching pending jobs first. Any remaining
 batch slots can take matching `worker_lost` jobs. The server checks for stale
 heartbeats every minute or sooner if the timeout is shorter. Set
 `worker_timeout: 600` in the server YAML to use the default ten minutes.
+The check also runs during population, even if no clients are connected.
+If SQLite is busy, the monitor retries after at most five seconds. It logs
+one warning if the retry is also blocked. It rechecks heartbeats before
+releasing stale claims.
 Allow enough time for several client heartbeats (`--delay`, default 60 seconds)
 and temporary disconnects. Expiration invalidates the old claim. It cannot
 stop a calculation on a disconnected machine. Older single claims without a

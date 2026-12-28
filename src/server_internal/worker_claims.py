@@ -1,10 +1,12 @@
 """Release abandoned reservations without scanning calculation tables."""
 
 import logging
+import sqlite3
 import time
 
 import anyio
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
 from orm_import.qcAPI_database import RecordStatus, Worker
@@ -52,12 +54,25 @@ def expire_claims(engine, timeout):
 
 
 async def monitor_claims(engine, timeout):
-    # Allow reconnects after restart. A busy database can be retried on the next pass.
+    # Allow reconnects after restart. Retry a busy check with a fresh session and cutoff.
+    interval = min(60, timeout)
+    retry_delay = min(5, interval)
+    busy_checks = 0
     while True:
-        await anyio.sleep(min(60, timeout))
+        await anyio.sleep(retry_delay if busy_checks else interval)
         try:
             count = await anyio.to_thread.run_sync(expire_claims, engine, timeout)
+            if busy_checks >= 2:
+                log.info("Worker expiry check resumed after %d busy checks", busy_checks)
+            busy_checks = 0
             if count:
                 log.info("Released %d jobs after worker timeout", count)
-        except Exception:
+        except Exception as error:
+            # A single miss is harmless. Report persistent contention once per episode.
+            if isinstance(error, OperationalError) and getattr(error.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                busy_checks += 1
+                if busy_checks == 2:
+                    log.warning("SQLite busy during worker expiry check. Retrying in %ds.", retry_delay)
+                continue
+            busy_checks = 0
             log.exception("Could not check expired worker claims")
