@@ -9,7 +9,7 @@ from qcpAPI.cli import main
 @pytest.mark.parametrize("command", [
     ["operations", "reset", "-p", "electrostatic_partitioning", "--filters", "method__bsisa", "status__-2"],
     ["operations", "reset", "-p", "part", "--force"],
-    ["progress_info", "-p", "part"], ["restart"], ["schema_update"],
+    ["progress_info", "-p", "part"], ["restart"], ["schema_update"], ["storage_info"],
 ])
 def test_validate_before_network(command, monkeypatch, tmp_path):
     # Reject missing, conflicting or incomplete addresses before the first request.

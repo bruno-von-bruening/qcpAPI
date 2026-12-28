@@ -626,6 +626,33 @@ workers active across the server in the last ten minutes. The second group
 by a failed or missing parent and retries after a worker was lost. Live updates
 stop when every selected table runs out of remaining jobs.
 
+### Storage by table
+
+```bash
+# Inspect the running server's database and measure files under its storage root.
+qcp_api storage_info -c config.yaml
+
+# Read a local database snapshot and its recorded file sizes.
+qcp_api storage_info --file snapshot.db
+
+# Measure files in a copied storage tree and export exact byte counts.
+qcp_api storage_info --file snapshot.db --storage-root ./storage --json
+```
+
+The SQLite section lists every application table by allocated size, including
+indexes and page overhead. Average and maximum measure the stored row payload,
+including overflow pages. The database total includes free pages and SQLite
+metadata. This requires SQLite with `dbstat` support.
+
+The recorded file section counts references. Unknown sizes are excluded from
+the averages. The disk section measures current file lengths in bytes, including
+any compression already applied. `Allocated` gives the filesystem block space
+where available. Shared archives and hard links count once per
+table and once in the overall disk total. Missing, inaccessible and out-of-root
+references appear under `Unavailable`. Unreferenced files are excluded.
+The server releases the SQLite snapshot before checking files, so concurrent
+uploads or deletes can affect the measurements.
+
 ## Accessing server from a different machine
 In case the server runs on a machine that requires ssh access one can bind the remote server under a port at the local host:
 ```bash

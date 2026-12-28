@@ -17,6 +17,7 @@ COMMANDS = {
     "SCHEMA_UPDATE": ("schema_update", "Update a SQLite database directly or through a running server"),
     "CLIENT": ("client", "Run a single worker"),
     "PROGRESS_INFO": ("probe_server", "Check the progress of running jobs"),
+    "STORAGE_INFO": ("storage_info", "Report SQLite and stored file sizes by table"),
     "RESTART": ("restart_server", "Request a server restart"),
 }
 COMMAND_ALIASES = {

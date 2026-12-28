@@ -82,7 +82,7 @@ def make_app_functions(app, SessionDep, storage_info):
 
     operation_functions(app, SessionDep, storage_info)
 
-    info_functions(app, SessionDep)
+    info_functions(app, SessionDep, storage_info)
 
     from server_internal.other.restart import add_restart_function
     add_restart_function(app)

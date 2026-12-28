@@ -3,6 +3,7 @@
 - Run all cumulative ESP cutoffs and the molecular sum together. Store one run summary per source and surface with separate statistics per cutoff.
 - Use qcp_dens for signed ESP differences, sharing temporary NPZ maps. Standalone molecular inputs and additional centers remain available separately.
 - Store optional Psi4 GRAC energies in WFN_DATA. Earlier calculations keep their original data.
+- Report database and file sizes by table with `qcp_api storage_info` on a live server or a local snapshot.
 - Drain workers and back up the offline database. Preview with `qcp_api schema_update --file data.db`, then repeat with `--apply --force`. Query multipolar statistics by `evaluation_id` after migrating.
 
 ## Proposed annotated tags

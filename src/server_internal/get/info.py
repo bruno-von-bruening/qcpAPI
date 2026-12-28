@@ -1,8 +1,19 @@
+import sqlite3
+
 from .. import *
+from util.storage_info import storage_report
 
 from orm_import.utils import object_mapper
 
-def info_functions(app, SessionDep):
+def info_functions(app, SessionDep, storage_info):
+
+    @app.get("/storage_info")
+    def storage():
+        # Only inspect the active server's database and storage directory.
+        try:
+            return storage_report(app.state.database_file, storage_info.storage_root_directory)
+        except (sqlite3.Error, OSError, ValueError) as error:
+            raise HTTPException(HTTPStatus.CONFLICT, str(error)) from error
 
     # Root function some info when calling the server
     @app.get("/")
