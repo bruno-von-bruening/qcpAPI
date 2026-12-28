@@ -6,6 +6,7 @@ from .uploads import stage_uploads
 from server_internal.worker_claims import release_claim
 from .fill_ext import fill_espdmp, fill_esprho, fill_idsurf, fill_part, fill_espcmp
 from orm_import.result_provenance import record_result_version
+from server_internal.summed_multipoles import refresh_sums
 from orm_import.qcAPI_database import File_Model
 from orm_import.database_declaration import KLD, Molecular_Multipoles, Distributed_Multipoles
 
@@ -116,6 +117,8 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
                 RecordStatus.succeeded, RecordStatus.filled_by_another,
             ):
                 record_result_version(session, record, version_key)
+                if the_object is Distributed_Multipoles:
+                    refresh_sums(session, record, version_key)
         
         if isinstance(entry, dict):
             for_single(entry)
@@ -150,7 +153,7 @@ def wrapper_gen_fill(entry, session, worker_id, property, tracker, version_key: 
                     entry.get(key) != getattr(job, key) for key in producer.job_key()):
                 raise ValueError("Unexpected distributed multipole job identity")
             if successful_run:
-                producer.model_validate(entry).to_object()
+                producer.model_validate(entry)
             fill_sub_entries(tracker, sub_entries)
             tracker = fill(tracker, producer, entry)
         elif NAME_DISPOL == UNIQUE_NAME or UNIQUE_NAME == "KLD":

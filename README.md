@@ -747,6 +747,16 @@ and defaults to statistics only for new trials and differences. Use multiple
 mesh IDs or `--surface-id all` for all completed meshes. Run density ESP first.
 The aliases `multipolar_esp` and `espdmp` select just the distributed-map table.
 
+### Molecular moments summed from distributed sites
+
+`Molecular_Multipoles` holds Psi4 results (`evaluated_through` equal to
+`density` or `energy`) and sums of distributed sites (`distributed`).
+Every successful native or independent DMP calculation stores the sum at
+the center of nuclear charge. It includes all available ranks, including
+the monopole, and retains Cartesian traces when available.
+
+### Map storage settings
+
 Other clients default to retaining maps. Set these optional defaults in the
 client configuration. Explicit CLI switches override the settings.
 

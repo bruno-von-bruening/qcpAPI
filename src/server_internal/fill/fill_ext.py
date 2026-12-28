@@ -1,5 +1,6 @@
 from .. import *
 from orm_import.result_provenance import record_result_version
+from server_internal.summed_multipoles import refresh_sums
 from sqlmodel import select
 
 
@@ -16,7 +17,6 @@ def store_moments(session, values, parent):
         code_tag=parent["code_tag"], grid_id=parent.get("grid_id"),
         timestamp=parent["timestamp"], max_rank=max(values["ranks"]),
     ))
-    result.to_object()
     return session.merge(result)
 
 
@@ -179,6 +179,8 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
             # Partitioning writes its side results through this dedicated path.
             if entry["status"] == RecordStatus.succeeded:
                 record_result_version(session, record, version_key)
+                if model is Distributed_Multipoles:
+                    refresh_sums(session, record, version_key)
     except Exception as ex: my_exception(f"Problem in populating records", ex)
     
     return tracker
