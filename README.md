@@ -99,6 +99,12 @@ table name. For grouped ESP comparisons, use the no-file defaults or empty
 sections. Explicit `inherit_all` comparison records can also select older
 single-cutoff maps.
 
+For the four grouped ESP tables above, the default population reads existing
+jobs together and batches missing inserts within one transaction per table.
+It resolves each distributed source once across compatible meshes. Repeating
+the request reuses matching jobs and requeues completed series with missing
+rank statistics for the requested code tag.
+
 By default, population queues missing combinations of scientific inputs. If an
 existing job differs only in its `code_tag` or `setup_tag`, the `REUSED` row
 shows the existing tag followed by `->` and the requested tag. Counts in

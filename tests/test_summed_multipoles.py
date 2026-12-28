@@ -8,7 +8,7 @@ import pytest
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from orm_import.database_declaration import (
-    Code, Compound, Conformation, Distributed_Multipoles, ElectrostaticPartitioning,
+    Code, Compound, Conformation, Distributed_Multipoles, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, ElectrostaticPartitioning,
     DNS_ESP_SRF, ISD_SRF, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Wave_Function, grid_setup,
 )
 from orm_import.qcAPI_database import RecordStatus, Worker
@@ -21,6 +21,7 @@ from server_internal.fill.fill import wrapper_gen_fill
 from server_internal.get.get_ext import return_data
 from server_internal.job_batch import reserve_jobs
 from server_internal.populate.make_jobs_to_populate import expand_parent_inputs, job_already_present, surface_job_inputs
+from server_internal.populate.populate import populate_main
 from util.trackers import track_http_request
 
 
@@ -209,6 +210,67 @@ def test_unified_source_selection(db):
     assert custom[0] not in ids
     assert select_sources(molecular_multipoles_id=custom) == custom
     assert select_sources() == ids
+
+
+@pytest.mark.parametrize("trial,comparison", [(DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF), (MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF)])
+def test_automatic_series_population(db, trial, comparison):
+    from sqlalchemy import event
+    from server_internal.dependencies import refresh_before_commit, track_changes
+
+    # Cross a single source with many meshes, including a failed one.
+    fit = db.exec(select(ElectrostaticPartitioning)).one()
+    grid = db.exec(select(grid_setup)).one()
+    fill(db, fit, **tensors(1.))
+    tag = fit.code_tag
+    producer = Code(code="test", reported_version="2")
+    db.add(producer)
+    db.add(Molecular_Multipoles(wfn_id=fit.wave_function_id, side_result_from="test", evaluated_through="density",
+                               expansion_center_type="origin", expansion_center=(0, 0, 0), ranks=[1],
+                               multipoles=[1., 2., 3.], convention="Cartesian", traceless=False))
+    for key in range(1, 41):
+        inputs = dict(wave_function_id=fit.wave_function_id, code_tag=tag)
+        status = RecordStatus.failed if key == 1 else RecordStatus.succeeded
+        db.add(ISD_SRF(id=key, spacing=key / 100, status=status, **inputs))
+        db.add(DNS_ESP_SRF(surface_id=key, grid_id=grid.grid_hash, status=status, **inputs))
+    db.commit()
+    other = producer.tag
+    event.listen(db, "after_flush", track_changes)
+    event.listen(db, "before_commit", refresh_before_commit)
+
+    statements = []
+    @event.listens_for(db.get_bind(), "before_cursor_execute")
+    def observe(conn, cursor, statement, params, context, many):
+        statements.append(statement.split()[0])
+
+    for model in (trial, comparison):
+        # A first population and a repeat should both avoid per-mesh SQL.
+        statements.clear()
+        created = populate_main(model, db, json={"code_tag": tag})["ids"]["succeeded"]
+        assert len(created) == 40
+        assert statements.count("INSERT") == 1 and statements.count("SELECT") < 20
+        statements.clear()
+        repeated = populate_main(model, db, json={"code_tag": tag})
+        assert repeated["ids"]["omitted"] == created
+        assert set(statements) == {"BEGIN", "SELECT"} and statements.count("SELECT") < 20
+
+        # A failed mesh blocks both generations. A successful mesh still needs its trial.
+        rows = {row.surface_id: row for row in db.exec(select(model))}
+        assert rows[1].status == RecordStatus.failed_parent
+        expected = RecordStatus.pending if model is trial else RecordStatus.waiting_for_parent
+        assert rows[2].status == expected
+
+    # Reuse a different producer without repairing its results. Force creates just the
+    # selected variant. An exact match wins even when an older producer exists.
+    rows[2].status = RecordStatus.succeeded
+    db.commit()
+    options = dict(ids=[2], json={"code_tag": other})
+    reused = populate_main(comparison, db, **options)
+    assert reused["ids"]["omitted"] == [rows[2].id] and "--force" in reused["message"]
+    assert rows[2].status == RecordStatus.succeeded
+    variant, = populate_main(comparison, db, force=True, **options)["ids"]["succeeded"]
+    assert populate_main(comparison, db, **options)["ids"]["omitted"] == [variant]
+    populate_main(comparison, db, ids=[2], json={"code_tag": tag})
+    assert rows[2].status == RecordStatus.waiting_for_parent
 
 
 def test_single_cutoff_migration(db, tmp_path):

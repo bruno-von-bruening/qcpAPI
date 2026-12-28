@@ -8,6 +8,7 @@ import json
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import load_only, selectinload
 from sqlmodel import select, func
 
 from orm_import.database_declaration import (
@@ -16,9 +17,8 @@ from orm_import.database_declaration import (
     KLD, MOL_ESP_SRF, MOL_vs_DNS_ESP_SRF, Molecular_Multipoles, Wave_Function,
 )
 from util.camcasp import camcasp_settings, check_dma_grid, default_camcasp_grid
-from server_internal.dependencies import track_insertions
 from server_internal.summed_multipoles import store_sum
-from util.esp_series import selections, trial_for
+from .bulk import SERIES_MODELS, insert_jobs, populate_series, repair_rank_series, tag_change
 from .util import population_summary
 
 
@@ -150,10 +150,6 @@ def dmp_rows(session, records):
         yield (fit.id, wfn, grid), rank, record["code_tag"], inherited, "max_rank" in record
 
 
-def tag_change(field, existing, requested):
-    return f"different {field}: {existing} -> {requested}"
-
-
 def populate_dmp(session, requests, force):
     # Read job keys in one query, without loading the multipole tensors.
     model = Distributed_Multipoles
@@ -166,7 +162,7 @@ def populate_dmp(session, requests, force):
     for part, wfn, grid, rank, tag, origin, status, key in session.exec(rows):
         source = part, wfn, grid
         if origin == "none":
-            exact[source, rank, tag] = key
+            exact[(*source, rank, tag)] = key
             prior.setdefault((source, rank), tag)
         elif status == RecordStatus.succeeded:
             native[source] = rank, key
@@ -179,12 +175,12 @@ def populate_dmp(session, requests, force):
             if not explicit or rank == highest:
                 omitted.append(key)
                 continue
-        identity = source, rank, tag
+        identity = (*source, rank, tag)
         if identity in exact:
             omitted.append(exact[identity])
         elif not force and (source, rank) in prior:
             previous = prior[source, rank]
-            omitted.append(exact[source, rank, previous])
+            omitted.append(exact[(*source, rank, previous)])
             variants[tag_change("code_tag", previous, tag)] += 1
         else:
             part, wfn, grid = source
@@ -193,16 +189,9 @@ def populate_dmp(session, requests, force):
             exact[identity] = identity
             prior.setdefault((source, rank), tag)
 
-    # Core inserts bypass the ORM flush listener. Include them in the same commit-time cascade.
-    created = {}
-    if additions:
-        table = model.__table__
-        statement = table.insert().returning(table.c.id, table.c.partitioning_id, table.c.wave_function_id,
-                                             table.c.grid_id, table.c.max_rank, table.c.code_tag)
-        for key, part, wfn, grid, rank, tag in session.connection().execute(statement, list(additions.values())):
-            created[(part, wfn, grid), rank, tag] = key
-        track_insertions(session, table, created.values())
-    return [created[key] for key in additions], [created.get(key, key) for key in omitted], variants
+    fields = ("partitioning_id", "wave_function_id", "grid_id", "max_rank", "code_tag")
+    created, reused = insert_jobs(session, model, fields, additions, omitted)
+    return created, reused, variants
 
 
 def selected_rank_mask(values, available, model):
@@ -267,6 +256,13 @@ def molecular_map_inputs(session, surface, values):
     return values
 
 
+def distributed_rank_mask(moments):
+    # Pending integrations have a requested rank. Completed tensors may stop at rank four.
+    if moments.status <= RecordStatus.failed:
+        return (1 << (moments.max_rank + 1)) - 1
+    return DMP_ESP_SRF.mask_for_ranks([rank for rank in moments.ranks if rank <= 5])
+
+
 def surface_job_inputs(session, model, values):
     # Resolve the mesh and validate that a trial and its surface share a wave function.
     if model is ElectrostaticPartitioning:
@@ -325,19 +321,14 @@ def surface_job_inputs(session, model, values):
             raise ValueError("Invalid distributed multipole source")
         if moments.side_result_from != "none":
             values.pop("distributed_multipoles_id")
-    source = session.get(ElectrostaticPartitioning, values["partitioning_id"])
-    if moments is not None:
-        source = moments
+    source = moments if moments is not None else session.get(ElectrostaticPartitioning, values["partitioning_id"])
     source_wfn = getattr(source, "wave_function_id", None)
     if source_wfn != surface.wave_function_id:
         raise ValueError("Moments and surface must use the same wave function")
 
     # Resolve the default mask from the actual stored source, including older rank-four jobs.
-    if moments is not None and moments.status <= RecordStatus.failed:
-        # Independent integrations request all ranks up to max_rank before tensors exist.
-        available = (1 << (moments.max_rank + 1)) - 1
-    elif moments is not None:
-        available = DMP_ESP_SRF.mask_for_ranks([rank for rank in moments.ranks if rank <= 5])
+    if moments is not None:
+        available = distributed_rank_mask(moments)
     else:
         # A default series requires recorded moments. Explicit jobs can be scheduled in advance.
         if not (values.keys() & {"rank_mask", "ranks"}) or values.get("rank_mask") == "max":
@@ -598,15 +589,47 @@ def resolved_inputs(session, model, records):
         yield inputs
 
 
-def repair_rank_series(model, row, tag):
-    # A reset or manual deletion can leave a completed series without all of its statistics.
-    if model not in (DMP_ESP_SRF, MOL_ESP_SRF, DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF):
+def distributed_series_inputs(session, records):
+    # Read each source once across all meshes. Load full site tensors only
+    # when store_sum needs to backfill a missing molecular expansion.
+    source = Distributed_Multipoles
+    ids = {record["distributed_multipoles_id"] for record in records}
+    query = select(source).where(source.id.in_(ids)).options(
+        load_only(source.id, source.status, source.side_result_from, source.ranks, source.max_rank,
+                  source.wave_function_id),
+        selectinload(source.wave_function).selectinload(Wave_Function.conformation),
+        selectinload(source.molecular_multipoles).load_only(Molecular_Multipoles.expansion_center),
+    )
+    ranks = {}
+    for moments in session.exec(query):
+        center = moments.wave_function.conformation.center_of_nuclear_charge()
+        store_sum(session, moments, center)
+        ranks[moments.id] = distributed_rank_mask(moments), moments.side_result_from != "none"
+
+    # Native moments are identified by their partitioning alone.
+    for record in records:
+        mask, native = ranks[record["distributed_multipoles_id"]]
+        if native:
+            record.pop("distributed_multipoles_id")
+        yield dict(record, rank_mask=mask, series=True)
+
+
+def automatic_series_inputs(session, model, requests):
+    # Automatic crossings already join compatible wave functions or shared meshes.
+    if model is DMP_ESP_SRF:
+        yield from distributed_series_inputs(session, [record for record, _ in requests])
         return
-    if row.status != RecordStatus.succeeded or row.code_tag != tag:
-        return
-    trial = trial_for(row)
-    if trial.series and len(row.statistics) != len(selections(trial)):
-        row.status = RecordStatus.pending
+
+    # Resolve each standalone molecular source once, regardless of mesh count.
+    resolved = {}
+    for record, _ in requests:
+        if model is not MOL_ESP_SRF:
+            yield record
+            continue
+        key = record["molecular_multipoles_id"]
+        if key not in resolved:
+            resolved[key] = dict(surface_job_inputs(session, model, record), series=True)
+        yield dict(resolved[key], surface_id=record["surface_id"])
 
 
 def queue_fit_klds(session, fits, tag, force):
@@ -650,6 +673,11 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
         requests = expand_parent_inputs(session, model, records, defaults)
         if model is Distributed_Multipoles:
             created, existing, variants = populate_dmp(session, requests, force)
+            requests = ()
+        elif defaults and model in SERIES_MODELS:
+            inputs = automatic_series_inputs(session, model, requests)
+            created, existing, variants = populate_series(session, model, inputs, force,
+                                                          ids=defaults.get("ids", "all"), code_tag=defaults["code_tag"])
             requests = ()
         for values in resolved_inputs(session, model, requests):
             row = model(**values)
