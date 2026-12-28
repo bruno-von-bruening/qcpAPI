@@ -69,6 +69,7 @@ def run_grand_cli(config, command, table, *args):
             if command == "client":
                 for directory in sorted(set(scratch.glob("*_wid-*")) - previous):
                     record_client_files(directory)
+    return stdout.getvalue()
 
 
 def run_cli(config, command, table, *args):

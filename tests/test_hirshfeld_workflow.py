@@ -1,12 +1,14 @@
 """Run the H2 Hirshfeld workflow against an isolated QCP API server."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Barrier
 
 import argparse
 import json
 import math
 from pathlib import Path
+from shutil import copy2, copytree
 import sqlite3
 from tempfile import mkdtemp
 
@@ -25,7 +27,7 @@ from workflow_runs import quadrature_id
 from workflow_utils import (
     native_moments,
     ROOT, check_completed_run, get_record, open_run_archive,
-    populate_h2_geometry, populate_water_geometry, populate_wave_function, run_cli, version_only_worker, worker_environment, workflow_server,
+    populate_h2_geometry, populate_water_geometry, populate_wave_function, run_cli, run_grand_cli, version_only_worker, worker_environment, workflow_server,
 )
 
 
@@ -42,13 +44,16 @@ def compute_wave_function(address, config, wave_function_id):
     fchk.raise_for_status()
     assert fchk.content, f"Missing FCHK contents for {wave_function_id}"
 
-    # Verify the completed run archive includes the checkpoint and Psi4 output.
+    # The archive identifies the separately stored checkpoint without duplicating it.
     check_completed_run(config, "Wave_Function")
     with open_run_archive(address, "Wave_Function", wave_function_id) as (bundle, storage_dir):
         assert bundle.getmember(f"{storage_dir}/results_for_database.json").isfile()
         assert any(member.isfile() and member.name.endswith(".psi4out") for member in bundle)
-        checkpoint, = (member for member in bundle if member.isfile() and member.name.endswith(".fchk.xz"))
-        assert bundle.extractfile(checkpoint).read() == fchk.content
+        manifest = json.load(bundle.extractfile(f"{storage_dir}/results_for_database.json"))
+        checkpoint = manifest["files_for_entries"]["FCHK_File"]
+        assert checkpoint["id"] == wave_function_id
+        assert checkpoint["size_unit"] == "B" and checkpoint["size"] == len(fchk.content)
+        assert not any(member.name.endswith(".fchk.xz") for member in bundle)
     return fchk.content
 
 
@@ -185,7 +190,9 @@ def compute_partitioning(address, config, wave_function_id, checkpoint=None):
 
 
 def check_kld_population(address, config, wave_function_id):
+    from sqlalchemy import event
     from sqlmodel import Session, create_engine, select
+    from server_internal.dependencies import refresh_before_commit, track_changes
     from orm_import.database_declaration import (
         FCHK_File, ISA_Weights, KLD, grid_setup,
     )
@@ -210,9 +217,12 @@ def check_kld_population(address, config, wave_function_id):
         part_ids = [part.id for part in parts]
         session.commit()
 
-    # Automatic selection skips pending jobs. Once completed with weights, each becomes eligible.
-    run_cli(config, "populate", "kld")
-    assert not snapshot()
+    # Population queues compatible parents before their weights are available.
+    run_grand_cli(config, "populate", "kld")
+    default_grid = grid_setup()
+    waiting = snapshot()
+    assert set(waiting) == {(part_id, default_grid.grid_hash) for part_id in part_ids}
+    assert all(row["status"] == RecordStatus.waiting_for_parent for row in waiting.values())
     weights = [
         ISA_Weights(
             id=part_id,
@@ -235,15 +245,17 @@ def check_kld_population(address, config, wave_function_id):
         file_name="test.fchk",
     )
     with Session(engine) as session:
+        # Apply the same dependency cascade as a server-side upload.
+        event.listen(session, "after_flush", track_changes)
+        event.listen(session, "before_commit", refresh_before_commit)
         for key in part_ids:
             session.get(ElectrostaticPartitioning, key).status = RecordStatus.succeeded
         session.add_all([*weights, fchk])
         session.commit()
 
-    run_cli(config, "populate", "kld")
-    default_grid = grid_setup()
+    run_grand_cli(config, "populate", "kld")
     initial = snapshot()
-    assert set(initial) == {(part_id, default_grid.grid_hash) for part_id in part_ids}
+    assert {key: row["id"] for key, row in initial.items()} == {key: row["id"] for key, row in waiting.items()}
     assert all(row["status"] == RecordStatus.pending for row in initial.values())
     with Session(engine) as session:
         assert session.get(grid_setup, default_grid.grid_hash) is not None
@@ -253,7 +265,7 @@ def check_kld_population(address, config, wave_function_id):
     with Session(engine) as session:
         session.add_all(grids[:2])
         session.commit()
-    run_cli(config, "populate", "kld")
+    run_grand_cli(config, "populate", "kld")
     first = snapshot()
     expected_grids = [default_grid.grid_hash, *hashes[:2]]
     assert set(first) == {(part_id, grid_hash)
@@ -267,12 +279,12 @@ def check_kld_population(address, config, wave_function_id):
         completed.KLD = 0.25
         session.commit()
     before = snapshot()
-    run_cli(config, "populate", "kld")
+    run_grand_cli(config, "populate", "kld")
     assert snapshot() == before
     with Session(engine) as session:
         session.add(grids[2])
         session.commit()
-    run_cli(config, "populate", "kld")
+    run_grand_cli(config, "populate", "kld")
     after = snapshot()
     assert {key: after[key] for key in before} == before
     assert after.keys() - before.keys() == {(p, hashes[2]) for p in part_ids}
@@ -403,31 +415,44 @@ def test_failed_wave_function_stores_run_files(tmp_path, worker_environment):
         assert (summary["warnings"] or "") == "\n".join(result["run_info"]["warnings"])
 
 
-@pytest.mark.extended
-def test_h2_computes_partitioning_with_kld(tmp_path, worker_environment):
-    # The joined integration requires the partitioning worker.
-    if "horton" not in worker_environment:
-        pytest.skip("The worker configuration does not include Horton")
+@pytest.fixture(scope="module")
+def h2_checkpoint(tmp_path_factory, worker_environment):
+    from workflow_utils import require_workers
 
-    # Compute a checkpoint, then verify the selected partitioning workflow.
+    # Exercise the installed CLI once, then close the server before cloning the data.
+    require_workers(worker_environment, "horton", "qcp_dens")
+    root = tmp_path_factory.mktemp("h2_checkpoint")
+    with workflow_server(root, worker_environment) as (address, config):
+        wave = populate_wave_function(address, config, populate_h2_geometry(address, config))
+        checkpoint = compute_wave_function(address, config, wave)
+    return root, wave, checkpoint
+
+
+@contextmanager
+def h2_server(tmp_path, worker_environment, h2_checkpoint):
+    # Each client can reset or add rows without affecting the other branch.
+    root, wave, checkpoint = h2_checkpoint
+    copy2(root / "hirshfeld.db", tmp_path)
+    copytree(root / "storage", tmp_path / "storage")
     with workflow_server(tmp_path, worker_environment) as (address, config):
-        conformation_id = populate_h2_geometry(address, config)
-        wave_function_id = populate_wave_function(address, config, conformation_id)
-        checkpoint = compute_wave_function(address, config, wave_function_id)
-        compute_partitioning(address, config, wave_function_id, checkpoint)
+        yield address, config, wave, checkpoint
 
 
-def test_shared_density_across_fits(tmp_path, worker_environment):
-    from workflow_utils import download, get_records, map_values, require_workers, run_grand_cli
+@pytest.mark.extended
+@pytest.mark.xdist_group("hirshfeld")
+def test_h2_computes_partitioning_with_kld(tmp_path, worker_environment, h2_checkpoint):
+    with h2_server(tmp_path, worker_environment, h2_checkpoint) as server:
+        compute_partitioning(*server)
+
+
+@pytest.mark.xdist_group("hirshfeld")
+def test_shared_density_across_fits(tmp_path, worker_environment, h2_checkpoint, workflow_workers):
+    from workflow_utils import download, get_records, map_values
 
     # Start with a completed fit. The grouped client must not repeat its optimization.
-    require_workers(worker_environment, "horton", "qcp_dens")
-    with workflow_server(tmp_path, worker_environment) as (address, config):
-        wave = populate_wave_function(address, config, populate_h2_geometry(address, config))
-        compute_wave_function(address, config, wave)
-        grid = "6ab4789d491c1bc9"
-        source = ROOT / "examples" / "stockholder_grid.yaml"
-        run_grand_cli(config, "populate", "grid_setup", "-f", str(source))
+    with h2_server(tmp_path, worker_environment, h2_checkpoint) as (address, config, wave, _):
+        # Use the same small, deterministic quadrature across all three workers.
+        grid = quadrature_id(address)
         scratch = str(tmp_path / "scratch")
 
         def populate(table, records):
@@ -447,7 +472,8 @@ def test_shared_density_across_fits(tmp_path, worker_environment):
         # Two different meshes share the fits' integration grid.
         populate("isosurf", [dict(wave_function_id=wave, spacing=step) for step in (0.6, 0.7)])
         run_grand_cli(config, "client", "isosurf", "--scratch-dir", scratch, "--test")
-        run_grand_cli(config, "populate", "esprho", "-f", str(ROOT / "examples" / "density_esp.yaml"))
+        references = yaml.safe_load((ROOT / "examples" / "density_esp.yaml").read_text())["records"]
+        populate("esprho", [dict(row, grid_id=grid) for row in references])
         run_grand_cli(config, "client", "density_eval", "--record-id", wave, "--batch-size", "2",
                       "--scratch-dir", scratch, "--test")
 

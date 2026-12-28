@@ -31,6 +31,10 @@ requires = ["setuptools>=80", "wheel", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [tool.pytest.ini_options]
+addopts = "-n 3 --dist loadgroup"
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = ["extended: additional scientific comparisons and independent workflow regressions"]
+markers = [
+    "extended: additional scientific comparisons and independent workflow regressions",
+    "xdist_group(name): keep dependent workflow stages on one pytest worker",
+]

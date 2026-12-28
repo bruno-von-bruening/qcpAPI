@@ -51,10 +51,15 @@ def h2_case():
 
 @pytest.fixture(scope="module", autouse=True)
 def grand_run_dir(pytestconfig):
-    # Serialize runs so a second pytest process cannot erase an active workflow.
+    # Give parallel workers separate databases, diagnostics and scratch trees.
     module = Path(__file__).resolve()
     directory = module.with_name("grand_test")
-    with module.open("rb") as lock:
+    if hasattr(pytestconfig, "workerinput"):
+        directory = module.with_name("scratch") / "grand_test" / pytestconfig.workerinput["workerid"]
+        directory.parent.mkdir(parents=True, exist_ok=True)
+
+    # Serialize only runs targeting the same directory.
+    with directory.with_suffix(".lock").open("a") as lock:
         flock(lock, LOCK_EX)
 
         # Replace the previous run once, before any case starts.
@@ -135,7 +140,7 @@ def test_requires_completed_surface(grand_run_dir):
 
 
 @pytest.fixture(scope="module")
-def workflow(grand_run_dir, worker_environment, h2_case):
+def workflow(grand_run_dir, worker_environment, h2_case, workflow_workers):
     # Share calculated data across all downstream branches.
     with workflow_server(grand_run_dir / "scratch", worker_environment, database=grand_run_dir / "grand.db",
                          storage_dir=grand_run_dir / "storage") as (address, config):
@@ -144,7 +149,10 @@ def workflow(grand_run_dir, worker_environment, h2_case):
 
 
 @pytest.mark.extended
-@pytest.mark.parametrize("run", [HFWaveFunctionRun, DFTWaveFunctionRun], ids=lambda run: run.tag)
+@pytest.mark.parametrize("run", [
+    pytest.param(HFWaveFunctionRun, marks=pytest.mark.xdist_group("storage")),
+    DFTWaveFunctionRun,
+], ids=lambda run: run.tag)
 def test_standalone_wave_function(run, workflow):
     # Keep the single-point archives in the same database as the downstream jobs.
     run_stage(run(workflow))
@@ -449,7 +457,7 @@ def test_molecular_checkpoint(workflow):
 @pytest.mark.parametrize("stage,exponents", [
     pytest.param(LISARun, [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0.125], marks=pytest.mark.extended),
     (LISAGBasis0Run, [5.672, 1.505, 0.5308, 0.2204]),
-    (GISARun, [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0.125]),
+    pytest.param(GISARun, [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0.125], marks=pytest.mark.extended),
     (GISAGBasis0Run, [5.672, 1.505, 0.5308, 0.2204]),
 ], ids=lambda value: getattr(value, "tag", None))
 def test_gaussian_weights(workflow, stage, exponents):
@@ -565,68 +573,6 @@ def test_shifted_molecular_map_and_replay(workflow, shared_esp, shifted_comparis
 
 
 @pytest.mark.extended
-def test_surface_cascades(workflow, shared_esp, shifted_comparison, tmp_path):
-    # Exercise deletion on a private snapshot, including when this test is selected alone.
-    run_stage(HFWaveFunctionRun(workflow))
-    part = run_stage(SurfaceMBISRun(workflow))
-    surface = shared_esp[IsodensitySurfaceRun.tag]
-    database = Path(yaml.safe_load(workflow.config.read_text())["database_file"])
-    clone = tmp_path / "snapshot.db"
-    with closing(sqlite3.connect(database)) as source, closing(sqlite3.connect(clone)) as target:
-        source.backup(target)
-
-    with workflow_server(tmp_path, database=clone) as (address, _):
-        # Seed dependent rows for the cascade without recomputing their parents.
-        wfn = surface.record["wave_function_id"]
-        complete_cascade_fixture(address, workflow.conformation["compound_id"], wfn, part.id)
-        other, = populate_record(address, "ISD_SRF", {"wave_function_id": wfn, "relative_refinement_prc": 0.5,
-                                 "code_tag": surface.record["code_tag"]})["ids"]["succeeded"]
-        # Cover equivalent center selectors on both source types without launching additional workers.
-        source = get_record(address, "Molecular_Multipoles", wfn_id=wfn, evaluated_through="density")
-        for parent in ({"molecular_multipoles_id": source["id"]}, {"distributed_multipoles_id": native_moments(address, part.id)["id"]}):
-            for center in ({}, {"center_x": 0.4, "center_y": 0., "center_z": 0.}):
-                fields = {**parent, "surface_id": surface.id, "code_tag": surface.record["code_tag"], "rank_mask": 7}
-                ids = populate_record(address, "MOL_ESP_SRF", {**fields, **center})["ids"]
-                key, = ids["succeeded"] or ids["omitted"]
-                row = get_record(address, "MOL_ESP_SRF", key)
-                repeat = populate_record(address, "MOL_ESP_SRF", {**fields, "expansion_center": row["expansion_center"]})
-                assert repeat["ids"]["omitted"] == [key]
-
-        verify_table_cascades(tmp_path / "cascade-cases", clone)
-        requests.post(f"{address}/delete/ISD_SRF", params={"force": True, "filters": f"id--{surface.id}"},
-                      timeout=10).raise_for_status()
-        for table in ("DNS_ESP_SRF", "DMP_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
-            assert not get_records(address, table, surface_id=surface.id)
-        assert get_record(address, "ISD_SRF", other)["id"] == other
-        assert get_record(address, "KLD", partitioning_id=part.id, grid_id=part.record["grid_id"])["status"] == RecordStatus.succeeded
-
-
-@pytest.mark.extended
-def test_esp_checkpoint_forwarded_to_kld(workflow, shared_esp, tmp_path):
-    from orm_import.database_declaration import DNS_ESP_SRF
-    from server_external.client.workflow import claim_surface_kld
-    from server_external.client.registry import ChainRegistry
-    from server_external.client.util import get_python_exc_and_script
-
-    # Replay the handoff against the completed jobs with a small staged density file.
-    partition = run_stage(SurfaceMBISRun(workflow))
-    reference = DNS_ESP_SRF(**shared_esp[DensityESPRun.tag].record)
-    command = get_python_exc_and_script(str(workflow.config), "qcp_dens")
-    registry = ChainRegistry(workflow.address, tmp_path, commands={"qcp_dens": command})
-    sampled = tmp_path / f"density-{reference.id}.npz"
-    np.savez(sampled, density=[1.0], weights=[1.0])
-    assert list(claim_surface_kld(registry, reference.surface_id, reference)) == []
-
-    # Only the same wave function and grid may receive this exact file.
-    inputs = tmp_path / "inputs"
-    inputs.mkdir()
-    part = ElectrostaticPartitioning(**partition.record)
-    forwarded = registry.density_for_kld(part, reference.grid_id, inputs)
-    assert forwarded.samefile(sampled)
-    assert registry.density_for_kld(part, "different-grid", inputs) is None
-
-
-@pytest.mark.extended
 def test_surface_batches(workflow, shared_esp):
     # Fill in missing cumulative ranks on a mesh with an existing comparison.
     surface = shared_esp[IsodensitySurfaceRun.tag]
@@ -653,6 +599,7 @@ def test_surface_batches(workflow, shared_esp):
 
 
 @pytest.mark.extended
+@pytest.mark.xdist_group("storage")
 def test_fast_esp_storage(workflow, tmp_path):
     from qcp_objects.objects.grids import TriangulatedSurface, interaction_map
 
@@ -728,6 +675,70 @@ def test_fast_esp_storage(workflow, tmp_path):
     run_grand_cli(config, "client", table, "--record-id", str(comparison), *options)
     assert get_record(address, f"{table}_Stats", comparison)
     assert not get_records(address, f"{table}_File", comparison)
+
+
+@pytest.mark.extended
+def test_surface_cascades(workflow, shared_esp, shifted_comparison, tmp_path):
+    # The deletion snapshot needs polarizability and explicit DMP archives even
+    # when the other H₂ tests ran on a different worker.
+    run_stage(MolecularPolarizabilityRun(workflow))
+    run_stage(LISAGBasis0Run(workflow))
+    part = run_stage(SurfaceMBISRun(workflow))
+    surface = shared_esp[IsodensitySurfaceRun.tag]
+    database = Path(yaml.safe_load(workflow.config.read_text())["database_file"])
+    clone = tmp_path / "snapshot.db"
+    with closing(sqlite3.connect(database)) as source, closing(sqlite3.connect(clone)) as target:
+        source.backup(target)
+
+    with workflow_server(tmp_path, database=clone) as (address, _):
+        # Seed dependent rows for the cascade without recomputing their parents.
+        wfn = surface.record["wave_function_id"]
+        complete_cascade_fixture(address, workflow.conformation["compound_id"], wfn, part.id)
+        other, = populate_record(address, "ISD_SRF", {"wave_function_id": wfn, "relative_refinement_prc": 0.5,
+                                 "code_tag": surface.record["code_tag"]})["ids"]["succeeded"]
+        # Cover equivalent center selectors on both source types without launching additional workers.
+        source = get_record(address, "Molecular_Multipoles", wfn_id=wfn, evaluated_through="density")
+        for parent in ({"molecular_multipoles_id": source["id"]}, {"distributed_multipoles_id": native_moments(address, part.id)["id"]}):
+            for center in ({}, {"center_x": 0.4, "center_y": 0., "center_z": 0.}):
+                fields = {**parent, "surface_id": surface.id, "code_tag": surface.record["code_tag"], "rank_mask": 7}
+                ids = populate_record(address, "MOL_ESP_SRF", {**fields, **center})["ids"]
+                key, = ids["succeeded"] or ids["omitted"]
+                row = get_record(address, "MOL_ESP_SRF", key)
+                repeat = populate_record(address, "MOL_ESP_SRF", {**fields, "expansion_center": row["expansion_center"]})
+                assert repeat["ids"]["omitted"] == [key]
+
+        verify_table_cascades(tmp_path / "cascade-cases", clone)
+        requests.post(f"{address}/delete/ISD_SRF", params={"force": True, "filters": f"id--{surface.id}"},
+                      timeout=10).raise_for_status()
+        for table in ("DNS_ESP_SRF", "DMP_ESP_SRF", "DMP_vs_DNS_ESP_SRF", "MOL_ESP_SRF", "MOL_vs_DNS_ESP_SRF"):
+            assert not get_records(address, table, surface_id=surface.id)
+        assert get_record(address, "ISD_SRF", other)["id"] == other
+        assert get_record(address, "KLD", partitioning_id=part.id, grid_id=part.record["grid_id"])["status"] == RecordStatus.succeeded
+
+
+@pytest.mark.extended
+def test_esp_checkpoint_forwarded_to_kld(workflow, shared_esp, tmp_path):
+    from orm_import.database_declaration import DNS_ESP_SRF
+    from server_external.client.workflow import claim_surface_kld
+    from server_external.client.registry import ChainRegistry
+    from server_external.client.util import get_python_exc_and_script
+
+    # Replay the handoff against the completed jobs with a small staged density file.
+    partition = run_stage(SurfaceMBISRun(workflow))
+    reference = DNS_ESP_SRF(**shared_esp[DensityESPRun.tag].record)
+    command = get_python_exc_and_script(str(workflow.config), "qcp_dens")
+    registry = ChainRegistry(workflow.address, tmp_path, commands={"qcp_dens": command})
+    sampled = tmp_path / f"density-{reference.id}.npz"
+    np.savez(sampled, density=[1.0], weights=[1.0])
+    assert list(claim_surface_kld(registry, reference.surface_id, reference)) == []
+
+    # Only the same wave function and grid may receive this exact file.
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    part = ElectrostaticPartitioning(**partition.record)
+    forwarded = registry.density_for_kld(part, reference.grid_id, inputs)
+    assert forwarded.samefile(sampled)
+    assert registry.density_for_kld(part, "different-grid", inputs) is None
 
 
 @pytest.mark.extended

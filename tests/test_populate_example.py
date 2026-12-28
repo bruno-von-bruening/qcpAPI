@@ -11,7 +11,7 @@ from orm_import.database_declaration import Compound, Conformation, Electrostati
 from qcpAPI.bin.populate import main
 from server_internal.populate.populate import populate_main
 from server_internal.populate.util import population_summary
-from test_hirshfeld_workflow import get_record, populate_wave_function, run_cli, version_only_worker, workflow_server
+from workflow_utils import get_record, populate_wave_function, run_grand_cli, version_only_worker, workflow_server
 
 
 def test_population_summary_aligns_counts_and_tag_comments():
@@ -87,7 +87,7 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
         wave_function_id = populate_wave_function(address, config, geometry_id)
         path = tmp_path / "partitioning.yaml"
         path.write_text(example.replace(record["wave_function_id"], wave_function_id))
-        run_cli(config, "populate", "part", "--files", str(path))
+        run_grand_cli(config, "populate", "part", "--files", str(path))
         stored = get_record(address, ElectrostaticPartitioning.__name__, wave_function_id=wave_function_id)
         assert stored["code_tag"] == "fixture_producer@1.0"
         assert stored["method"] == record["method"] and json.loads(stored["settings"]) == record["settings"]
@@ -107,7 +107,7 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
         methods.write_text(yaml.safe_dump({"records": [
             {"wave_function_id": wave_function_id, "method": method} for method in ("gdma", "bsisa")
         ]}))
-        run_cli(config, "populate", "part", "--files", str(methods))
+        run_grand_cli(config, "populate", "part", "--files", str(methods))
         for method in ("GDMA", "BSISA"):
             row = get_record(address, ElectrostaticPartitioning.__name__, wave_function_id=wave_function_id, method=method)
             assert row["code_tag"] == "camcasp@1.0"
@@ -119,17 +119,17 @@ def test_population_examples_and_producer_versions(tmp_path, monkeypatch, capsys
         template = capsys.readouterr().out
         # Inherited parents must be complete. An explicit Psi4 schedule can create its own checkpoint.
         molpol.write_text(template.replace("wfn_id: inherit_all", f"wfn_id: [{wave_function_id}]"))
-        assert "- POPULATED : 0" in run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
+        assert "- POPULATED : 0" in run_grand_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
         molpol.write_text(template.replace("wfn_id: inherit_all", f"ids: [{wave_function_id}]"))
-        run_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
+        run_grand_cli(config, "populate", "Molecular_Polarizability", "--files", str(molpol))
 
         # A producer upgrade reuses the existing job unless explicitly requested.
         Path(environment["horton"]["script"]).write_text("print('2.0')\n")
         for table, inputs in (("part", path), ("wfn", tmp_path / "levels.yaml"), ("Molecular_Polarizability", molpol)):
             args = ("populate", table, "--files", str(inputs))
-            assert ": 1  (different code_tag:" in run_cli(config, *args)
-            assert "POPULATED : 1" in " ".join(run_cli(config, *args, "--force").split())
-            assert "POPULATED : 0" in " ".join(run_cli(config, *args, "--force").split())
+            assert ": 1  (different code_tag:" in run_grand_cli(config, *args)
+            assert "POPULATED : 1" in " ".join(run_grand_cli(config, *args, "--force").split())
+            assert "POPULATED : 0" in " ".join(run_grand_cli(config, *args, "--force").split())
 
 
 def test_multi_file_population_and_group_cascade(tmp_path):
@@ -140,7 +140,7 @@ def test_multi_file_population_and_group_cascade(tmp_path):
             path = tmp_path / f"settings-{index}.yaml"
             path.write_text(yaml.safe_dump({"records": [{"radial_points": size} for size in sizes]}))
             files.append(str(path))
-        result = run_cli(config, "populate", "grid_setup", "--files", *files)
+        result = run_grand_cli(config, "populate", "grid_setup", "--files", *files)
         assert "grid_setup\n- POPULATED : 3\n- REUSED    : 1" in result
 
         # A group tree can list its child first or last and reuse the same membership.

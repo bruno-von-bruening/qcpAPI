@@ -13,6 +13,7 @@ dependencies:
   - pip
   - pip:
     - pytest
+    - pytest-xdist>=3.8
     - setuptools-scm
     - fastapi[standard]
     - httpx  # Stream multipart uploads directly from disk.

@@ -23,6 +23,7 @@ install/run_psi4*/
 **/sandbox/
 tests/production_test/storage/
 tests/grand_test/
+tests/grand_test.lock
 /check/*_WID-*_STORAGE/
 tests/molpol_run/*
 

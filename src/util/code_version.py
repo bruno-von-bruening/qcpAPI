@@ -19,12 +19,8 @@ def warn_if_dirty(name, version, tracker=None):
         warn(message, stacklevel=2)
 
 
-def executable_version(executable, tracker=None):
+def probe_version(command):
     """Read a version or a 'name version' pair from the actual worker executable."""
-    if isinstance(executable, (str, Path)):
-        command = [str(executable)]
-    else:
-        command = list(map(str, executable))
     script = Path(command[-1])
     probe = run([*command, "--version"], capture_output=True, text=True)
     if probe.returncode:
@@ -38,7 +34,13 @@ def executable_version(executable, tracker=None):
     if len(report.splitlines()) != 1 or len(fields) not in (1, 2):
         raise ValueError(f"{script.name} --version must print 'version' or 'name version', got {output!r}")
     name = fields[0] if len(fields) == 2 else script.stem
-    version = fields[-1]
+    return name, fields[-1]
+
+
+def executable_version(executable, tracker=None):
+    # Emit diagnostics for every job, even when tests reuse a worker report.
+    command = (str(executable),) if isinstance(executable, (str, Path)) else tuple(map(str, executable))
+    name, version = probe_version(command)
     warn_if_dirty(name, version, tracker)
     return name, version
 

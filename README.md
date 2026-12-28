@@ -639,7 +639,27 @@ Assuming port 8080 has been bound at local machine we can reach the server via "
 
 # CI tests
 Run `pytest` for the essential suite and `pytest --full` to include the extended
-regressions. Both commands use the active qcpAPI Conda environment. The essential
+regressions. The essential suite exercises both LISA and GISA on `gbasis0`.
+The full suite also checks both fits on `set2-11-ravqz`.
+
+Local pytest, CI and the pre-push hook share the default
+`-n 3 --dist loadgroup` from `pyproject.toml`. Install `pytest-xdist` in
+older environments. To see the slowest phases or override the worker count, run
+
+```sh
+pytest --durations=20
+pytest --full -n 5 --durations=20
+pytest -n 0 tests/test_grand_workflow.py
+```
+
+`loadgroup` keeps related stages together so they can reuse their checkpoints.
+Reduce the process count on machines with fewer cores or less memory. Individual
+scientific jobs can use several threads each. Parallel workers write separate
+databases, warning reports and `timings.yml` files under
+`tests/scratch/grand_test/gw*/`. A serial run keeps a single database in
+`tests/grand_test/`.
+
+Both modes use the active qcpAPI Conda environment. The essential
 suite uses density-fitted RHF/STO-3G with the def2-universal-JKFIT auxiliary basis
 for H₂O and H₂. It checks the H₂O dipole magnitude and direction against a reference to catch
 unit and frame errors, and compares stored multipoles with the worker’s labelled
@@ -948,10 +968,13 @@ merit a downstream calculation when they exercise different behavior in that cal
 
 ### Grand workflow results
 
-Running `pytest tests/test_grand_workflow.py` replaces `tests/grand_test/`.
+Running `pytest -n 0 tests/test_grand_workflow.py` replaces `tests/grand_test/`.
 Repeated workflow commands call the CLI entry point in the pytest process.
-Scientific workers still run in separate processes. The standalone workflow
-tests also exercise the installed console script.
+Within each live workflow module, the tests reuse version probes for fixed
+commands and a process pool for each requested worker count. Scientific workers
+still run in separate processes. Standalone workflow tests also exercise the
+installed console script. Two H₂ integration tests start from private copies of
+the same completed checkpoint and storage tree.
 Open `grand.db` there for the scientific jobs, including the standalone HF and PBE
 archives in `Wave_Function_Run_Files`. When a calculation produces another job's
 result, both `Run_Files` rows point to the producing calculation's stored archive.
@@ -966,7 +989,7 @@ test grid. The DMP and KLD calculations share a 60 × 110 density grid.
 To regenerate just these branches and retain the server configuration, run
 
 ```sh
-pytest --full --inspect tests/test_grand_workflow.py -k 'water_gdma or water_bsisa'
+pytest -n 0 --full --inspect tests/test_grand_workflow.py -k 'water_gdma or water_bsisa'
 ```
 
 `ALL_WARNINGS.txt` groups pytest, client and worker warnings by test and command.
