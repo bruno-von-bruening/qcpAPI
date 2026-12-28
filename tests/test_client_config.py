@@ -80,3 +80,41 @@ def test_conflicting_import_and_cycle(tmp_path):
     second.write_text(yaml.safe_dump(dict(imports=str(first))))
     with pytest.raises(ValueError, match="Circular configuration import"):
         config.load_worker_config(str(first))
+
+
+@pytest.mark.parametrize("selection", ["density_eval", "wfn"])
+def test_failed_batch_stops_pool_before_scratch_cleanup(tmp_path, monkeypatch, selection):
+    from contextlib import contextmanager
+    from server_external.client import main, workflow
+
+    # A worker may still be reading cached files while the pool shuts down.
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(dict(host="localhost", port=8000, environment={},
+                                        client={"scratch_dir": str(tmp_path)})))
+    events = []
+
+    @contextmanager
+    def pool(size):
+        try:
+            yield object()
+        finally:
+            assert list((tmp_path / "worker_registries").iterdir())
+            events.append("closed")
+
+    def fail(*args):
+        events.append("started")
+        raise RuntimeError("batch failed")
+
+    monkeypatch.setattr(config.server_communication, "check_server", Mock())
+    monkeypatch.setattr(workflow, "worker_commands", Mock(return_value={}))
+    monkeypatch.setattr(main, "worker_pool", pool)
+    monkeypatch.setattr(main, "process_block", fail)
+    monkeypatch.setattr(workflow, "iter_job_batches", Mock(return_value=[(([1], None, {}), {})]))
+    monkeypatch.setattr(workflow.JobGroup, "blocks", Mock(return_value=[[1]]))
+    monkeypatch.setattr("server_external.client.density.claim_density", Mock(return_value=[1]))
+
+    # Both workflow types share one processing loop and unwind their own registries.
+    with pytest.raises(RuntimeError, match="batch failed"):
+        main.main(config.load_worker_config(str(path)), property_chain=[selection])
+    assert events == ["started", "closed"]
+    assert not list((tmp_path / "worker_registries").iterdir())

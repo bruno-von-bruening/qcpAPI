@@ -24,8 +24,8 @@ from util.job_warnings import capture_job_warnings
 from util.util import print_flush
 
 from .job_batch import claim
-from .density import DENSITY_EVAL
-from .registry import ChainRegistry
+from .density import DENSITY_EVAL, density_batches
+from .registry import ChainRegistry, esp_grid_directory, registry_directory, trim_esp_grids
 from .surface_batch import surface_pages
 from .util import PROPERTY_WORKERS, worker_commands
 
@@ -226,6 +226,28 @@ def iter_job_batches(
             # Completed meshes can still have pending maps.
             if jobs or (resume_surfaces and not filters):
                 yield (jobs, None if filters else ids, tags), messages
+
+
+def workflow_batches(chain, method, commands, settings, options, *, record_ids, filters, automatic, evaluation_grid):
+    """Yield one block at a time so uploads finish before the next claim."""
+    address, size = settings.server_address, options.batch_size
+    if chain == [DENSITY_EVAL]:
+        if evaluation_grid or filters or method:
+            raise ValueError("density_eval uses the grids and methods of queued jobs")
+        yield from density_batches(address, commands, settings, size, record_ids, options.keep_workdir)
+        return
+
+    # Only sampled quadrature grids can survive across surface batches.
+    batches = iter_job_batches(address, chain, commands, method, record_ids, size, filters)
+    with esp_grid_directory(settings.scratch_dir, chain) as grids:
+        for selection, messages in batches:
+            # Keep each registry alive until its last dependent job has uploaded.
+            with registry_directory(settings.scratch_dir) as staging:
+                group = JobGroup(address, chain, commands, staging, size, automatic=automatic,
+                                 evaluation_grid=evaluation_grid, keep_workdir=options.keep_workdir, esp_grids=grids)
+                for block in group.blocks(*selection):
+                    yield block, group, messages
+            trim_esp_grids(grids)
 
 
 class JobGroup:
