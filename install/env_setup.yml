@@ -5,7 +5,7 @@ environment:
     run_psi4:
         python_env: run_psi4
         script: run_psi4
-        expected_version: "0.4.1.dev1+g95519019e"
+        expected_version: "0.4.1"
         expected_revision: 95519019e839a92fbe057a36a78ac74651f2e3bf
     horton:
         python_env: run_horton
@@ -15,7 +15,7 @@ environment:
     qcp_dens:
         python_env: qcp_dens
         script: qcp_dens
-        expected_version: "0.6.1.dev1+gaaa6c27b5"
+        expected_version: "0.6.1"
         expected_revision: aaa6c27b50d5026c2eb74a6bf776a42830a57b7c
     camcasp:
         python_env: run_camcasp
