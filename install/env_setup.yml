@@ -15,8 +15,8 @@ environment:
     qcp_dens:
         python_env: qcp_dens
         script: qcp_dens
-        expected_version: "0.5.0"
-        expected_revision: 5a6b22ad6a8c22f3b5d7047154fa3ea4f2a5900b
+        expected_version: "0.5.1"
+        expected_revision: a6cfe0c558bf23582810a86e91a92f82bcc1caa4
     camcasp:
         python_env: run_camcasp
         script: run_camcasp

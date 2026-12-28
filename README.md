@@ -177,7 +177,7 @@ pending (`-1`). A fit-only client leaves this job queued.
 ### Run GISA with both radial bases
 
 Use the qcp_orm revision pinned in `install/qcpAPI_env.yml` with run_horton 0.2.3
-and qcp_dens 0.5.0. Install the same qcpAPI revision on server and clients.
+and qcp_dens 0.5.1. Install the same qcpAPI revision on server and clients.
 Older SQLite databases restrict the allowed methods. Back up the database,
 drain workers and stop the server before applying the structural update.
 Preview with `qcp_api schema_update --file path/to/database.db` and review
@@ -667,6 +667,9 @@ vertex density deviation of 0.01% of the target isodensity. qcpAPI passes this n
 qcp_dens job target `refinement_tol_perc`. NULL disables edge refinement. The worker chooses the bounding box. The settings hash is `setup_id`. Surface and map files use
 `.json.xz`; each values-only map references the shared mesh through its vertex, triangle, and normalized-weight hashes.
 Population reuses a surface for the same wave function, setup and evaluator.
+With qcp_dens 0.5.1, the worker stores the measured number of connected shells
+in `num_bodies` and their total genus in `genus`. A closed surface with
+through-holes is valid. Resetting a job keeps its existing worker version.
 
 You can populate ESP maps as soon as the surface rows exist. This includes failed
 and unfinished surfaces. Automatic distributed and molecular maps still need stored
