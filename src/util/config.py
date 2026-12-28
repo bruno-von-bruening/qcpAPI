@@ -12,7 +12,8 @@ from qcp_global_utils.environment.file_handling import load_json_or_yaml
 from qcp_global_utils.parser.parser import controller_model
 
 from .import_helper import *
-from .http_util import pdtc_address
+from . import server_communication
+from .http_util import check_address
 
 
 
@@ -136,15 +137,29 @@ class config_base(BaseModel):
     port: int|None = None
     imports:       List[pdtc_file]|pdtc_file|None = None
     environment: Dict[str, env_entry]={} #qcAPI_environment_info=qcAPI_environment_info()
+
     @property
-    def address(self) -> pdtc_address|None:
+    def normalized_address(self) -> str:
         # Connect to the loopback interface for local wildcard binds.
         if not self.host or not self.port:
             raise ValueError("The configuration must specify host and port")
         host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(self.host, self.host)
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
-        return f"http://{host}:{self.port}"
+        return server_communication.normalize_address(f"http://{host}:{self.port}")
+
+    # Keep the existing attribute for callers that only need the URL.
+    address = normalized_address
+
+    def check_server(self, *, expect_running=True) -> str:
+        """Check reachability explicitly, leaving config loading free of network calls."""
+        address = self.normalized_address
+        if expect_running:
+            server_communication.check_server(address)
+        else:
+            check_address(address, negate=True)
+        return address
+
     def query(self, query_tags:List[str]):
         try:
             return query_config(self.model_dump(), query_tags)

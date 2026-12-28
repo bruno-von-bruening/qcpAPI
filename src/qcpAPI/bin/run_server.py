@@ -88,10 +88,8 @@ def main(argv:List[str]|Namespace):
 
     # A launcher checks for a free port, while clients expect a running server.
     from util.config import load_server_config
-    from util.http_util import check_address
-    from util.server_communication import normalize_address
     try:
-        check_address(normalize_address(load_server_config(config_file).address), negate=True)
+        load_server_config(config_file).check_server(expect_running=False)
     except ValueError as error:
         par.error(str(error))
     main_internal(config_file, max_threads=args.max_threads, on_restart=reload_server)

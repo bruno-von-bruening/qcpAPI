@@ -45,22 +45,17 @@ def add_client_args(par: ArgumentParser, require_config: bool = False, *, allow_
 def server_address(parser, args):
     from util.server_communication import check_server, normalize_address
 
-    # Resolve and validate the endpoint before sending even a read-only request.
+    # Resolve config targets through the same checks as the worker client.
     try:
         if args.config:
             from util.config import load_worker_config
-            address = load_worker_config(args.config).address
-        else:
-            address = args.address
-        address = normalize_address(address)
-    except Exception as error:
-        parser.error(str(error))
-
-    # Fast startup check. Normal job requests retain their restart retry policy.
-    try:
+            return load_worker_config(args.config).check_server()
+        address = normalize_address(args.address)
         check_server(address)
     except ConnectionError as error:
         parser.exit(1, f"{error}\n")
+    except Exception as error:
+        parser.error(str(error))
     return address
 
 

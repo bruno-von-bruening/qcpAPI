@@ -3,7 +3,6 @@
 import multiprocessing as mp
 import os
 
-from util.server_communication import check_server, normalize_address
 from util.run_utils import ClientSettings
 
 from . import SQLModel, pdtc_directory, pdtc_file
@@ -40,8 +39,7 @@ def main(
 
     # Resolve every worker before reserving jobs.
     chain, method, config, commands = configure_chain(property_chain, method, config_file)
-    address = normalize_address(config.address)
-    check_server(address)
+    address = config.check_server()
 
     # Thread and memory limits apply per subprocess.
     settings = ClientSettings(
