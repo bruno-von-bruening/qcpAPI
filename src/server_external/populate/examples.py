@@ -21,7 +21,7 @@ records:
     multiplicity: 1
 """
     if model is tables.Distributed_Polarisabilities:
-        return """# Use every compatible completed parent, or supply a list of IDs for either parent.
+        return """# Use every compatible parent, or supply a list of IDs for either parent.
 records:
   - wave_function_id: inherit_all
     partitioning_id: inherit_all
@@ -76,7 +76,7 @@ records:
 # DMA0 uses settings: {switch: 0} and grid_id: null.
 # Numerical DMA defaults to 80 x 590 and BSISA to 40 x 434.
 records:
-  - wave_function_id: inherit_all  # Or supply a list of completed wave function IDs.
+  - wave_function_id: inherit_all  # Or supply a list of wave function IDs.
     method: lisa                  # Use the stockholder alias to exclude GDMA.
     # grid_id: "6ab4789d491c1bc9"  # Optional registered Horton grid for this fit and its KLD.
     settings:
@@ -85,7 +85,7 @@ records:
 """,
             tables.Distributed_Multipoles: """# Each fit supplies its wave function unless you specify wave_function_id.
 records:
-  - partitioning_id: inherit_all  # Or select completed fits, e.g. [12, 15].
+  - partitioning_id: inherit_all  # Or select stockholder fits, e.g. [12, 15].
     grid_id: inherit  # Default when omitted. Use each fit's grid, or lisa_default for BS-ISA.
     # Override with a density grid hash, lisa_default, or inherit_all for every compatible grid.
     # With inherit_all parents, omitting max_rank accepts native moments on the same grid.
@@ -93,7 +93,7 @@ records:
 """,
             tables.KLD: """# Use a stockholder partitioning and an integration grid.
 records:
-  - partitioning_id: inherit_all  # Or supply a list of completed fit IDs.
+  - partitioning_id: inherit_all  # Or supply a list of stockholder fit IDs.
     grid_id: inherit_all  # Use a single grid hash or lisa_default to match a DMP evaluation.
 """,
             tables.ISD_SRF: """records:

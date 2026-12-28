@@ -63,8 +63,13 @@ def test_dmp_sources(tmp_path):
         maps = client.post("/populate/DMP_ESP_SRF", json={"code_tag": code.tag})
         assert maps.is_success, maps.text
         ids = maps.json()["ids"]["succeeded"]
-        assert len(ids) == 2
-        assert {db.get(DMP_ESP_SRF, i).distributed_multipoles_id for i in ids} == {None, result.id}
+        # The pending rank-five job already defines six cumulative map requests.
+        rows = [db.get(DMP_ESP_SRF, i) for i in ids]
+        waiting = [row for row in rows if row.distributed_multipoles_id == key]
+        assert len(rows) == 8
+        assert sorted(row.rank_mask for row in waiting) == [1, 3, 7, 15, 31, 63]
+        assert all(row.status == RecordStatus.waiting_for_parent for row in waiting)
+        assert {row.distributed_multipoles_id for row in rows if row.status == RecordStatus.pending} == {None, result.id}
 
         # A preset and its explicit hash must resolve to the same job for either worker.
         lisa = grid_setup.from_horton_grid({"radial": {"scheme": "treutler-ahlrichs", "points": 300},

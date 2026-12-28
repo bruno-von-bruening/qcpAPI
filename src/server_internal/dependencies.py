@@ -110,6 +110,11 @@ def refresh_dependencies(connection, changed=None):
     return count
 
 
+def track_insertions(session, table, keys):
+    # Bulk inserts and ORM flushes feed a single transaction-local set of changed IDs.
+    session.info.setdefault("changed_dependencies", defaultdict(set))[table].update(keys)
+
+
 def track_changes(session, context):
     # Ignore worker heartbeats, files and unrelated metadata updates.
     changed = session.info.setdefault("changed_dependencies", defaultdict(set))

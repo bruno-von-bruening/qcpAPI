@@ -5,7 +5,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from orm_import.database_declaration import (
     Code, Compound, Conformation, DMP_ESP_SRF, DMP_vs_DNS_ESP_SRF, DNS_ESP_SRF,
-    ElectrostaticPartitioning, ISD_SRF, Wave_Function, grid_setup,
+    Distributed_Multipoles, ElectrostaticPartitioning, FCHK_File, ISA_Weights, ISD_SRF, KLD, Wave_Function, grid_setup,
 )
 from orm_import.qcAPI_database import RecordStatus
 from server_internal.dependencies import refresh_before_commit, refresh_dependencies, track_changes
@@ -155,3 +155,57 @@ def test_parent_changes_preserve_owned_status(maps, held):
         wfn.status = status
         db.commit()
         assert fit.status == held
+
+
+@pytest.mark.parametrize("parent_status, expected", [
+    (RecordStatus.failed, RecordStatus.failed_parent),
+    (RecordStatus.running, RecordStatus.waiting_for_parent),
+    (RecordStatus.succeeded, RecordStatus.waiting_for_parent),
+])
+def test_stockholder_population_before_weights(maps, parent_status, expected):
+    db, wfn, fit, *_ = maps
+    wfn.status = RecordStatus.succeeded
+    fit.status = parent_status
+    grid = grid_setup()
+    db.add_all([grid, FCHK_File(id=wfn.id, file_name="he.fchk", size=1, size_unit="KB"),
+                ElectrostaticPartitioning(method="GDMA", wave_function_id=wfn.id, code_tag=wfn.code_tag)])
+    db.commit()
+
+    # Neither a missing solution nor a failed calculation should erase an eligible job.
+    inputs = dict(partitioning_id="inherit_all", grid_id=grid.grid_hash, code_tag=wfn.code_tag)
+    children = []
+    for model in (KLD, Distributed_Multipoles):
+        key, = populate_main(model, db, json={"records": [inputs]})["ids"]["succeeded"]
+        child = db.get(model, key)
+        assert child.partitioning_id == fit.id and child.status == expected
+        assert not queued_jobs(db, select(model), model, 1)
+        children.append(child)
+        assert populate_main(model, db, json={"records": [inputs]})["ids"]["omitted"] == [key]
+
+    # Restarting the fit and publishing its weights releases both paths in lockstep.
+    fit.status = RecordStatus.pending
+    db.commit()
+    assert all(row.status == RecordStatus.waiting_for_parent for row in children)
+    fit.status = RecordStatus.succeeded
+    db.add(ISA_Weights(id=fit.id, coordinates_of_sites="0 0 0", types_of_sites="He",
+                       functions_per_site="1", decay_factors="1", decay_orders="2",
+                       normalizations="1", coefficients="1"))
+    db.commit()
+    assert all(row.status == RecordStatus.pending for row in children)
+
+
+def test_inherit_failed_wave_function(maps):
+    db, wfn, *_ = maps
+    wfn.status = RecordStatus.failed
+    db.commit()
+
+    # Schedule an entire branch before the checkpoint or weights exist.
+    inputs = dict(wave_function_id="inherit_all", code_tag=wfn.code_tag, method="lisa")
+    reply = populate_main(ElectrostaticPartitioning, db, json={"records": [inputs], "kld_code_tag": wfn.code_tag})
+    key, = reply["ids"]["succeeded"]
+    parent = db.get(ElectrostaticPartitioning, key)
+    child = db.exec(select(KLD).where(KLD.partitioning_id == key)).one()
+    assert parent.status == child.status == RecordStatus.failed_parent
+    wfn.status = RecordStatus.running
+    db.commit()
+    assert parent.status == child.status == RecordStatus.waiting_for_parent

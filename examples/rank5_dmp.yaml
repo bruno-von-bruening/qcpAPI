@@ -1,5 +1,5 @@
 records:
-  # Evaluate every completed stockholder fit with weights and a checkpoint.
+  # Queue every stockholder fit. Evaluation waits for the fit and its weights.
   - partitioning_id: inherit_all
     grid_id: 6ab4789d491c1bc9  # Use one density grid, including for BS-ISA.
     max_rank: 5       # Preserve the native rank-four moments.

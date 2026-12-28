@@ -1,5 +1,5 @@
 records:
-  # Select completed BS-ISA fits with weights. Leave other partitionings alone.
+  # Queue all BS-ISA fits. Failed fits block their KLD until a successful retry.
   - partitioning_id: inherit_all
     method: BSISA
     grid_id: 6ab4789d491c1bc9  # Match the GISA and DMP integration grid.

@@ -103,7 +103,15 @@ records:
     grid_id: null  # Switch 0 uses no integration grid.
 ```
 
-Automatic population selects completed checkpoints. Only BS-ISA requires
+Automatic population includes compatible failed and unfinished parents.
+The dependency cascade marks each new calculation as blocked by failure
+(`-6`), waiting (`-5`) or ready (`-1`). Rerun population without `--force`
+to backfill absent jobs on the selected grid. Existing results are reused.
+Wave functions marked `no_run_intended` are excluded from automatic selection.
+Independent DMP jobs define their planned ranks through `max_rank`. Completed
+sources use their actual ranks when populating ESP maps.
+
+Only BS-ISA requires
 a supported automatic auxiliary basis. Numerical DMA defaults
 to 80 Euler–Maclaurin radial points and 590 Lebedev points. BS-ISA defaults
 to 40 Euler–Maclaurin radial points and 434 Lebedev points. Both use Slater
@@ -204,13 +212,13 @@ queues two independent fits per checkpoint, one with `gbasis0` and one with
 qcp_api populate -c config.yaml -p grid_setup -f examples/stockholder_grid.yaml
 # Queue both fits and their KLDs. Repeating this reuses matching jobs.
 qcp_api populate -c config.yaml -p stockholder -f examples/gisa.yaml
-# Queue KLD only for completed BS-ISA fits with weights.
+# Queue KLD for all BS-ISA fits, including blocked jobs.
 qcp_api populate -c config.yaml -p KLD -f examples/bsisa_kld.yaml
 # Evaluate rank five for all eligible fits on the same grid as GISA.
 qcp_api populate -c config.yaml -p Distributed_Multipoles -f examples/rank5_dmp.yaml
 ```
 
-The KLD selector `method` filters the completed parents of `partitioning_id: inherit_all`.
+The KLD selector `method` filters the stockholder parents of `partitioning_id: inherit_all`.
 All three examples select grid `6ab4789d491c1bc9`. This matches the stored LISA and
 MBIS fits and leaves the CamCASP fitting grid and native rank-four moments intact.
 To use another grid, replace the hash in all three files.
@@ -312,7 +320,7 @@ qcp_api populate -p Distributed_Multipoles --config client.yaml --files dmp.yaml
 qcp_api client -p Distributed_Multipoles --config client.yaml
 ```
 
-Population without a records file and explicit `grid_id: inherit_all` pair completed stockholder solutions with
+Population without a records file and explicit `grid_id: inherit_all` pair stockholder fits with
 their own checkpoint and compatible density grids. On the original grid, an
 existing native result satisfies the request if you omit `max_rank` or specify
 its exact rank. This includes migrated LISA and MBIS results. For example, to
@@ -320,7 +328,7 @@ request rank five wherever it is missing, use
 
 ```yaml
 records:
-  - partitioning_id: inherit_all  # Select all completed stockholder fits.
+  - partitioning_id: inherit_all  # Select all stockholder fits.
     grid_id: inherit_all          # Cross each fit with every compatible density grid.
     max_rank: 5                   # Require rank five even for migrated rank-four fits.
 ```
@@ -328,7 +336,7 @@ records:
 New evaluations default to rank 5. Use explicit parent IDs without
 `inherit_all` or pass `--force` to request an independent evaluation even
 when native moments match. Repeating an identical independent request reuses
-the job. A scalar `wave_function_id` can select a different completed checkpoint
+the job. A scalar `wave_function_id` can select a different checkpoint
 on the same conformation. Rank limits range from 0 to 5.
 
 Each `Distributed_Multipoles` row has its own positive ID. The partitioning
