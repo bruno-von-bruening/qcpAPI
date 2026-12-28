@@ -12,6 +12,7 @@ from time import time
 import qcp_orm
 from qcpAPI import __version__
 from .pre_dmp import PRE_DMP, PRE_ORDERING, SEPARATE_ORDERING, SPLIT_DMP
+from .pre_unified import PRE_UNIFIED
 
 
 # Recognize the uppercase layouts before and after GISA support.
@@ -114,6 +115,8 @@ def plan_cleanup(connection, existing, current):
         # Check emptiness inside the same transaction that may drop the table.
         if connection.execute(f"SELECT 1 FROM {quote_identifier(table)} LIMIT 1").fetchone():
             known = [PRE_DMP[table]] if table in PRE_DMP else []
+            if table in PRE_UNIFIED:
+                known.append(PRE_UNIFIED[table])
             if table == "electrostatic_partitioning":
                 known.extend((LEGACY_PARTITIONING, GISA_PARTITIONING))
             if table == "distributed_multipoles":
@@ -181,8 +184,14 @@ def prepare_moments(connection):
     for new_id, (old_id,) in enumerate(negative, start=max(0, largest or 0) + 1):
         connection.execute(f"UPDATE {table} SET id=? WHERE id=?", (new_id, old_id))
         for child in ("mol_esp_srf", "dmp_esp_srf"):
-            connection.execute(f"UPDATE {child} SET distributed_multipoles_id=? WHERE distributed_multipoles_id=?",
-                               (new_id, old_id))
+            # The old molecular map links may already be staged for the same migration.
+            if child == "mol_esp_srf" and connection.execute(
+                    "SELECT 1 FROM sqlite_temp_schema WHERE name='saved_mol_esp_srf'").fetchone():
+                child = "temp.saved_mol_esp_srf"
+            columns = connection.execute(f"SELECT * FROM {child} LIMIT 0").description
+            if "distributed_multipoles_id" in {col[0] for col in columns}:
+                connection.execute(f"UPDATE {child} SET distributed_multipoles_id=? WHERE distributed_multipoles_id=?",
+                                   (new_id, old_id))
         connection.execute("UPDATE qcpapi_result_provenance SET row_id=? "
                            "WHERE table_name='distributed_multipoles' AND row_id=?", (str(new_id), str(old_id)))
 
@@ -332,6 +341,9 @@ def apply_cleanup(connection, existing, current, missing, outdated, obsolete, mi
     for table in COLUMN_BACKFILL:
         if table in migrations:
             restore_rows(connection, table)
+    if PRE_UNIFIED.keys() & outdated:
+        from .unify_moments import restore_molecular_sources
+        restore_molecular_sources(connection, migrations)
 
     # Install triggers after the copy to avoid replaying user-defined side effects.
     for table in sorted(missing | outdated):
@@ -340,6 +352,10 @@ def apply_cleanup(connection, existing, current, missing, outdated, obsolete, mi
                 connection.execute(statement)
         for key, statement in existing.get(table, {}).items():
             if key[0] != "table" and key not in current[table]:
+                if table == "mol_esp_srf" and key[1] in (
+                    "uq_mol_esp_distributed_multipoles_id", "ix_dep_mol_esp_srf_distributed_multipoles_id"
+                ):
+                    continue
                 connection.execute(statement)
 
     # Validate the resulting relationships before recording the current versions.

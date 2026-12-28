@@ -1,5 +1,7 @@
 """Molecular tensors belong to the distributed source, independently of ESP jobs."""
 import json
+import sqlite3
+from contextlib import closing
 
 import numpy as np
 import pytest
@@ -11,12 +13,14 @@ from orm_import.database_declaration import (
 )
 from orm_import.qcAPI_database import RecordStatus, Worker
 from orm_import.result_provenance import ResultProvenance, register_server_version
+from orm_import.pre_unified import PRE_UNIFIED
+from orm_import.schema_cleanup import cleanup_database
 from run_routines.surfaces import workflow
 from server_external.client.registry import ChainRegistry
 from server_internal.fill.fill import wrapper_gen_fill
 from server_internal.get.get_ext import return_data
 from server_internal.job_batch import reserve_jobs
-from server_internal.populate.make_jobs_to_populate import expand_parent_inputs, surface_job_inputs
+from server_internal.populate.make_jobs_to_populate import expand_parent_inputs, job_already_present, surface_job_inputs
 from util.trackers import track_http_request
 
 
@@ -209,3 +213,41 @@ def test_unified_source_selection(db):
     assert custom[0] not in ids
     assert select_sources(molecular_multipoles_id=custom) == custom
     assert select_sources() == ids
+
+
+def test_unify_populated_molecular_tables(db, tmp_path):
+    fit = db.exec(select(ElectrostaticPartitioning)).one()
+    surface = ISD_SRF(wave_function_id=fit.wave_function_id, code_tag=fit.code_tag, status=RecordStatus.succeeded)
+    db.add_all([surface, Distributed_Multipoles(id=10, partitioning_id=fit.id, **tensors(1.))])
+    db.commit()
+    inputs = surface.id, fit.wave_function_id, fit.code_tag
+    db.close()
+    path = tmp_path / "sums.db"
+
+    # Preserve a Psi4 source and two rank selections of a translated source at a custom center.
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for table in ("mol_esp_srf", "molecular_multipoles"):
+            conn.execute(f"DROP TABLE {table}")
+            conn.execute(PRE_UNIFIED[table])
+        mesh, wfn, code = inputs
+        conn.execute("""INSERT INTO molecular_multipoles VALUES
+            ('Cartesian',0,'BOHR','Cartesian','[1]','[1,2,3]',8,NULL,NULL,'origin','[0,0,0]',
+             'density','Wave_Function%test',20,?)""", (wfn,))
+        for key, psi4, sites, mask in [(30, 20, None, 1), (31, None, 10, 1), (32, None, 10, 3)]:
+            conn.execute("INSERT INTO mol_esp_srf VALUES (1,1,'none',?,?,?,?,?,?,'[1,2,3]')",
+                         (key, code, mesh, mask, psi4, sites))
+
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="force"):
+        cleanup_database(path, apply=True)
+    assert before == path.read_bytes()
+    cleanup_database(path, apply=True, force=True)
+    assert cleanup_database(path) == []
+    assert db.get(Molecular_Multipoles, 20).multipoles == [1, 2, 3]
+    assert db.get(MOL_ESP_SRF, 30).molecular_multipoles_id == 20
+    trial = db.get(MOL_ESP_SRF, 31)
+    assert trial.molecular_multipoles_id == db.get(MOL_ESP_SRF, 32).molecular_multipoles_id
+    assert trial.molecular_multipoles.distributed_multipoles_id == 10
+    assert tuple(trial.molecular_multipoles.expansion_center) == (1., 2., 3.)
+    assert len(db.get(Distributed_Multipoles, 10).molecular_multipoles) == 2
+    assert job_already_present(db, MOL_ESP_SRF, trial, trial.job_key(), False)[0] is trial

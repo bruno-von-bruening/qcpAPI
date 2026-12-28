@@ -762,6 +762,17 @@ it. For an unfinished source, the reserved row has an empty tensor and
 its maps wait for the calculation. A successful rerun refreshes every
 stored center. Deleting the source deletes its sums.
 
+For an existing database, finish active claims, stop the server and use
+matching updated qcpAPI and qcp_orm builds. Back up the database before
+applying the migration. It preserves Psi4 IDs, computes the missing sums
+and updates map links in place while preserving map and comparison IDs.
+
+```bash
+# Inspect the changes first, then migrate the offline database.
+qcp_api schema_update --file data.db
+qcp_api schema_update --file data.db --apply --force
+```
+
 ### Map storage settings
 
 Other clients default to retaining maps. Set these optional defaults in the
