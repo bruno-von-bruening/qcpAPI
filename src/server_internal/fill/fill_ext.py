@@ -1,3 +1,6 @@
+import json
+
+from util.producers import HORTON_METHODS
 from .. import *
 from orm_import.result_provenance import record_result_version
 from server_internal.summed_multipoles import refresh_sums
@@ -142,8 +145,13 @@ def fill_part(session:Session, tracker:track_http_request, the_model:SQLModelMet
     
     ### CHECKS
     try:
-        expected=dict(  (x['model'].__name__, x) for x in 
-            [ dict(model=Distributed_Multipoles,  mandatory=True),
+        # Only the stored job can opt out of native multipoles.
+        parent = session.get(the_model, entry["id"])
+        weights_only = parent.method in HORTON_METHODS and json.loads(parent.settings).get("lmax", 5) is None
+        if weights_only and {Distributed_Multipoles.__name__, MOM_File.__name__}.intersection(mapper):
+            raise ValueError("A weights-only fit cannot supply native multipoles")
+        expected=dict(  (x['model'].__name__, x) for x in
+            [ dict(model=Distributed_Multipoles, mandatory=not weights_only),
             dict(model=ISA_Weights, mandatory=( entry['method'].upper() not in ['GDMA'] ) ),
             dict(model=MOM_File, mandatory=False),
             ]

@@ -14,6 +14,7 @@ from util.sqlite_connections import existing_database
 from .pre_dmp import PRE_DMP, PRE_ORDERING, SEPARATE_ORDERING, SPLIT_DMP
 from .pre_unified import PRE_UNIFIED
 from .pre_series import PRE_SERIES
+from .pre_isa import PRE_ISA
 
 
 # Recognize the uppercase layouts before and after GISA support.
@@ -44,7 +45,25 @@ LEGACY_PARTITIONING = """CREATE TABLE electrostatic_partitioning (
 GISA_PARTITIONING = LEGACY_PARTITIONING.replace("'BSISA')", "'BSISA','GISA')")
 
 
+ANALYTICAL_WEIGHTS = """CREATE TABLE isa_weights (
+    coordinates_of_sites VARCHAR NOT NULL,
+    types_of_sites VARCHAR NOT NULL,
+    functions_per_site VARCHAR NOT NULL,
+    decay_factors VARCHAR NOT NULL,
+    decay_orders VARCHAR NOT NULL,
+    normalizations VARCHAR NOT NULL,
+    coefficients VARCHAR NOT NULL,
+    initial_coefficients VARCHAR,
+    id INTEGER NOT NULL,
+    family VARCHAR NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT ck_isa_parent CHECK (family = 'stockholder'),
+    FOREIGN KEY(id, family) REFERENCES electrostatic_partitioning (id, family)
+)"""
+
+
 COLUMN_BACKFILL = {
+    "isa_weights": {"radial_grid": "NULL", "radial_densities": "NULL"},
     "electrostatic_partitioning": {},
     "grid_setup": {},
     "distributed_multipoles": {},
@@ -123,7 +142,9 @@ def plan_cleanup(connection, existing, current):
             if table in PRE_SERIES:
                 known.append(PRE_SERIES[table])
             if table == "electrostatic_partitioning":
-                known.extend((LEGACY_PARTITIONING, GISA_PARTITIONING))
+                known.extend((LEGACY_PARTITIONING, GISA_PARTITIONING, PRE_ISA))
+            if table == "isa_weights":
+                known.append(ANALYTICAL_WEIGHTS)
             if table == "distributed_multipoles":
                 known.extend([SEPARATE_ORDERING, SEPARATE_ORDERING.replace("normalization", "convention"),
                               PRE_ORDERING, SPLIT_DMP[table], SPLIT_DMP[table].replace("normalization", "convention")])
@@ -297,15 +318,29 @@ def merge_job_history(connection):
 
 
 def prepare_partitioning(connection):
-    from qcp_orm.util.partitioning_settings import canonical_settings, partitioning_settings_hash
+    from qcp_orm.util.partitioning_settings import canonical_settings, partitioning_settings_hash, split_settings
 
     # Normalize a temporary copy before rebuilding the immutable scientific identity.
     connection.create_function("canonical_settings", 1, canonical_settings)
     connection.create_function("settings_digest", 1, partitioning_settings_hash)
+    connection.create_function("split_digest", 2, lambda value, i: partitioning_settings_hash(split_settings(value)[i]))
     connection.execute("CREATE TEMP TABLE saved_electrostatic_partitioning AS SELECT * FROM electrostatic_partitioning")
+    for column in ("method_settings_hash", "extra_settings_hash"):
+        connection.execute(f"ALTER TABLE saved_electrostatic_partitioning ADD COLUMN {column} VARCHAR(32)")
+
+    # These HORTON releases defaulted to rank four before the API recorded lmax.
+    backfilled = connection.execute("""
+        UPDATE saved_electrostatic_partitioning SET settings = json_insert(settings, '$.lmax', 4)
+        WHERE lower(method) IN ('lisa', 'mbis')
+          AND code_tag IN ('qcp_run_horton@0.2.0', 'qcp_run_horton@0.2.1')
+          AND json_type(settings, '$.lmax') IS NULL
+    """).rowcount
+
+    # Compute all digests after making legacy defaults explicit.
     connection.execute("""
         UPDATE saved_electrostatic_partitioning
-        SET method = lower(method), settings = canonical_settings(settings), settings_hash = settings_digest(settings)
+        SET method = lower(method), settings = canonical_settings(settings), settings_hash = settings_digest(settings),
+            method_settings_hash = split_digest(settings, 0), extra_settings_hash = split_digest(settings, 1)
     """)
 
     # Report conflicts during preview as well as application, including jobs without grids.
@@ -314,7 +349,8 @@ def prepare_partitioning(connection):
         GROUP BY wave_function_id, method, settings, grid_id, code_tag HAVING count(*) > 1 LIMIT 1
     """).fetchone()
     if collision:
-        raise ValueError(f"Lowercase names would merge electrostatic_partitioning IDs {collision[0]}")
+        raise ValueError(f"Normalizing settings would merge electrostatic_partitioning IDs {collision[0]}")
+    return backfilled
 
 
 def restore_rows(connection, table):
@@ -476,7 +512,9 @@ def cleanup_database(database: str | Path, *, apply: bool = False, force: bool =
                 migrations.add("distributed_multipoles")
                 changes.append("Merge dmp_calculation jobs, summaries and archive links into distributed_multipoles")
         if parent in migrations:
-            prepare_partitioning(connection)
+            backfilled = prepare_partitioning(connection)
+            if backfilled:
+                changes.append(f"Record the legacy lmax of 4 for {backfilled} LISA and MBIS fits")
             changes.append("Lowercase partitioning methods and named bases, preserving IDs and refreshing settings hashes")
         if blockers:
             raise ValueError("\n".join(blockers))

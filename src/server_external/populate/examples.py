@@ -70,6 +70,7 @@ records:
 # KLD uses the Horton fit grid, or lisa_default for BS-ISA.
 # LISA and GISA support gbasis0 (HORTON-Part default) and set2-11-ravqz.
 # For GISA use method: GISA and omit solver to use Horton's quadprog default.
+# Plain ISA uses the grid alone. Omit basis and solver.
 # For MBIS, GDMA or BSISA, change method and omit settings for defaults.
 # GDMA accepts settings such as {switch: 3, max_rank: 5}.
 # BSISA accepts settings such as {basis: set2, df_weight: 0.0, max_rank: 4}.
@@ -81,7 +82,7 @@ records:
     # grid_id: "6ab4789d491c1bc9"  # Optional registered Horton grid for this fit and its KLD.
     settings:
       basis: gbasis0
-      lmax: 5  # Highest Horton multipole rank. Use 4 for a rank-four calculation.
+      lmax: 5  # Set 4 for rank four or null to save weights without native moments.
 """,
             tables.Distributed_Multipoles: """# Each fit supplies its wave function unless you specify wave_function_id.
 records:

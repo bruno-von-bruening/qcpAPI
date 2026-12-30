@@ -446,6 +446,48 @@ def test_h2_computes_partitioning_with_kld(tmp_path, worker_environment, h2_chec
 
 
 @pytest.mark.xdist_group("hirshfeld")
+def test_isa_deferred_moments(tmp_path, worker_environment, h2_checkpoint):
+    from workflow_utils import get_records
+
+    with h2_server(tmp_path, worker_environment, h2_checkpoint) as (address, config, wave, _):
+        # Use the registered reference grid for both native and deferred moments.
+        grid_file = ROOT / "examples" / "stockholder_grid.yaml"
+        run_grand_cli(config, "populate", "grid_setup", "-f", str(grid_file))
+        fit = dict(method="ISA", wave_function_id=wave, grid_id="6ab4789d491c1bc9")
+        inputs = tmp_path / "isa.yaml"
+        options = ("--scratch-dir", str(tmp_path / "scratch"), "--test", "--num_threads", "1")
+
+        def queue(model, row, *flags):
+            inputs.write_text(yaml.safe_dump({"records": [row]}))
+            run_grand_cli(config, "populate", model, "-f", str(inputs), *flags)
+
+        run_grand_cli(config, "populate", "stockholder", "-f", str(ROOT / "examples" / "isa.yaml"),
+                      "--force-settings")
+        run_grand_cli(config, "client", "part", "--method", "ISA", *options)
+        first = get_record(address, "ElectrostaticPartitioning")
+        assert first["status"] == RecordStatus.succeeded
+        assert get_record(address, "ISA_Weights")["radial_densities"]
+        assert get_record(address, "KLD")["status"] == RecordStatus.succeeded
+        assert not get_records(address, "Distributed_Multipoles")
+        assert not get_records(address, "MOM_File")
+
+        # Recompute from the stored radial data before requesting a native variant.
+        run_grand_cli(config, "populate", "Distributed_Multipoles", "-f", str(ROOT / "examples" / "isa_dmp.yaml"))
+        run_grand_cli(config, "client", "Distributed_Multipoles", *options)
+        separate = get_record(address, "Distributed_Multipoles")
+        assert separate["status"] == RecordStatus.succeeded
+        queue("stockholder", fit, "--force-code")
+        assert len(get_records(address, "ElectrostaticPartitioning")) == 1
+        queue("stockholder", fit, "--force-settings")
+        queue("stockholder", fit, "--force")
+        run_grand_cli(config, "client", "part_nokld", "--method", "ISA", *options)
+        second, = [r for r in get_records(address, "ElectrostaticPartitioning") if r["id"] != first["id"]]
+        native = native_moments(address, second["id"])
+        assert native["ranks"] == separate["ranks"] == list(range(6))
+        np.testing.assert_allclose(json.loads(native["multipoles"]), json.loads(separate["multipoles"]), atol=1e-8)
+
+
+@pytest.mark.xdist_group("hirshfeld")
 def test_shared_density_across_fits(tmp_path, worker_environment, h2_checkpoint, workflow_workers):
     from workflow_utils import download, get_records, map_values
 

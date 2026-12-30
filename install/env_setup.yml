@@ -10,13 +10,13 @@ environment:
     horton:
         python_env: run_horton
         script: qcp_run_horton
-        expected_version: "0.2.3"
-        expected_revision: 698a7a2059ad7f08cf3762c1e6dca2663521f0e4
+        expected_version: "0.2.4"
+        expected_revision: 6f21767280104bb3e96cfd0785e467893f3177bd
     qcp_dens:
         python_env: qcp_dens
         script: qcp_dens
-        expected_version: "0.6.1"
-        expected_revision: aaa6c27b50d5026c2eb74a6bf776a42830a57b7c
+        expected_version: "0.6.2"
+        expected_revision: a123e195fe819f9b419073738bed6cea4e478f70
     camcasp:
         python_env: run_camcasp
         script: run_camcasp

@@ -283,14 +283,20 @@ def surface_job_inputs(session, model, values):
             settings = json.loads(settings)
         if not isinstance(settings, dict):
             raise ValueError("Horton settings must be an object")
+        # Plain ISA fits tabulated radial densities directly on the selected grid.
+        if method == PartitionMethod.ISA:
+            if values.get("basis") is not None or any(settings.get(k) is not None for k in ("basis", "solver")):
+                raise ValueError("Plain ISA takes no basis or solver")
+            settings = {k: v for k, v in settings.items() if k not in ("basis", "solver")}
+
         # Treat explicit and implicit quadprog requests as the same GISA fit.
         if method == PartitionMethod.GISA:
             if settings.get("solver") not in (None, "quadprog"):
                 raise ValueError("GISA requires the quadprog solver")
             settings = {**settings, "solver": "quadprog"}
         lmax = settings.get("lmax", 5)
-        if type(lmax) is not int or lmax not in (4, 5):
-            raise ValueError("Horton lmax must be 4 or 5")
+        if lmax is not None and (type(lmax) is not int or lmax not in (4, 5)):
+            raise ValueError("Horton lmax must be 4, 5 or null")
         return {**values, "settings": {**settings, "lmax": lmax}}
     if model not in (DNS_ESP_SRF, DMP_ESP_SRF, MOL_ESP_SRF):
         return values
@@ -336,6 +342,8 @@ def surface_job_inputs(session, model, values):
 
         recipe = json.loads(source.settings)
         highest = recipe.get("max_rank", recipe.get("lmax", 5 if source.method == PartitionMethod.GDMA else 4))
+        if highest is None:
+            raise ValueError("This fit has no native moments. Supply a separate distributed_multipoles_id")
         available = (1 << (highest + 1)) - 1
     values = values.copy()
     values["rank_mask"] = selected_rank_mask(values, available, model)
@@ -478,6 +486,11 @@ def expand_parent_inputs(session, model, records, defaults):
         if not isinstance(record, dict):
             raise ValueError("Each record must be an object")
 
+        if model is ElectrostaticPartitioning:
+            # Merge split YAML before expanding parent IDs so defaults preserve explicit nulls.
+            from qcp_orm.util.partitioning_settings import combine_settings
+            record = combine_settings(record)
+
         # Resolve the preset before crossing parent IDs so inherit_all sees this grid.
         if model in (Distributed_Multipoles, KLD) and record.get("grid_id") == "lisa_default":
             record = dict(record, grid_id=default_evaluation_grid_id(session))
@@ -539,12 +552,16 @@ def expand_parent_inputs(session, model, records, defaults):
                 yield {**candidate, **options}, "inherit_all" in selectors.values()
 
 
-def job_already_present(session, model, row, key, force):
+def job_already_present(session, model, row, key, force, *, force_code=False, force_settings=False):
     # Prefer the requested version even when a different version was stored first.
     identity = {name: getattr(row, name) for name in key}
     if getattr(row, "method", None) in CAMCASP_METHODS and "settings" in identity:
         del identity["settings"]
         identity["settings_hash"] = row.settings_hash
+    horton = model is ElectrostaticPartitioning and row.method in HORTON_METHODS
+    if horton:
+        del identity["settings"]
+        identity.update(method_settings_hash=row.method_settings_hash, extra_settings_hash=row.extra_settings_hash)
     query = select(model)
     if model is MOL_ESP_SRF:
         # Older JSON centers can use integer literals or signed zero for the same point.
@@ -554,8 +571,15 @@ def job_already_present(session, model, row, key, force):
     if match is not None or force:
         return match, None
 
-    # A producer or setup tag alone does not require another calculation.
-    inputs = {k: v for k, v in identity.items() if k not in {"code_tag", "setup_tag"}}
+    # Relax only those dimensions that the caller did not force.
+    inputs = identity.copy()
+    if not force_code:
+        inputs.pop("code_tag", None)
+        inputs.pop("setup_tag", None)
+    if horton and not force_settings:
+        inputs.pop("extra_settings_hash")
+    if inputs == identity:
+        return None, None
     prior = session.exec(query.filter_by(**inputs).order_by(model.id)).first()
     if prior is None:
         return None, None
@@ -564,6 +588,8 @@ def job_already_present(session, model, row, key, force):
     changes = [tag_change(name, getattr(prior, name), identity[name])
                for name in ("code_tag", "setup_tag")
                if name in identity and getattr(prior, name) != identity[name]]
+    if horton and prior.extra_settings_hash != row.extra_settings_hash:
+        changes.append(tag_change("extra_settings", json.dumps(prior.extra_settings), json.dumps(row.extra_settings)))
     return prior, ", ".join(changes)
 
 
@@ -656,7 +682,8 @@ def queue_fit_klds(session, fits, tag, force):
     return len(jobs)
 
 
-def populate_records(tracker, model, records, force=False, *, prepared_key=None, kld_code_tag=None, **defaults):
+def populate_records(tracker, model, records, force=False, *, prepared_key=None, kld_code_tag=None,
+                     force_code=False, force_settings=False, **defaults):
     # Acquire the SQLite write lock before checking for existing jobs.
     if not defaults and prepared_key is None and (not isinstance(records, list) or not records):
         raise HTTPException(422, "Provide a nonempty list of records")
@@ -696,7 +723,8 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
                         raise ValueError(f"Missing job input for {model.__name__}: {key}")
 
                 # With --force, reuse only an exact job key match, including code_tag.
-                match, variant = job_already_present(session, model, row, key, force)
+                match, variant = job_already_present(session, model, row, key, force,
+                                                     force_code=force_code, force_settings=force_settings)
                 if variant:
                     variants[variant] += 1
                 if match is not None and "surface_id" in values and match.surface_id != row.surface_id:
@@ -719,7 +747,7 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
                 fits[fit.id] = fit
 
         # Queue at most one KLD per fit, including repeated inputs in this request.
-        kld_created = queue_fit_klds(session, fits, kld_code_tag, force) if fits else 0
+        kld_created = queue_fit_klds(session, fits, kld_code_tag, force or force_code) if fits else 0
         session.commit()
     except (ValueError, KeyError, TypeError, IntegrityError) as error:
         session.rollback()

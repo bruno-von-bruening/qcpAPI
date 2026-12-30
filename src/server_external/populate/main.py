@@ -108,7 +108,7 @@ def fill_job_code_tags(payload, selection, address, config, method):
             continue
 
         producer = PROPERTY_WORKERS[prop][0]
-        # A mixed request can include CamCASP (DMA, BS-ISA) and Horton (LISA, GISA, MBIS) fits.
+        # A mixed request can include CamCASP and Horton fits.
         if prop is ElectrostaticPartitioning:
             producer = choose_partition_code(requested_method or "")
         by_producer.setdefault(producer, []).append(inputs)
@@ -136,7 +136,7 @@ def main(
     prop:sqlmodel_meta|str|List[str],
     method:str|None=None, 
     basis:str|None=None, 
-    do_test=False, force=False
+    do_test=False, force=False, force_code=False, force_settings=False
 ):
     """Translate population files into requests for the selected table.
 
@@ -147,12 +147,14 @@ def main(
     """
     names = prop if isinstance(prop, list) else [prop]
     for selection, sources in population_inputs(names, filenames).items():
-        submit_table(selection, sources, address, config_file, method, basis, force)
+        submit_table(selection, sources, address, config_file, method, basis, force, force_code, force_settings)
 
 
-def submit_table(selection, sources, address, config_file, method, basis, force):
+def submit_table(selection, sources, address, config_file, method, basis, force, force_code=False, force_settings=False):
     # Grid setup accepts multiple independent settings dictionaries.
     prop = selection.model
+    if prop is not ElectrostaticPartitioning:
+        force = force or force_code
     if prop.__name__ == "grid_setup":
         records = []
         for _, content in sources or [(None, None)]:
@@ -166,7 +168,10 @@ def submit_table(selection, sources, address, config_file, method, basis, force)
     if hasattr(prop, "job_key"):
         payload = build_job_payload(content, method, basis)
         fill_job_code_tags(payload, selection, address, config_file, method)
-        return post_populate(f"{address}/populate/{prop.__name__}?force={str(force).lower()}", json=payload)
+        query = f"force={str(force).lower()}"
+        if prop is ElectrostaticPartitioning:
+            query += f"&force_code={str(force_code).lower()}&force_settings={str(force_settings).lower()}"
+        return post_populate(f"{address}/populate/{prop.__name__}?{query}", json=payload)
     if prop is Distributed_Polarisabilities:
         payload = build_job_payload(content, method, basis) if content is not None else {}
         return post_populate(f"{address}/populate/{prop.__name__}", json=payload)

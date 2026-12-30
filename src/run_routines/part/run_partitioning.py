@@ -114,9 +114,8 @@ def horton_resource_usage(manifest):
     return summary
 
 
-def recover_horton_results(partitioning_id: int, manifest=None):
-    # Load the distributed moments and the fitted stockholder weights for this run.
-    files = (manifest if manifest is not None else read_horton_manifest(Path.cwd()))["files"]
+def horton_moments(partitioning_id, files):
+    # Native moments always include a downloadable spherical MOM file.
     moment_file = Path(files["moments"]).resolve()
     # Preserve full Cartesian tensors when Horton exports its AIM distribution.
     if files.get("aim_moments"):
@@ -125,8 +124,19 @@ def recover_horton_results(partitioning_id: int, manifest=None):
     else:
         moments = read_distributed_moments(moment_file, partitioning_id)
 
-    solution_file = Path(files["solution"])
+    return moments, str(moment_file)
+
+
+def horton_weights(partitioning_id, solution_file, settings):
+    # Keep the fitted grid recipe independent of future DMP and KLD grids.
     solution = yaml.safe_load(solution_file.read_text())
+    if solution.get("representation") == "radial_grid":
+        from qcp_objects.objects.isa import ISAStockholder
+
+        solution.pop("converged", None)
+        return ISA_Weights.from_radial_grid(ISAStockholder.model_validate(solution), settings["grid"]["radial"],
+                                            id=partitioning_id)
+
     if "basis_expansions" in solution:
         # Current workers distinguish the fitted coefficients from the initial guess.
         solution.pop("converged", None)
@@ -136,7 +146,16 @@ def recover_horton_results(partitioning_id: int, manifest=None):
         radial_basis = molecular_radial_basis(**solution)
     else:
         radial_basis = molecular_radial_basis(str(solution_file))
-    weights = radial_basis.for_qcAPI()
+    return ISA_Weights(id=partitioning_id, **radial_basis.for_qcAPI())
+
+
+def recover_horton_results(partitioning_id: int, manifest=None, *, weights_only=False):
+    # Missing moment files are valid only for an explicitly requested weights-only fit.
+    if manifest is None:
+        manifest = read_horton_manifest(Path.cwd())
+    files = manifest["files"]
+    moments, moment_file = (None, None) if weights_only else horton_moments(partitioning_id, files)
+    weights = horton_weights(partitioning_id, Path(files["solution"]), manifest.get("settings", {}))
 
     # Global LISA reports the objective at the fitted coefficients separately from its update history.
     if files.get("kld_derivatives"):
@@ -151,12 +170,7 @@ def recover_horton_results(partitioning_id: int, manifest=None):
     if not math.isfinite(kld):
         raise ValueError("Horton reported no finite final KLD")
 
-    return (
-        moments,
-        ISA_Weights(id=partitioning_id, **weights),
-        str(moment_file),
-        float(kld),
-    )
+    return moments, weights, moment_file, float(kld)
 
 
 @val_call
@@ -204,8 +218,11 @@ def exc_partitioning(
                           stdout_file="horton.out", stderr_file="horton.err")
 
         manifest = read_horton_manifest(Path.cwd())
-        moments, weights, moment_file, kld = recover_horton_results(record.id, manifest)
-        if "lmax" in settings and set(moments.ranks) != set(range(settings["lmax"] + 1)):
+        weights_only = settings.get("lmax", 5) is None
+        if weights_only and manifest["settings"]["lmax"] is not None:
+            raise ValueError("Horton did not honor lmax: null")
+        moments, weights, moment_file, kld = recover_horton_results(record.id, manifest, weights_only=weights_only)
+        if settings.get("lmax") is not None and set(moments.ranks) != set(range(settings["lmax"] + 1)):
             raise ValueError(f"Horton returned ranks {moments.ranks} for requested lmax={settings['lmax']}")
         run_data.resource_usage = horton_resource_usage(manifest)
         if keep_density:
@@ -213,11 +230,10 @@ def exc_partitioning(
             if record.grid_id is not None and actual_grid.grid_hash != record.grid_id:
                 raise ValueError(f"Horton sampled grid {actual_grid.grid_hash}, expected {record.grid_id}")
             run_data.files["density"] = str(Path(manifest["files"]["density"]).resolve(strict=True))
-        sub_entries = {
-            Distributed_Multipoles.__name__: moments,
-            ISA_Weights.__name__: weights,
-        }
-        files_for_entries = {MOM_File.__name__: moment_file}
+        sub_entries = {ISA_Weights.__name__: weights}
+        if moments is not None:
+            sub_entries[Distributed_Multipoles.__name__] = moments
+            files_for_entries[MOM_File.__name__] = moment_file
         if "KLD" in type(record).model_fields:
             record.KLD = kld
         record.status = RecordStatus.succeeded

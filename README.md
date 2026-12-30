@@ -112,6 +112,23 @@ parentheses describe subsets of the reused entries.
 Pass `--force` to add the requested variant. Repeating
 the same request reuses the existing job, including when `--force` is set.
 
+For HORTON fits, the wave function, method, grid and `method_settings`
+(including any basis) always distinguish jobs. The optional `extra_settings`
+contain `solver` and `lmax`. The API accepts either these two sections or
+the original combined `settings` mapping. It stores the combined JSON and
+its original hash alongside `method_settings_hash` and `extra_settings_hash`.
+
+| Population option | Also require a matching code tag | Also require matching extra settings |
+| --- | --- | --- |
+| Default | No | No |
+| `--force-code` | Yes | No |
+| `--force-settings` | No | Yes |
+| `--force` | Yes | Yes |
+
+An exact match always wins. For example, a weights-only fit can satisfy a
+default request for rank 5. Use `--force-settings` to queue a separate fit
+with native rank 5, or evaluate its saved weights with a DMP job.
+
 With a qcp_orm schema that includes `settings_hash`, the partitioning response
 includes a 32-character hexadecimal identifier derived from canonical settings.
 Use it to find jobs with the same settings across wavefunctions and grids.
@@ -232,10 +249,44 @@ Direct API callers should supply the same field to queue KLD during population.
 KLD waits (`-5`) for the fit and its ISA weights. Once ready, it becomes
 pending (`-1`). A fit-only client leaves this job queued.
 
+### Run plain ISA and evaluate the multipoles separately
+
+Plain ISA uses tabulated radial densities. Select a HORTON grid and omit
+`basis` and `solver`. Every HORTON method saves stockholder weights.
+For plain ISA the database stores the fitted densities as binary float64
+samples and records the radial grid settings once per fit. DMP and KLD
+rebuild the radial points and quadrature weights from those settings and
+the element at each site, even when integrating on a different grid.
+Omit `lmax` for native ranks 0–5, set it to 4 for ranks 0–4, or use YAML
+`null` to skip both native moment calculations and the MOM file.
+The [ISA example](examples/isa.yaml) uses `extra_settings: {lmax: null}`.
+The original `settings: {lmax: null}` form works too.
+
+Use the updated qcp_orm, qcp_objects, run_horton and qcp_dens with matching
+qcpAPI clients and server. For existing SQLite databases, back up the file,
+stop workers and the server, preview `qcp_api schema_update --file path/to/database.db`,
+then apply the reviewed migration with `--apply --force`. It preserves fit IDs
+and analytical weights and adds the two hashes and radial grid storage.
+For LISA and MBIS jobs from qcp_run_horton 0.2.0 and 0.2.1, the migration
+records the old default of rank 4 when the settings omit `lmax`.
+
+```bash
+qcp_api populate -c config.yaml -p grid_setup -f examples/stockholder_grid.yaml
+qcp_api populate -c config.yaml -p stockholder -f examples/isa.yaml --force-settings
+qcp_api client -c config.yaml -p part --method ISA
+qcp_api populate -c config.yaml -p Distributed_Multipoles -f examples/isa_dmp.yaml
+qcp_api client -c config.yaml -p Distributed_Multipoles
+```
+
+The fit also queues KLD. Use `part_nokld` to leave it queued.
+The [DMP example](examples/isa_dmp.yaml) selects all eligible plain ISA fits.
+To target a single fit, replace `inherit_all` with its partitioning ID and
+remove the method filter.
+
 ### Run GISA with both radial bases
 
-Use the qcp_orm revision pinned in `install/qcpAPI_env.yml` with run_horton 0.2.3
-and qcp_dens 0.5.2. Install the same qcpAPI revision on server and clients.
+Use the qcp_orm revision pinned in `install/qcpAPI_env.yml` with run_horton 0.2.4
+and qcp_dens 0.6.2. Install the same qcpAPI revision on server and clients.
 Older SQLite databases restrict the allowed methods. Back up the database,
 drain workers and stop the server before applying the structural update.
 Preview with `qcp_api schema_update --file path/to/database.db` and review

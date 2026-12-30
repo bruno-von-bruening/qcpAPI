@@ -95,7 +95,7 @@ print_flush = partial(print, flush=True)
 @validate_call
 def make_lower(string:str):
     return string.lower()
-part_method_choice=Annotated[ Literal['mbis','lisa','gisa','gdma','bsisa'], BeforeValidator(make_lower)]
+part_method_choice=Annotated[ Literal['isa','mbis','lisa','gisa','gdma','bsisa'], BeforeValidator(make_lower)]
 
 
 

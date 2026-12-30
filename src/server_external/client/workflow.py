@@ -177,7 +177,7 @@ def configure_chain(property_chain, method, config):
     for model in chain:
         workers = PROPERTY_WORKERS.get(model, ())
 
-        # DMA and BS-ISA use CamCASP. LISA, GISA and MBIS use Horton.
+        # DMA and BS-ISA use CamCASP. ISA, LISA, GISA and MBIS use Horton.
         # Without a method filter the client can claim fits from either producer.
         if model is ElectrostaticPartitioning and method:
             method = partition_method(method)

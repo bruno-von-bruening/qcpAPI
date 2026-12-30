@@ -12,6 +12,7 @@ class Producer(str, Enum):
 
 
 class PartitionMethod(str, Enum):
+    ISA = "isa"
     LISA = "lisa"
     GISA = "gisa"
     MBIS = "mbis"
@@ -30,6 +31,7 @@ class PartitionFamily(str, Enum):
 
 # Keep the routing decision identical for population, worker selection and execution.
 PARTITION_CODES = {
+    PartitionMethod.ISA: Producer.HORTON,
     PartitionMethod.LISA: Producer.HORTON,
     PartitionMethod.GISA: Producer.HORTON,
     PartitionMethod.MBIS: Producer.HORTON,

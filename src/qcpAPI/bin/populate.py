@@ -27,7 +27,9 @@ def main(argv:List[str]|Namespace):
     add('--example', action='store_true', help='Print editable YAML for the selected tables and exit')
     add('--method','-m', type=str, default=None ,help='Method to use')
     add('--basis','-b', type=str, default=None,help='Basis to use')
-    add('--force', action='store_true', help='Allow a new producer version for an existing scientific job')
+    add('--force', action='store_true', help='Distinguish both producer tags and Horton extra settings')
+    add('--force-code', action='store_true', help='Distinguish producer tags when reusing jobs')
+    add('--force-settings', action='store_true', help='Distinguish Horton solver and lmax when reusing fits')
     add('--test', action='store_true',help='test (less than 50 entries)')
 
     args=par.parse_args(argv)
@@ -59,7 +61,7 @@ def main(argv:List[str]|Namespace):
 
     from server_external.populate.main import main as main_internal
     main_internal(args.files, address, config_file, args.property, args.method, args.basis,
-                  do_test=args.test, force=args.force)
+                  do_test=args.test, force=args.force, force_code=args.force_code, force_settings=args.force_settings)
 
 if __name__ == "__main__":
     main()

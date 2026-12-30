@@ -18,6 +18,8 @@ def populate_main(
         ids: List[str|int]|Literal['all']='all',
         json:dict={},
         force:bool=False,
+        force_code:bool=False,
+        force_settings:bool=False,
         method: str | None = None,
         basis: str | None = None,
 ):
@@ -26,6 +28,8 @@ def populate_main(
     try:
         tracker=pop_tracker(session=session)
         defaults = {}
+        if object is not ElectrostaticPartitioning:
+            force = force or force_code
         if object is Group:
             return populate_group(session, json.get("records", []))
         if object is Distributed_Polarisabilities:
@@ -71,6 +75,7 @@ def populate_main(
         # Direct job requests report insertions and reuse. Prepared inputs also report prerequisites.
         if object is ElectrostaticPartitioning:
             defaults["kld_code_tag"] = json.get("kld_code_tag")
+            defaults.update(force_code=force_code, force_settings=force_settings)
         tracker = generic_populate(tracker, object, records, force, **defaults)
         return {"ids": tracker.id_tracker.model_dump(include={"succeeded", "omitted"} if direct_inputs else None),
                 "counts": tracker.counter.model_dump(include={"populated", "already_there"} if direct_inputs else None),
@@ -89,6 +94,8 @@ def populate_functions(app, SessionDep):
         method: str | None = None,
         basis: str | None = None,
         force: bool = False,
+        force_code: bool = False,
+        force_settings: bool = False,
         # specs: str='{}', # suspect this is not needed anymore
         json: dict={},
     ):
@@ -117,7 +124,8 @@ def populate_functions(app, SessionDep):
             if object.lower() == "code":
                 return register_code(session, json)
             obj=get_object_for_tag(object)
-            return populate_main(obj, session, ids=ids, json=json, force=force, method=method, basis=basis)
+            return populate_main(obj, session, ids=ids, json=json, force=force, method=method, basis=basis,
+                                 force_code=force_code, force_settings=force_settings)
         except HTTPException:
             raise
         except Exception as ex:

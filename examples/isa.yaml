@@ -1,0 +1,6 @@
+records:
+  # Fit plain ISA on the shared stockholder grid and defer multipoles.
+  - wave_function_id: inherit_all
+    method: ISA
+    grid_id: 6ab4789d491c1bc9
+    extra_settings: {lmax: null}

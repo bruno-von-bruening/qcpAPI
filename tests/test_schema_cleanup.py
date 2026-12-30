@@ -308,6 +308,53 @@ def register_stockholder_grid(session):
     assert result["ids"]["succeeded"] == ["6ab4789d491c1bc9"]
 
 
+def test_legacy_horton_rank_defaults():
+    from orm_import.schema_cleanup import PRE_ISA, prepare_partitioning
+    from qcp_orm.util.partitioning_settings import settings_hashes
+
+    # Preserve explicit settings and only fill missing ranks for known releases.
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(PRE_ISA)
+        for key, (method, version, settings) in enumerate([
+            ("lisa", "0.2.0", '{}'), ("mbis", "0.2.1", '{}'),
+            ("lisa", "0.2.1", '{"lmax":5}'), ("mbis", "0.2.3", '{}'),
+        ]):
+            db.execute("INSERT INTO electrostatic_partitioning VALUES (0,0,'none',?,?,?,?,?,'stockholder',?,?)",
+                       (key, f"qcp_run_horton@{version}", "grid", "wave", method, settings, "0" * 32))
+        assert prepare_partitioning(db) == 2
+        rows = db.execute("SELECT settings, settings_hash, method_settings_hash, extra_settings_hash "
+                          "FROM saved_electrostatic_partitioning ORDER BY id").fetchall()
+        for row, expected in zip(rows, [{"lmax": 4}, {"lmax": 4}, {"lmax": 5}, {}], strict=True):
+            assert json.loads(row[0]) == expected
+            assert row[1:] == tuple(settings_hashes(expected).values())
+
+
+def test_migrate_analytical_weights_and_split_settings(tmp_path):
+    from orm_import.schema_cleanup import ANALYTICAL_WEIGHTS, PRE_ISA, cleanup_database
+    from qcp_orm.util.partitioning_settings import partitioning_settings_hash
+
+    # Recreate the previous lowercase layout with a completed fit and its weights.
+    path, _, _ = legacy_moment_database(tmp_path, split=False)
+    with closing(sqlite3.connect(path)) as db, db:
+        for table, sql in (("electrostatic_partitioning", PRE_ISA), ("isa_weights", ANALYTICAL_WEIGHTS)):
+            db.execute(f"CREATE TEMP TABLE saved AS SELECT * FROM {table}")
+            db.execute(f"DROP TABLE {table}")
+            db.execute(sql)
+            columns = ", ".join(row[1] for row in db.execute(f"PRAGMA table_info({table})"))
+            db.execute(f"INSERT INTO {table} SELECT {columns} FROM saved")
+            db.execute("DROP TABLE temp.saved")
+        db.execute("UPDATE electrostatic_partitioning SET settings=?", ('{"basis":"gbasis0","lmax":4}',))
+
+    # Backfill both digests without inventing radial samples or changing the links.
+    cleanup_database(path, apply=True, force=True)
+    assert not cleanup_database(path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT id, coefficients, radial_grid, radial_densities FROM isa_weights").fetchone() == (7, "1", None, None)
+        assert db.execute("SELECT method_settings_hash, extra_settings_hash FROM electrostatic_partitioning").fetchone() == (
+            partitioning_settings_hash({"basis": "gbasis0"}), partitioning_settings_hash({"lmax": 4}))
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
     from sqlmodel import Session, create_engine, select
     from orm_import import database_declaration as m
@@ -321,7 +368,7 @@ def test_migrate_partitioning_and_queue_both_gisa_bases(tmp_path):
         original = db.execute(f"SELECT * FROM {table}").fetchall()
         db.execute(f"DROP TABLE {table}")
         db.execute(LEGACY_PARTITIONING)
-        legacy = [(*row[:7], row[7].upper(), *row[8:]) for row in original]
+        legacy = [(*row[:7], row[7].upper(), *row[8:11]) for row in original]
         db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?,?,?,?,?,?,?)", legacy)
 
     # The migration needs explicit consent and preserves fit IDs and child references.

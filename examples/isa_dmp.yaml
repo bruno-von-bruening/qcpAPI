@@ -1,0 +1,6 @@
+records:
+  # Evaluate rank five from stored ISA weights on each fit's original grid.
+  - partitioning_id: inherit_all
+    method: ISA
+    grid_id: inherit
+    max_rank: 5
