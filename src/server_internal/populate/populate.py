@@ -8,8 +8,52 @@ from .populate_ext import populate_group
 from server_internal.writers import write_access
 
 from fastapi import Query
+from sqlalchemy import event
+from sqlmodel import Session as ModelSession
+from server_internal.dependencies import refresh_before_commit, track_changes
 from .body import generic_populate, gen_prepare_records_switch
 from orm_import.database_declaration import grid_setup
+
+
+class PreviewStep(BaseModel):
+    table: str
+    payload: dict
+    ids: list[str | int] | Literal["all", "inherit_all"] = "all"
+    force: bool = False
+    force_code: bool = False
+    force_settings: bool = False
+
+
+def preview_population(session, steps):
+    # Keep one outer SQLite transaction even if a population helper commits or rolls back.
+    connection = session.connection()
+    connection.exec_driver_sql("BEGIN IMMEDIATE")
+    messages = ["Population preview (no changes saved)"]
+    summaries = []
+    try:
+        with ModelSession(bind=connection, join_transaction_mode="create_savepoint") as trial:
+            trial.info["population_preview"] = True
+            trial.info["version_key"] = session.info.get("version_key")
+            event.listen(trial, "after_flush", track_changes)
+            event.listen(trial, "before_commit", refresh_before_commit)
+
+            # Use normal validation and duplicate detection, including earlier steps.
+            for step in steps:
+                if step.table.lower() == "code":
+                    register_code(trial, step.payload)
+                    continue
+                model = get_object_for_tag(step.table)
+                ids = "all" if step.ids in ("inherit_all", ["all"]) else step.ids
+                result = populate_main(model, trial, ids=ids, json=step.payload, force=step.force,
+                                       force_code=step.force_code, force_settings=step.force_settings)
+                messages.append(result["message"])
+                summaries.append(dict(table=model.__name__, counts=result.get("counts"), message=result["message"]))
+    finally:
+        session.rollback()
+
+    # Provisional IDs must never be treated as live job identifiers.
+    return {"message": "\n".join(messages), "tables": summaries}
+
 
 @val_call
 def populate_main(
@@ -27,6 +71,13 @@ def populate_main(
 
     try:
         tracker=pop_tracker(session=session)
+        if object is ElectrostaticPartitioning:
+            # Metadata updates alone cannot migrate an older partitioning table.
+            columns = session.connection().exec_driver_sql("PRAGMA table_info(electrostatic_partitioning)")
+            if not {"method_settings_hash", "extra_settings_hash"} <= {row[1] for row in columns}:
+                raise HTTPException(409, "Partitioning schema lacks the settings hashes. Drain workers, stop the "
+                                         "server, back up the database and preview qcp_api schema_update --file "
+                                         "DATABASE with qcp_orm >= 0.6.2.")
         defaults = {}
         if object is not ElectrostaticPartitioning:
             force = force or force_code
@@ -85,6 +136,10 @@ def populate_main(
     except Exception as ex: my_exception(f"Population did not work for object {object}:", ex)
 
 def populate_functions(app, SessionDep): 
+
+    @app.post("/population_preview", dependencies=[write_access])
+    def preview(steps: list[PreviewStep], session: SessionDep):
+        return preview_population(session, steps)
 
     @app.post("/populate/{object}", dependencies=[write_access])
     def do_populate(

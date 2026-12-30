@@ -112,6 +112,20 @@ parentheses describe subsets of the reused entries.
 Pass `--force` to add the requested variant. Repeating
 the same request reuses the existing job, including when `--force` is set.
 
+Add `--preview` to see how many jobs would be populated or reused, including
+differences in producer tags and extra settings, and how many KLD jobs would
+be queued. For example, preview a separate weights-only ISA variant with
+
+```bash
+qcp_api populate -c config.yaml -p stockholder -f examples/isa.yaml --force-settings --preview
+```
+
+The server runs the selected tables in order under one SQLite write lock and
+rolls back all changes, including worker version registrations. Other writers
+may wait during a large preview. Remove `--preview` to submit the same inputs.
+Counts can change if the queue changes in between. Both client and server
+must support preview. An older server will reject the preview request.
+
 For HORTON fits, the wave function, method, grid and `method_settings`
 (including any basis) always distinguish jobs. The optional `extra_settings`
 contain `solver` and `lmax`. The API accepts either these two sections or

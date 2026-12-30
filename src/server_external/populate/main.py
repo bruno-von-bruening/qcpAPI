@@ -14,7 +14,7 @@ from .body import (
 from .populate_extension import (
     PopulationWarningReport,
 )
-from util.requests import make_url
+from urllib.parse import urlencode
 from qcp_objects.objects.properties import geometry
 
 from util.util import exit
@@ -92,10 +92,21 @@ def build_job_payload(content, method, basis):
     return {"records": [row.copy() for row in records]}
 
 
-def fill_job_code_tags(payload, selection, address, config, method):
+def producer_tag(address, command, plan):
+    from util.code_version import executable_version, populate_code_tag
+
+    # Preview new producers in the same transaction as the jobs that use them.
+    if plan is None:
+        return populate_code_tag(address, command)
+    name, version = executable_version(command)
+    data = dict(code=name, reported_version=version)
+    plan.append(dict(table="Code", payload=data))
+    return Code(**data).tag
+
+
+def fill_job_code_tags(payload, selection, address, config, method, plan=None):
     """Fill missing code_tag fields with the registered producer's tag, in place."""
     from server_external.client.util import PROPERTY_WORKERS, get_python_exc_and_script
-    from util.code_version import populate_code_tag
     from util.dependency_envo import check_dependencies
 
     # Validate the selection even when an explicit tag skips producer lookup.
@@ -117,7 +128,7 @@ def fill_job_code_tags(payload, selection, address, config, method):
     check_dependencies(config, workers=by_producer)
     for producer, records in by_producer.items():
         command = get_python_exc_and_script(config, producer)
-        tag = populate_code_tag(address, command)
+        tag = producer_tag(address, command, plan)
         for inputs in records:
             inputs["code_tag"] = tag
 
@@ -127,7 +138,7 @@ def fill_job_code_tags(payload, selection, address, config, method):
         for row in payload.get("records", [payload])
     ):
         command = get_python_exc_and_script(config, Producer.DENSITY)
-        payload["kld_code_tag"] = populate_code_tag(address, command)
+        payload["kld_code_tag"] = producer_tag(address, command, plan)
 
 
 @val_call
@@ -136,7 +147,7 @@ def main(
     prop:sqlmodel_meta|str|List[str],
     method:str|None=None, 
     basis:str|None=None, 
-    do_test=False, force=False, force_code=False, force_settings=False
+    do_test=False, force=False, force_code=False, force_settings=False, preview=False
 ):
     """Translate population files into requests for the selected table.
 
@@ -146,11 +157,25 @@ def main(
     The remaining table-specific branches prepare arguments for the shared POST.
     """
     names = prop if isinstance(prop, list) else [prop]
+    plan = [] if preview else None
     for selection, sources in population_inputs(names, filenames).items():
-        submit_table(selection, sources, address, config_file, method, basis, force, force_code, force_settings)
+        submit_table(selection, sources, address, config_file, method, basis, force, force_code, force_settings, plan)
+
+    # A separate endpoint ensures older servers cannot silently ignore the preview flag.
+    if preview:
+        post_populate(f"{address}/population_preview", json=plan)
 
 
-def submit_table(selection, sources, address, config_file, method, basis, force, force_code=False, force_settings=False):
+def submit_table(selection, sources, address, config_file, method, basis, force, force_code=False,
+                 force_settings=False, plan=None):
+    # Keep parent and child requests in CLI order for multi-table previews.
+    def submit(table, payload, **options):
+        if plan is not None:
+            plan.append(dict(table=table, payload=payload, **options))
+            return
+        query = "?" + urlencode(options, doseq=True) if options else ""
+        return post_populate(f"{address}/populate/{table}{query}", json=payload)
+
     # Grid setup accepts multiple independent settings dictionaries.
     prop = selection.model
     if prop is not ElectrostaticPartitioning:
@@ -161,23 +186,23 @@ def submit_table(selection, sources, address, config_file, method, basis, force,
             if content is None:
                 content = {}
             records.extend(content.get("records", [content]) if isinstance(content, dict) else content)
-        return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
+        return submit(prop.__name__, {"records": records})
 
     # Models with job_key() expose the unique job columns used by the shared population routine.
     content, content_file = process_arguments(sources)
     if hasattr(prop, "job_key"):
         payload = build_job_payload(content, method, basis)
-        fill_job_code_tags(payload, selection, address, config_file, method)
-        query = f"force={str(force).lower()}"
+        fill_job_code_tags(payload, selection, address, config_file, method, plan)
+        options = dict(force=force)
         if prop is ElectrostaticPartitioning:
-            query += f"&force_code={str(force_code).lower()}&force_settings={str(force_settings).lower()}"
-        return post_populate(f"{address}/populate/{prop.__name__}?{query}", json=payload)
+            options.update(force_code=force_code, force_settings=force_settings)
+        return submit(prop.__name__, payload, **options)
     if prop is Distributed_Polarisabilities:
         payload = build_job_payload(content, method, basis) if content is not None else {}
-        return post_populate(f"{address}/populate/{prop.__name__}", json=payload)
+        return submit(prop.__name__, payload)
     if prop is Group:
         records = content.get("records", [content]) if isinstance(content, dict) else content
-        return post_populate(f"{address}/populate/{prop.__name__}", json={"records": records})
+        return submit(prop.__name__, {"records": records})
     # Keep the input filename so geometry paths and diagnostics refer to the user's YAML.
     func=get_url_func(prop)
 
@@ -312,11 +337,7 @@ def submit_table(selection, sources, address, config_file, method, basis, force,
 
 
             opts, json_content= get_url_func(Compound)(records=compounds)
-            request_body=f"populate/{get_unique_tag(Compound).lower()}"
-            request_code=make_url(address, request_body, opts)
-            print(f"Posting request code: {request_code}")
-
-            post_populate(request_code, json=json_content)
+            submit(get_unique_tag(Compound).lower(), json_content, **opts)
 
         kwargs = dict(records=validated_inputs)
         
@@ -345,13 +366,12 @@ def submit_table(selection, sources, address, config_file, method, basis, force,
         # The ORM uses the producer tag when it generates the wave-function ID.
         if "code_tag" in Wave_Function.model_fields:
             from server_external.client.util import get_python_exc_and_script
-            from util.code_version import populate_code_tag
             from util.config import load_worker_config
 
             default_tag = None
             if any(not lot.code_tag for lot in lots):
                 if Producer.PSI4 in load_worker_config(config_file).environment:
-                    default_tag = populate_code_tag(address, get_python_exc_and_script(config_file, Producer.PSI4))
+                    default_tag = producer_tag(address, get_python_exc_and_script(config_file, Producer.PSI4), plan)
             for lot in lots:
                 lot.code_tag = lot.code_tag or default_tag
         kwargs=dict(records=[ x.model_dump() for x in lots],conf_ids=conf_ids)
@@ -365,8 +385,4 @@ def submit_table(selection, sources, address, config_file, method, basis, force,
     opts, json_content= func(**kwargs)
     if force and prop in (Wave_Function, Molecular_Polarizability):
         opts["force"] = True
-    request_body=f"populate/{prop.__name__}"
-    request_code=make_url(address, request_body, opts)
-    print(f"Posting request code: {request_code}")
-
-    post_populate(request_code, json=json_content)
+    submit(prop.__name__, json_content, **opts)

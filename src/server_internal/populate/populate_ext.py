@@ -291,7 +291,8 @@ def populate_group(session, groups:List[dict|SQLModel]):
     # Insert all group definitions before their edges so input order is immaterial.
     if not groups:
         raise HTTPException(422, "Provide a nonempty list of groups")
-    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    if not session.info.get("population_preview"):
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     created, existing = [], []
     try:
         nodes = [node.model_validate(data) for data in groups]

@@ -688,7 +688,8 @@ def populate_records(tracker, model, records, force=False, *, prepared_key=None,
     if not defaults and prepared_key is None and (not isinstance(records, list) or not records):
         raise HTTPException(422, "Provide a nonempty list of records")
     session = tracker.session
-    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    if not session.info.get("population_preview"):
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     created, existing = [], []
     variants = Counter()
     fits = {}

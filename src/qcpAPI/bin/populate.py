@@ -25,6 +25,7 @@ def main(argv:List[str]|Namespace):
     add('--property', '-p', nargs='+', action='extend', required=True, help='Table names or aliases, parents first')
     add('--files','-f', type=str, nargs='+', help='YAML or JSON file containing the population inputs', default=[])
     add('--example', action='store_true', help='Print editable YAML for the selected tables and exit')
+    add('--preview', action='store_true', help='Show population and reuse counts without saving changes')
     add('--method','-m', type=str, default=None ,help='Method to use')
     add('--basis','-b', type=str, default=None,help='Basis to use')
     add('--force', action='store_true', help='Distinguish both producer tags and Horton extra settings')
@@ -61,7 +62,8 @@ def main(argv:List[str]|Namespace):
 
     from server_external.populate.main import main as main_internal
     main_internal(args.files, address, config_file, args.property, args.method, args.basis,
-                  do_test=args.test, force=args.force, force_code=args.force_code, force_settings=args.force_settings)
+                  do_test=args.test, force=args.force, force_code=args.force_code, force_settings=args.force_settings,
+                  preview=args.preview)
 
 if __name__ == "__main__":
     main()
