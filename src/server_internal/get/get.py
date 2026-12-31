@@ -1,5 +1,5 @@
 from . import *
-from .get_main import get_object, get_group_structure
+from .get_main import get_object, get_group_structure, plain_scalar_table, dump_scalar_table
 from util.sql_util import *
 from orm_import.qcAPI_database import File_Model
 from server_internal.writers import write_access, write_if_heartbeat
@@ -64,6 +64,13 @@ def get_functions(app, SessionDep):
             messanger.stop_timing('Preparation')
 
             try:
+                # Full-table exports can encode plain columns directly.
+                if not links and "all" in ids and plain_scalar_table(object_table):
+                    messanger.start_timing()
+                    json_str = dump_scalar_table(session, object_table, filters)
+                    messanger.stop_timing("Reading and encoding table")
+                    return {**messanger.dump(), "json": json_str}
+
                 messanger, return_di=get_object(session, messanger, object_table, ids, filters=filters, links=links)
             except Exception as ex: raise HTTPException(HTTPStatus.INTERNAL_SERVER_ERROR, analyse_exception(ex))
 

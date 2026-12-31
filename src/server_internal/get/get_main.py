@@ -1,4 +1,5 @@
 from . import *
+from pydantic_core import to_json
 from sqlmodel import SQLModel
 from qc_groups.groups_from_qcAPI import generate_tree
 from orm_import.database_declaration import Group, Group_to_Group, Compound_to_Group, Molecular_Multipoles
@@ -17,6 +18,39 @@ def dump_query_row(row):
     if isinstance(row, Molecular_Multipoles):
         row = row.validated()
     return row.model_dump()
+
+
+def plain_scalar_table(model):
+    """Only bypass model_dump when mapped columns already represent the public fields."""
+    # Keep custom conversions and computed fields on the model path.
+    decorators = model.__pydantic_decorators__
+    if (issubclass(model, Molecular_Multipoles) or model.model_dump is not SQLModel.model_dump
+            or model.model_computed_fields or decorators.field_serializers or decorators.model_serializers):
+        return False
+
+    # Require a one-to-one mapping in declared field order.
+    scalar_types = (bool, int, float, str, bool | None, int | None, float | None, str | None)
+    return list(model.model_fields) == model.__mapper__.column_attrs.keys() and all(
+        field.annotation in scalar_types and not field.exclude and not getattr(field, "exclude_if", None)
+        and not any(hasattr(item, "__get_pydantic_core_schema__") for item in field.metadata)
+        for field in model.model_fields.values()
+    )
+
+
+def dump_scalar_table(session, model, filters):
+    """Serialize a full table without retaining ORM instances or a second list of records."""
+    # Reuse the normal filters and SQLAlchemy column result processors.
+    names = tuple(model.model_fields)
+    query = filter_db_query(model, filters).with_only_columns(*(getattr(model, key) for key in names))
+    rows = session.execute(query.execution_options(yield_per=1000))
+
+    # Consume the cursor during encoding, preserving the RecordQueryResult envelope.
+    with rows:
+        return to_json({
+            "record": (dict(zip(names, row, strict=True)) for row in rows),
+            "primary_keys": {model.__name__: get_primary_key_name(model)},
+            "sub_entries": {},
+        }, inf_nan_mode="null").decode()
 
 
 @val_cal
