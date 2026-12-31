@@ -52,9 +52,10 @@ class DensityGroup:
         return self.registries[key]
 
     def retain(self, registry, tracker, result):
-        # A failed job may have moved or removed its input. Re-fetch it on demand.
+        # Preparation can fail before checkout. Keep staged inputs across that failure.
         if result.record.status != RecordStatus.succeeded:
-            registry.files.clear()
+            registry.files = {key: path for key, path in registry.files.items()
+                              if path.parent == registry.staging and path.is_file()}
             return
 
         # Preserve the input checkpoint before the uploader removes the work directory.

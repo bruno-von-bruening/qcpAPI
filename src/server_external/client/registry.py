@@ -225,6 +225,9 @@ class ChainRegistry:
     def stage_files(self, *, keep_sources=False):
         # Keep inspectable inputs in their job directory while passing them to the next worker.
         for key, path in self.files.items():
+            # A job that left its checkpoint staged has nothing to transfer.
+            if path.parent == self.staging and path.is_file():
+                continue
             self.files[key] = self.transfer_file(path, self.staging, keep_source=keep_sources)
 
         # Retained inputs are still omitted from the producing job's archive.

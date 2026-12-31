@@ -4,8 +4,58 @@ from types import SimpleNamespace
 
 import pytest
 
-from orm_import.database_declaration import DNS_ESP_SRF
+from orm_import.database_declaration import DNS_ESP_SRF, FCHK_File
+from orm_import.qcAPI_database import RecordStatus
+from server_external.client.density import DensityGroup
 from server_external.client.registry import ChainRegistry, esp_grid_directory, registry_directory, trim_esp_grids
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_repeated_checkpoint_staging(tmp_path, keep):
+    # A later job can leave its checkpoint in the registry.
+    source = tmp_path / "partition_input.fchk"
+    source.write_bytes(b"checkpoint")
+    key = (FCHK_File, "wave")
+    with registry_directory(tmp_path) as staging:
+        registry = ChainRegistry("unused", staging)
+        registry.files[key] = source
+        registry.stage_files(keep_sources=keep)
+        registry.stage_files(keep_sources=keep)
+        assert registry.files[key].read_bytes() == b"checkpoint"
+        assert source.exists() == keep
+
+        # A different input with the same basename must still be rejected.
+        source.write_bytes(b"other")
+        registry.files[key] = source
+        with pytest.raises(FileExistsError):
+            registry.stage_files(keep_sources=keep)
+        assert (staging / source.name).read_bytes() == b"checkpoint"
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_density_checkpoint_after_failed_job(tmp_path, claimed):
+    # Prime the registry with the first successful job's checkpoint.
+    group = DensityGroup("unused", {}, tmp_path, 1, False)
+    key = FCHK_File, "wave"
+    source = tmp_path / "download.fchk"
+    source.write_bytes(b"checkpoint")
+    with registry_directory(tmp_path) as staging:
+        registry = ChainRegistry("unused", staging)
+        registry.records[key] = SimpleNamespace(id="wave")
+        registry.downloads[key] = source
+        registry.checkpoint("wave", tmp_path)
+        registry.stage_files()
+
+        # Preparation can fail before or after taking the staged file.
+        if claimed:
+            registry.checkpoint("wave", tmp_path).unlink()
+        failure = SimpleNamespace(record=SimpleNamespace(status=RecordStatus.failed))
+        group.retain(registry, None, failure)
+
+        # The next job must be able to return its input to the same registry.
+        registry.checkpoint("wave", tmp_path)
+        registry.stage_files()
+        assert registry.files[key].read_bytes() == b"checkpoint"
 
 
 def test_grid_reused_between_surface_batches(tmp_path):
