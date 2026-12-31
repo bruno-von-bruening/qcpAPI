@@ -1,0 +1,24 @@
+# Use the shared stockholder grid. Set --num_threads 1 on the client.
+# Save weights for separate DMP evaluation and skip native multipoles.
+records:
+  - wave_function_id: inherit_all
+    method: MBIS
+    grid_id: 6ab4789d491c1bc9
+    extra_settings: {lmax: null}
+
+  - wave_function_id: inherit_all
+    method: GISA
+    grid_id: 6ab4789d491c1bc9
+    method_settings: {basis: gbasis0}
+    extra_settings: {solver: quadprog, lmax: null}
+
+  - wave_function_id: inherit_all
+    method: GISA
+    grid_id: 6ab4789d491c1bc9
+    method_settings: {basis: set2-11-ravqz}
+    extra_settings: {solver: quadprog, lmax: null}
+
+  - wave_function_id: inherit_all
+    method: ISA
+    grid_id: 6ab4789d491c1bc9
+    extra_settings: {lmax: null}
