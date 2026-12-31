@@ -15,7 +15,7 @@ def test_progress_names(monkeypatch, capsys, command):
     monkeypatch.setattr(probe_server.requests, "get", lambda url, **kw: SimpleNamespace(status_code=200, json=lambda: counts))
     main([command, "-a", "http://localhost:8000", "-p", "KLD", "--refresh", "0"])
     output = capsys.readouterr().out
-    assert "workers server-wide" in output
+    assert "worker claims per table active in the last 10 min" in output
     assert output.splitlines()[-1].split() == [
         "KLD", "[21.43%]", "3/14", "r,f,w=4,1,1", "wait_prnt,fail_prnt,lost_wrkr=3,4,2",
     ]

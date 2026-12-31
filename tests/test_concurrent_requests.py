@@ -120,6 +120,20 @@ def age_claims(engine, *jobs):
         db.commit()
 
 
+def test_progress_counts_recent_claims_per_table(queue):
+    # Mix single and batch claims, leaving one stale claim in the database.
+    api, engine, _ = queue
+    single = api.get("/get_next/ISD_SRF?record_id=1").json()
+    batch = api.post("/job_batch/claim/ISD_SRF", json={"ids": [2, 3]}).json()
+    age_claims(engine, single)
+
+    # The activity window applies only to claims for the selected table.
+    assert len(batch) == 2
+    assert api.get("/info/ISD_SRF").json()["recently_active_workers"] == 2
+    assert api.get("/info/ISD_SRF?delay=172800").json()["recently_active_workers"] == 3
+    assert api.get("/info/Wave_Function").json()["recently_active_workers"] == 0
+
+
 def test_retry_priority_and_expired_upload(queue):
     api, engine, inputs = queue
     old = api.get("/get_next/ISD_SRF?record_id=1").json()

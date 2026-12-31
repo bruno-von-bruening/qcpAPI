@@ -36,11 +36,12 @@ def info_functions(app, SessionDep, storage_info):
             totals = dict(session.exec(select(the_object.status, func.count()).group_by(the_object.status)).all())
             counts = {status.name: totals.get(status, 0) for status in RecordStatus}
 
-            # Count workers active within the delay window.
+            # Single and batch claims store host/model/record_id. Match the literal model segment.
             num_active_workers = session.exec(
                 select(func.count())
                 .select_from(Worker)
                 .where(Worker.timestamp > timestamp - delay)
+                .where(Worker.hostname.contains(f"/{the_object.__name__}/", autoescape=True))
             ).one()
             counts.update({"recently_active_workers":num_active_workers})
             return counts

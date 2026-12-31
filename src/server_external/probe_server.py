@@ -56,7 +56,7 @@ def read_progress(address, table, delay, *, retry=False):
 def print_legend(stream, delay):
     print("Progress = (succeeded + failed) / total", file=stream)
     print("r = remaining (including retries)   f = failed", file=stream)
-    print(f"w = active workers server-wide in the last {delay / 60:g} min", file=stream)
+    print(f"w = worker claims per table active in the last {delay / 60:g} min", file=stream)
     print("wait_prnt = waiting for parents   fail_prnt = failed or missing parent", file=stream)
     print("lost_wrkr = retry after worker loss\n", file=stream)
 
