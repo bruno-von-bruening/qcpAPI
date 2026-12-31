@@ -1,0 +1,4 @@
+records:
+  # Evaluate all stockholder fits on the same grid as rank5_dmp.yaml.
+  - partitioning_id: inherit_all
+    grid_id: lisa_default

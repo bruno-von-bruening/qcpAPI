@@ -1,0 +1,13 @@
+# Save weights for separate DMP evaluation on the shared stockholder grid.
+records:
+  - wave_function_id: inherit_all
+    method: LISA
+    grid_id: 6ab4789d491c1bc9
+    method_settings: {basis: gbasis0}
+    extra_settings: {solver: global-cvxopt_custom, lmax: null}
+
+  - wave_function_id: inherit_all
+    method: LISA
+    grid_id: 6ab4789d491c1bc9
+    method_settings: {basis: set2-11-ravqz}
+    extra_settings: {solver: global-cvxopt_custom, lmax: null}
