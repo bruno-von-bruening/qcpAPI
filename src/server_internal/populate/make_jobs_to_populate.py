@@ -7,6 +7,7 @@ from orm_import.qcAPI_database import RecordStatus
 import json
 
 from fastapi import HTTPException
+from sqlalchemy import case
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only, selectinload
 from sqlmodel import select, func
@@ -350,7 +351,25 @@ def surface_job_inputs(session, model, values):
     return values
 
 
-def esp_map_parents(session, model, code_tag, ids, *, molecular_ids=None):
+def redundant_esp_sources():
+    """Find alternate representations of the same fit and wave function."""
+    # Prefer stored Cartesian tensors, then stored spherical moments. Queued
+    # integrations can still supply future maps when no result exists yet.
+    source = Distributed_Multipoles
+    cartesian = func.upper(source.representation) == "CARTESIAN"
+    ready = source.status == RecordStatus.succeeded
+    priority = case((ready & cartesian, 2), (ready, 1), else_=0)
+    preferred = func.max(priority).over(partition_by=(source.partitioning_id, source.wave_function_id))
+    sources = select(source.id, source.partitioning_id, source.side_result_from,
+                     cartesian.label("cartesian"), preferred.label("preferred")).subquery()
+
+    # Keep distinct grids of the chosen representation.
+    return select(sources).where(
+        (sources.c.preferred > 0) & (sources.c.cartesian != (sources.c.preferred == 2))
+    ).subquery()
+
+
+def esp_map_parents(session, model, code_tag, ids, *, molecular_ids=None, explicit_source=False):
     # A surface ID fixes the mesh identity. The commit cascade determines readiness.
     surfaces = select(ISD_SRF.id, ISD_SRF.wave_function_id)
     if ids != "all":
@@ -374,17 +393,19 @@ def esp_map_parents(session, model, code_tag, ids, *, molecular_ids=None):
         # The default distributed evaluation already includes its nuclear-center sum.
         return jobs
 
-    # Each distributed source owns one evaluation per surface.
+    # An explicit source ID can still request the native spherical evaluation.
     moments = Distributed_Multipoles
     pairs = select(mesh.c.id, moments.id, moments.partitioning_id).join(
         moments, moments.wave_function_id == mesh.c.wave_function_id
     )
+    if not explicit_source:
+        pairs = pairs.where(moments.id.not_in(select(redundant_esp_sources().c.id)))
     return [dict(surface_id=surf, distributed_multipoles_id=key, partitioning_id=part, code_tag=code_tag)
             for surf, key, part in session.exec(pairs)]
 
 
 def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=None, density_map_id=None,
-                     cross_grids=None, series_only=False):
+                     cross_grids=None, series_only=False, explicit_source=False):
     """Generate jobs from the eligible parents, inside the population transaction."""
 
     # Placeholder wave functions are never scheduled for checkpoint production.
@@ -446,7 +467,7 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         return [{"wave_function_id": wfn, "partitioning_id": part} for wfn, part in session.exec(pairs)]
 
     if model in (DNS_ESP_SRF, DMP_ESP_SRF, MOL_ESP_SRF):
-        return esp_map_parents(session, model, code_tag, ids)
+        return esp_map_parents(session, model, code_tag, ids, explicit_source=explicit_source)
 
     # Pair maps on the same mesh. Both map statuses participate in the cascade.
     if model in (DMP_vs_DNS_ESP_SRF, MOL_vs_DNS_ESP_SRF):
@@ -454,6 +475,13 @@ def crossing_parents(session, model, code_tag, *, ids="all", method=None, basis=
         pairs = select(trial.id, DNS_ESP_SRF.id, DNS_ESP_SRF.surface_id).join(
             DNS_ESP_SRF, DNS_ESP_SRF.surface_id == trial.surface_id
         )
+        # Historical native maps use a null source ID and refer to their fit.
+        if trial is DMP_ESP_SRF and not explicit_source:
+            skipped = redundant_esp_sources()
+            native = select(skipped.c.partitioning_id).where(skipped.c.side_result_from != "none")
+            key = trial.distributed_multipoles_id
+            pairs = pairs.where(case((key.is_(None), trial.partitioning_id.not_in(native)),
+                                     else_=key.not_in(select(skipped.c.id))))
         if series_only:
             pairs = pairs.where(trial.series.is_(True))
         if ids != "all":
@@ -527,13 +555,15 @@ def expand_parent_inputs(session, model, records, defaults):
                     raise ValueError(f"{key} expects inherit_all or a list of parent IDs")
                 allowed[key] = set(values)
         options = {key: value for key, value in record.items() if key not in selectors}
+        explicit_source = any(allowed.get(key) is not None for key in ("distributed_multipoles_id", "dmp_map_id"))
         if model is MOL_ESP_SRF:
             if {"molecular_multipoles_id", "distributed_multipoles_id"} <= selectors.keys():
                 raise ValueError("Choose one source of molecular moments")
             surfaces = allowed.get("surface_id") or "all"
             if "distributed_multipoles_id" in selectors:
                 # An explicit center can be requested before its sum exists.
-                candidates = esp_map_parents(session, DMP_ESP_SRF, options.get("code_tag"), surfaces)
+                candidates = esp_map_parents(session, DMP_ESP_SRF, options.get("code_tag"), surfaces,
+                                             explicit_source=explicit_source)
                 for candidate in candidates:
                     candidate.pop("partitioning_id")
             else:
@@ -541,7 +571,7 @@ def expand_parent_inputs(session, model, records, defaults):
                                              molecular_ids=allowed.pop("molecular_multipoles_id", None))
         else:
             candidates = crossing_parents(session, model, options.get("code_tag"), method=options.get("method"),
-                                          cross_grids=cross_grids)
+                                          cross_grids=cross_grids, explicit_source=explicit_source)
         # A method filter selects fits without changing the identity of the evaluation.
         if model in (KLD, Distributed_Multipoles):
             options.pop("method", None)

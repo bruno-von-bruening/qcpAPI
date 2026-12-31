@@ -185,6 +185,42 @@ def test_advance_scheduling_tracks_distributed_parent(db):
     assert trial.molecular_multipoles.multipoles[0] == 1.
 
 
+def test_automatic_esp_prefers_cartesian_and_keeps_explicit_sources(db):
+    # A spherical fit can supply maps while its Cartesian integration is pending.
+    fit = db.exec(select(ElectrostaticPartitioning)).one()
+    grid = db.exec(select(grid_setup)).one()
+    fields = dict(wave_function_id=fit.wave_function_id, code_tag=fit.code_tag)
+    fit = ElectrostaticPartitioning(**fields, method="mbis", grid_id=grid.grid_hash)
+    db.add(fit)
+    db.flush()
+    mesh = ISD_SRF(**fields)
+    native = Distributed_Multipoles(id=10, partitioning_id=fit.id, **tensors(1.))
+    integrated = Distributed_Multipoles(id=11, partitioning_id=fit.id, grid_id=grid.grid_hash, max_rank=1, **fields)
+    db.add_all([mesh, native, integrated])
+    db.flush()
+
+    def selected(model, key, **selectors):
+        opts = dict(surface_id="inherit_all", code_tag=fit.code_tag, **selectors)
+        return [row[key] for row, _ in expand_parent_inputs(db, model, [opts], {})]
+
+    source = "distributed_multipoles_id"
+    assert selected(DMP_ESP_SRF, source) == [native.id]
+
+    # Retain historical maps, but only compare the preferred representation by default.
+    integrated.sqlmodel_update(dict(tensors(1.), representation="CARTESIAN", convention="lower_triangular",
+                                    traceless=False, status=RecordStatus.succeeded))
+    db.add(DNS_ESP_SRF(surface_id=mesh.id, grid_id=grid.grid_hash, **fields))
+    for key in (None, integrated.id):
+        db.add(DMP_ESP_SRF(surface_id=mesh.id, partitioning_id=fit.id, distributed_multipoles_id=key,
+                           rank_mask=3, series=True, code_tag=fit.code_tag))
+    db.flush()
+    maps = {row.distributed_multipoles_id: row.id for row in db.exec(select(DMP_ESP_SRF))}
+    assert selected(DMP_ESP_SRF, source) == [integrated.id]
+    assert selected(DMP_vs_DNS_ESP_SRF, "dmp_map_id") == [maps[integrated.id]]
+    assert selected(DMP_ESP_SRF, source, distributed_multipoles_id=[native.id]) == [native.id]
+    assert selected(DMP_vs_DNS_ESP_SRF, "dmp_map_id", dmp_map_id=[maps[None]]) == [maps[None]]
+
+
 def test_unified_source_selection(db):
     fit = db.exec(select(ElectrostaticPartitioning)).one()
     surface = ISD_SRF(wave_function_id=fit.wave_function_id, code_tag=fit.code_tag, status=RecordStatus.succeeded)

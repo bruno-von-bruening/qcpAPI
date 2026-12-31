@@ -467,6 +467,12 @@ qcp_api client -p DMP_ESP_SRF --config client.yaml
 Using only `partitioning_id` selects native moments. The two maps have distinct
 job keys even if their surface and ranks match.
 
+Automatic distributed ESP maps and comparisons prefer completed Cartesian
+moments for each partitioning and wave function, falling back to spherical
+moments. The worker converts Cartesian moments to spherical form for ESP
+evaluation. Stored tensors and existing maps are preserved. Select a specific
+`distributed_multipoles_id` or `dmp_map_id` to override the automatic choice.
+
 #### Conformation coordinates
 
 When a geometry is imported as a `Conformation`, the database preserves atom order

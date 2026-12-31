@@ -63,7 +63,13 @@ def test_dmp_sources(tmp_path):
         maps = client.post("/populate/DMP_ESP_SRF", json={"code_tag": code.tag})
         assert maps.is_success, maps.text
         ids = maps.json()["ids"]["succeeded"]
-        # Six cumulative cutoffs share one pending evaluation.
+        # Automatic maps prefer the two completed spherical sources. Request the
+        # pending Cartesian job explicitly to exercise all six future cutoffs.
+        assert len(ids) == 2
+        requested = dict(surface_id=surface.id, distributed_multipoles_id=key, code_tag=code.tag)
+        queued = client.post("/populate/DMP_ESP_SRF", json={"records": [requested]})
+        assert queued.is_success, queued.text
+        ids.extend(queued.json()["ids"]["succeeded"])
         rows = [db.get(DMP_ESP_SRF, i) for i in ids]
         waiting = [row for row in rows if row.distributed_multipoles_id == key]
         assert len(rows) == 3
