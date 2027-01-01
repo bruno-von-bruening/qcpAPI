@@ -300,7 +300,7 @@ remove the method filter.
 ### Run GISA with both radial bases
 
 Use the qcp_orm revision pinned in `install/qcpAPI_env.yml` with run_horton 0.2.4
-and qcp_dens 0.6.2. Install the same qcpAPI revision on server and clients.
+and qcp_dens 0.6.5. Install the same qcpAPI revision on server and clients.
 Older SQLite databases restrict the allowed methods. Back up the database,
 drain workers and stop the server before applying the structural update.
 Preview with `qcp_api schema_update --file path/to/database.db` and review

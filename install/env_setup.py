@@ -55,7 +55,18 @@ def worker_pin(name, settings):
     return generate_remote("git+ssh://git@github.com/bruno-von-bruening", repository, version=version)
 
 
-def export_environment(name, settings, directory, pin, commit, recipe, content):
+def align_horton_pins(packages, density_recipe):
+    # Both workers evaluate densities and must use the same moment and ESP routines.
+    dependencies = YAML().load(density_recipe)["dependencies"]
+    density = next(dep["pip"] for dep in dependencies if isinstance(dep, dict) and "pip" in dep)
+    for repo in ("qcp_density_operations", "qcp_objects"):
+        marker = f"/{repo}.git@"
+        pin, = (item for item in density if marker in item)
+        index, = (i for i, item in enumerate(packages) if marker in item)
+        packages[index] = pin
+
+
+def export_environment(name, settings, directory, pin, commit, recipe, content, density_recipe=None):
     # Load the upstream recipe selected by the updater.
     repository, _ = RECIPES[name]
     revision = pin.rsplit("@", 1)[1]
@@ -94,6 +105,9 @@ def export_environment(name, settings, directory, pin, commit, recipe, content):
         section["pip"] = CommentedSeq(section["pip"])
     packages = section["pip"]
     https_pin = pin.replace("git+ssh://git@", "git+https://")
+    if name == "horton" and density_recipe is not None:
+        align_horton_pins(packages, density_recipe)
+
     index = next(i for i, requirement in enumerate(packages) if requirement.split("#")[0] in (pin, https_pin))
     packages.yaml_set_comment_before_after_key(index, indent=4,
                                                before=f"Install {repository} itself from the recipe's commit.")
@@ -222,7 +236,11 @@ def write_conda_envs(path):
 
     # Generate from the recorded versions even when a local probe is unavailable.
     failed = False
-    for name, settings in document["environment"].items():
+    # Generate the shared pins before exporting Horton's recipe.
+    workers = document["environment"]
+    density_recipe = None
+    for name in sorted(workers, key=lambda key: key != "qcp_dens"):
+        settings = workers[name]
         if name not in RECIPES:
             continue
         stage = "LOC"
@@ -231,7 +249,11 @@ def write_conda_envs(path):
             stage = "NET"
             commit, recipe, content = find_conda_env_file(name, pin, settings["python_env"])
             stage = "LOC"
-            output = export_environment(name, settings, path.parent / "run_envos", pin, commit, recipe, content)
+            output = export_environment(name, settings, path.parent / "run_envos", pin, commit, recipe, content,
+                                        density_recipe)
+            if name == "qcp_dens":
+                density_recipe = output
+
             print(f"[LOC] Wrote {output}")
         except Exception as error:
             print(f"ERROR: [{stage}] {name}: could not export environment: {error}", file=sys.stderr)

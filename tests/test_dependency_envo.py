@@ -172,6 +172,14 @@ def test_generated_worker_recipes_use_registered_git_pins(monkeypatch):
         assert commit.startswith(revision)
         assert generator["worker_pin"](name, entry) == f"git+{remote}@{revision}"
 
+    # Regenerating Horton from older upstream pins must reproduce the shipped dependencies.
+    horton = yaml.safe_load((directory / "run_horton_env.yml").read_text())
+    packages = next(dep["pip"] for dep in horton["dependencies"] if isinstance(dep, dict) and "pip" in dep)
+    stale = [item.rsplit("@", 1)[0] + "@old" if any(repo in item for repo in
+             ("/qcp_density_operations.git@", "/qcp_objects.git@")) else item for item in packages]
+    generator["align_horton_pins"](stale, directory / "qcp_dens_env.yml")
+    assert stale == packages
+
 
 @pytest.mark.parametrize("workers", [{}, {"density_esp": {"python_env": "legacy", "script": "legacy"}}])
 def test_density_command_uses_shipped_dispatcher_for_missing_entry(tmp_path, monkeypatch, workers):
